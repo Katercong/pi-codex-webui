@@ -1,10 +1,6 @@
 "use client";
 
-import {
-  useEffect,
-  useRef,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { IconCloseCircle } from "./Icons";
 
@@ -39,22 +35,44 @@ export function Modal({
 }: ModalProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
-    if (!open) return;
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const topmost = () =>
+      Array.from(document.querySelectorAll(".modal-backdrop.open .modal")).at(-1) === dialog;
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (!topmost() || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.stopPropagation();
-        onClose();
+        event.preventDefault();
+        closeRef.current();
+      }
+      if (event.key !== "Tab") return;
+      const items = Array.from(
+        dialog.querySelectorAll<HTMLElement>("button,input,select,textarea,a[href],[tabindex]"),
+      ).filter(
+        (el) =>
+          el.tabIndex >= 0 &&
+          !el.matches(":disabled") &&
+          el.getClientRects().length &&
+          !el.closest("[inert]"),
+      );
+      const index = items.indexOf(document.activeElement as HTMLElement);
+      if (index < 0 || (event.shiftKey ? index === 0 : index === items.length - 1)) {
+        event.preventDefault();
+        (event.shiftKey ? items.at(-1) : items[0])?.focus();
       }
     };
     document.addEventListener("keydown", handleKeyDown);
-    const previous = document.activeElement as HTMLElement | null;
-    dialogRef.current?.focus();
+    if (!dialog.contains(document.activeElement)) dialog.focus({ preventScroll: true });
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
-      previous?.focus?.();
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (typeof document === "undefined") return null;
 
@@ -62,6 +80,7 @@ export function Modal({
     <div
       className={`modal-backdrop${open ? " open" : ""}`}
       aria-hidden={!open}
+      inert={!open}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && closeOnBackdrop) onClose();
       }}

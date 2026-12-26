@@ -135,7 +135,7 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
 
   const handleDelete = useCallback(
     async (task: ScheduledTask) => {
-      if (busyId) return;
+      if (busyId || !confirm(`永久删除任务「${task.name}」？`)) return;
       setBusyId(task.id);
       try {
         await transport.deleteSchedule(task.id);

@@ -283,7 +283,7 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
 
   const handleDeleteProvider = useCallback(
     async (provider: MaskedProviderConfig) => {
-      if (busyProviderId) return;
+      if (busyProviderId || !confirm(`删除服务商「${provider.name}」及其 ${provider.models.length} 个模型？此操作无法撤销。`)) return;
       setBusyProviderId(provider.id);
       try {
         await transport.deleteProvider(provider.id);

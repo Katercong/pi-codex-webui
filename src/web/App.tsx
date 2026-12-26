@@ -61,6 +61,13 @@ function Workbench() {
   /* 全局快捷键：Alt+N 新建会话、Ctrl/Cmd+K 搜索、Escape 分层收起。 */
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        document.querySelector(".modal-backdrop.open")
+      )
+        return;
       const key = event.key.toLowerCase();
 
       if (event.altKey && !event.ctrlKey && !event.metaKey && key === "n") {
