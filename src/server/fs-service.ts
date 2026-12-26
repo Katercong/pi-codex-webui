@@ -71,7 +71,7 @@ export async function listFsTree(
   guard: PathGuard,
   cwd: string,
   rel = "",
-  limit = 200,
+  limit = 200,offset=0,
 ): Promise<FsTreeResponse> {
   const workspaceRoot = await guard.assertAllowedWorkspace(cwd);
   const targetDir = await guard.resolveSafePath(workspaceRoot, rel);
@@ -115,8 +115,9 @@ export async function listFsTree(
     return a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.name.localeCompare(b.name);
   });
 
-  const truncated = resolvedItems.length > effectiveLimit;
-  const sliced = resolvedItems.slice(0, effectiveLimit);
+  offset=Math.max(0,offset);
+  const truncated = resolvedItems.length > offset+effectiveLimit;
+  const sliced = resolvedItems.slice(offset,offset+effectiveLimit);
 
   const entries: FsTreeNode[] = await Promise.all(
     sliced.map(async (item) => ({

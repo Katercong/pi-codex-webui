@@ -374,8 +374,8 @@ export class LiveTransport implements CodexTransport {
 
   /* ------------------------------ 文件系统 ------------------------------ */
 
-  listFsTree(cwd: string, rel = ""): Promise<FsTreeResponse> {
-    return this.request<FsTreeResponse>(`/api/fs/tree${this.qs({ cwd, rel })}`);
+  listFsTree(cwd: string, rel = "",offset=0): Promise<FsTreeResponse> {
+    return this.request<FsTreeResponse>(`/api/fs/tree${this.qs({ cwd, rel,offset })}`);
   }
 
   searchFs(cwd: string, q: string): Promise<FsSearchResponse> {

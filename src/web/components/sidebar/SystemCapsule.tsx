@@ -57,6 +57,7 @@ export function SystemCapsule({ onOpenExtUi }: SystemCapsuleProps = {}) {
   const handleStopWorker = useCallback(
     async (worker: WorkerSummary) => {
       try {
+        if(worker.status!=="idle"&&!confirm("此进程仍在工作，确定终止任务？"))return;
         await transport.stopWorker(worker.sessionId);
         pushToast(`已回收 Worker：${worker.title}`, "warn");
       } catch (error) {

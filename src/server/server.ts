@@ -944,12 +944,30 @@ export async function createWebUiServer(
       return;
     }
 
+    const expand=(input:string)=>input==="~"?os.homedir():input.startsWith("~/")?path.join(os.homedir(),input.slice(2)):input;
+    if(method==="POST" && pathname==="/api/workspaces/browse"){
+      const body=await readJsonBody<{path:string}>(req);
+      const root=await fs.realpath(expand(body.path||"~"));
+      const dirs=(await fs.readdir(root,{withFileTypes:true})).filter(d=>d.isDirectory()&&!d.name.startsWith(".")).map(d=>path.join(root,d.name)).sort();
+      sendJson(res,200,{root,dirs:[path.dirname(root),...dirs]});return;
+    }
+    if(method==="POST" && pathname==="/api/workspaces/remove"){
+      const body=await readJsonBody<{path:string}>(req);
+      const root=body.path;
+      if(!sessionIndex.listWorkspaces().some(w=>w.path===root))throw new ServerApiError("NOT_FOUND","工作区不存在",404);
+      if(sessionIndex.listSchedules().some(t=>t.enabled&&t.workspacePath===root)||workerPool.getSystemMetrics().workers.some(w=>w.cwd===root&&w.status!=="idle"))throw new ServerApiError("CONFLICT","请先暂停定时任务并等待会话结束",409);
+      for(const w of workerPool.getSystemMetrics().workers)if(w.cwd===root)await workerPool.stopWorker(w.sessionId,"unregister");
+      sessionIndex.hideWorkspace(root);pathGuard.removeRoot(root);sendJson(res,200,{ok:true});return;
+    }
     if (method === "POST" && pathname === "/api/workspaces") {
       const body = await readJsonBody<CreateWorkspaceRequest & Record<string, unknown>>(req);
       if (typeof body.path !== "string" || !body.path.trim()) {
         throw new ServerApiError("BAD_REQUEST", "工作区路径不能为空", 400);
       }
-      const realRoot = await pathGuard.allowRoot(body.path.trim());
+      const target=expand(body.path.trim());
+      if(!path.isAbsolute(target))throw new ServerApiError("BAD_REQUEST","请输入绝对路径或用户目录",400);
+      if(body.create===true)await fs.mkdir(target,{recursive:true,mode:0o700});
+      const realRoot = await pathGuard.allowRoot(target);
       const workspace = sessionIndex.registerWorkspace(realRoot);
       sendJson(res, 201, workspace);
       return;
@@ -975,7 +993,7 @@ export async function createWebUiServer(
       if (typeof body.cwd !== "string" || !body.cwd.trim()) {
         throw new ServerApiError("BAD_REQUEST", "工作区路径不能为空", 400);
       }
-      const realRoot = await pathGuard.allowRoot(body.cwd.trim());
+      const realRoot = await pathGuard.allowRoot(expand(body.cwd.trim()));
       const session = await sessionIndex.createSessionDraft({
         cwd: realRoot,
         ...(typeof body.title === "string" ? { title: body.title } : {}),
@@ -1131,7 +1149,7 @@ export async function createWebUiServer(
         throw new ServerApiError("BAD_REQUEST", "缺少 cwd 参数", 400);
       }
       const rel = url.searchParams.get("rel") ?? "";
-      sendJson(res, 200, await listFsTree(pathGuard, cwd, rel));
+      sendJson(res, 200, await listFsTree(pathGuard, cwd, rel,200,parseOptionalInt(url.searchParams.get("offset"))));
       return;
     }
 

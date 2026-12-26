@@ -508,3 +508,6 @@ GET /api/extensions?cwd=... 读取项目配置，省略 cwd 时读取个人配�
 
 ### 定时任务
 SQLite 版本 2 保存每次执行、权限与独立会话。POST /api/schedules 新建或按 id 编辑，writable 默认 false，开启需重新确认和 X-Webui-Action: confirm。日历按北京时间计算，runAt 为带时区时间，存储使用 UTC。每两秒检查，单次迟到超过 30 秒记为错过，周期按当前时间重算且不并发重入。旧版任务升级时暂停，需复核后开启。只读任务限制 pi 内置工具并关闭项目扩展、MCP、技能等，不提供操作系统级文件隔离。执行超时 15 分钟。
+
+### 工作区
+POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确认后递归创建。POST /api/workspaces/browse 返回目录，POST /api/workspaces/remove 只解除注册并隐藏会话，重新注册可恢复。GET /api/fs/tree 支持 offset 分页。

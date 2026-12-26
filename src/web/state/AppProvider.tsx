@@ -140,7 +140,7 @@ export interface AppState {
   cloneSession: (sessionId: string) => Promise<void>;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
-  addWorkspace: (path: string) => Promise<void>;
+  addWorkspace: (path: string) => Promise<string>;
 
   /* 消息与流式状态 */
   messages: ChatMessage[];
@@ -766,13 +766,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const addWorkspace = useCallback(
     async (path: string) => {
-      if (!transport) return;
+      if(!transport)throw Error("未连接");
       try {
-        const created = await transport.createWorkspace({ path });
+        const created = await transport.createWorkspace({path}).catch(e=>{
+          if(!/Directory does not exist/.test(e.message)||!confirm("目录不存在，是否创建 "+path+"？"))throw e;
+          return transport.createWorkspace({path,create:true});
+        });
         setWorkspaces((prev) => (prev.some((ws) => ws.path === created.path) ? prev : [...prev, created]));
-        pushToast("已添加工作区");
+        pushToast("已添加工作区");return created.path;
       } catch (error) {
-        pushToast(error instanceof Error ? error.message : "添加工作区失败", "err");
+        pushToast(error instanceof Error ? error.message : "添加工作区失败", "err");throw error;
       }
     },
     [transport, pushToast],

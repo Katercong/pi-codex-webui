@@ -128,7 +128,7 @@ export function Sidebar({
   const submitWorkspace = useCallback(() => {
     const path = workspaceDraft.trim();
     if (!path) return;
-    void addWorkspace(path);
+    void addWorkspace(path).catch(()=>{});
     setWorkspaceDraft("");
   }, [addWorkspace, workspaceDraft]);
 

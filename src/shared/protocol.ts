@@ -339,6 +339,7 @@ export interface DiscoverModelsResponse {
 
 /** `POST /api/workspaces` 请求体。 */
 export interface CreateWorkspaceRequest {
+  create?:boolean;
   path: string;
 }
 

@@ -655,3 +655,17 @@ it("schedules in Beijing time and claims one slot exactly once",async()=>{
   assert.equal(restored.listSchedules()[0].runs?.[0].status,"已中断");
   restored.close();
 });
+
+it("unregisters a workspace without touching its chat files",async()=>{
+ const dir=await makeTempDir("hide-");
+ const db=new SessionIndex(dir);
+ try{
+   const session=await db.createSessionDraft({cwd:dir});
+   db.hideWorkspace(dir);
+   assert.equal(db.listWorkspaces().length,0);
+   assert.equal(db.listSessions().length,0);
+   await fs.access(session.filePath);
+   db.registerWorkspace(dir);
+   assert.equal(db.listSessions()[0].id,session.id);
+ }finally{db.close()}
+});

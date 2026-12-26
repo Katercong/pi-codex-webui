@@ -101,7 +101,7 @@ export interface CodexTransport {
 
   /* ------------------------------ 文件系统 ------------------------------ */
 
-  listFsTree(cwd: string, rel?: string): Promise<FsTreeResponse>;
+  listFsTree(cwd: string, rel?: string, offset?:number): Promise<FsTreeResponse>;
   searchFs(cwd: string, q: string): Promise<FsSearchResponse>;
   readFsFile(cwd: string, rel: string): Promise<FsFilePreviewResponse>;
   /** 构造可直接用于 <img src> 的原始文件地址。 */

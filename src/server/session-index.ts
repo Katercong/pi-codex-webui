@@ -221,6 +221,7 @@ export class SessionIndex {
 
   private initSchema(): void {
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS hidden_workspaces(path TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS workspaces (
         path TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -481,6 +482,7 @@ export class SessionIndex {
           COALESCE(MAX(s.updated_at), w.last_updated_at) AS last_updated_at
         FROM workspaces w
         LEFT JOIN sessions s ON s.cwd = w.path
+        WHERE w.path NOT IN (SELECT path FROM hidden_workspaces)
         GROUP BY w.path
         ORDER BY COALESCE(MAX(s.updated_at), w.last_updated_at, w.created_at) DESC
       `)
@@ -505,8 +507,13 @@ export class SessionIndex {
     return result;
   }
 
+  hideWorkspace(root:string){
+    this.db.prepare("INSERT OR IGNORE INTO hidden_workspaces VALUES(?)").run(root);
+  }
+
   registerWorkspace(dirPath: string): WorkspaceSummary {
     const normalized = normalizeWorkspacePath(dirPath);
+    this.db.prepare("DELETE FROM hidden_workspaces WHERE path=?").run(normalized);
     const name = deriveWorkspaceName(normalized);
     const nowIso = new Date().toISOString();
 
@@ -546,7 +553,7 @@ export class SessionIndex {
     limit?: number;
     offset?: number;
   }): SessionSummary[] {
-    const conditions: string[] = [];
+    const conditions: string[] = ["cwd NOT IN (SELECT path FROM hidden_workspaces)"];
     const bindings: (string | number)[] = [];
 
     if (params?.cwd?.trim()) {

@@ -185,6 +185,7 @@ export class PathGuard {
     return real;
   }
 
+  removeRoot(root:string){this.roots.delete(normalizeComparisonPath(root))}
   listRoots(): string[] {
     return Array.from(this.roots.values());
   }
