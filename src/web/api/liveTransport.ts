@@ -57,6 +57,7 @@ export class LiveTransport implements CodexTransport {
 
   private subscribed = new Map<string, number | undefined>();
   /** 每个会话已处理过的最大 seq，用于重连补发去重。 */
+  private runs = new Map<string,string>();
   private seenSeq = new Map<string, number>();
   private attempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -128,22 +129,32 @@ export class LiveTransport implements CodexTransport {
       this.attempt = 0;
       this.setState("connected");
       for (const [sessionId, lastSeq] of this.subscribed) {
-        this.sendRaw({ type: "subscribe", sessionId, ...(lastSeq !== undefined ? { lastSeq } : {}) });
+        this.sendRaw({ type: "subscribe", sessionId, runId:this.runs.get(sessionId), ...(lastSeq !== undefined ? { lastSeq } : {}) });
       }
     };
 
     socket.onmessage = (event: MessageEvent) => {
       const payload = parseWsMessage(event.data);
       if (!payload) return;
+      if (socket !== this.ws) return;
+      if (payload.type === "subscribed" || payload.type === "rpcEvent" || payload.type === "threadSnapshot") {
+        if (!this.subscribed.has(payload.sessionId)) return;
+        if (payload.runId !== this.runs.get(payload.sessionId)) {
+          this.seenSeq.delete(payload.sessionId);
+          this.subscribed.set(payload.sessionId, undefined);
+          if (payload.runId) this.runs.set(payload.sessionId,payload.runId);
+          else this.runs.delete(payload.sessionId);
+        }
+      }
       if (payload.type === "rpcEvent") {
         const seen = this.seenSeq.get(payload.sessionId) ?? 0;
         if (payload.seq <= seen) return; // (sessionId, seq) 去重
         this.seenSeq.set(payload.sessionId, payload.seq);
         const sub = this.subscribed.get(payload.sessionId);
-        if (sub !== undefined && payload.seq > sub) this.subscribed.set(payload.sessionId, payload.seq);
+        if (sub === undefined || payload.seq > sub) this.subscribed.set(payload.sessionId, payload.seq);
       }
       if (payload.type === "threadSnapshot") {
-        this.seenSeq.set(payload.sessionId, Math.max(this.seenSeq.get(payload.sessionId) ?? 0, payload.seq));
+        this.seenSeq.set(payload.sessionId, payload.seq);
         this.subscribed.set(payload.sessionId, payload.seq);
       }
       this.emitMessage(payload);
@@ -181,15 +192,20 @@ export class LiveTransport implements CodexTransport {
   subscribe(sessionId: string, lastSeq?: number): void {
     const cursor = lastSeq ?? this.seenSeq.get(sessionId);
     this.subscribed.set(sessionId, cursor);
-    this.sendRaw({ type: "subscribe", sessionId, ...(cursor !== undefined ? { lastSeq: cursor } : {}) });
+    this.sendRaw({ type: "subscribe", sessionId, runId:this.runs.get(sessionId), ...(cursor !== undefined ? { lastSeq: cursor } : {}) });
   }
 
   unsubscribe(sessionId: string): void {
     this.subscribed.delete(sessionId);
+    this.seenSeq.delete(sessionId); this.runs.delete(sessionId);
     this.sendRaw({ type: "unsubscribe", sessionId });
   }
 
   send(message: ClientWsMessage): void {
+    if (this.ws?.readyState !== 1) {
+      if ("requestId" in message) this.emitMessage({type:"commandResult",requestId:message.requestId,sessionId:message.sessionId,success:false,error:{code:"BAD_REQUEST",message:"连接中断，未发送"}});
+      return;
+    }
     this.sendRaw(message);
   }
 

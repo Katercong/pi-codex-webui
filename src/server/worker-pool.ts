@@ -111,6 +111,7 @@ interface PartialAssistantState {
 }
 
 interface WorkerRecord {
+  runId: string;
   sessionId: string;
   cwd: string;
   filePath: string;
@@ -341,6 +342,7 @@ export class WorkerPool extends EventEmitter {
         pendingUiRequests: [],
         statusMap: {},
         widgets: {},
+        runId: crypto.randomUUID(),
         seq: 0,
         events: [],
         totalEventBytes: 0,
@@ -675,7 +677,7 @@ export class WorkerPool extends EventEmitter {
     }
 
     this.applyEventToSnapshot(worker, event);
-    this.emit("rpcEvent", { sessionId: worker.sessionId, seq, event });
+    this.emit("rpcEvent", { sessionId: worker.sessionId, runId: worker.runId, seq, event });
   }
 
   private applyEventToSnapshot(worker: WorkerRecord, event: Record<string, unknown>): void {
@@ -1086,7 +1088,7 @@ export class WorkerPool extends EventEmitter {
 
     return {
       sessionId: worker.sessionId,
-      seq: worker.seq,
+      seq: worker.seq, runId: worker.runId,
       status: worker.status,
       isStreaming: worker.isStreaming,
       isCompacting: worker.isCompacting,

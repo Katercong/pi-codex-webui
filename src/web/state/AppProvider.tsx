@@ -75,6 +75,12 @@ export interface ProcessUiState {
   userToggled: boolean;
 }
 
+function emptyReply(): Extract<ChatMessage,{role:"assistant"}> {
+  return {id:crypto.randomUUID(),role:"assistant",entryId:null,timestamp:new Date().toISOString(),
+    model:null,provider:null,thinking:"",thinkingDurationMs:null,tools:[],phase:"thinking",text:"",
+    codeBlocks:[],images:[],usageTokens:null,costUsd:null,durationMs:null,isStreaming:true};
+}
+
 export interface PendingAttachment {
   id: string;
   name: string;
@@ -375,35 +381,44 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [mode, pushToast]);
 
-  /* ------------------------------ 活跃会话历史 ------------------------------ */
-
-  useEffect(() => {
-    if (!transport || !activeSessionId) return;
-    let cancelled = false;
-    setPendingUi([]);
-
-    void (async () => {
-      try {
-        const history = await transport.getSessionHistory(activeSessionId);
-        if (cancelled) return;
-        setMessagesState(history.messages);
-        setActiveThinkingLevel(history.thinkingLevel ?? "medium");
-        setActiveModelId(history.model ?? "claude-sonnet-4-5");
-        const hasRunning = history.messages.some(
-          (message) => message.role === "assistant" && message.isStreaming,
-        );
-        setStreamingStatus(hasRunning ? "running" : null);
-        const ui = await transport.getPendingUiRequests(activeSessionId);
-        if (!cancelled) setPendingUi(ui);
-      } catch {
-        if (!cancelled) setMessagesState([]);
+  const revision = useRef(0);
+  const pending = useRef(new Map<string,{sessionId:string; bubble:Extract<ChatMessage,{role:"user"}>; baseline:number}>());
+  const refreshActiveHistory = useCallback(async (id:string) => {
+    if (!transport) return;
+    const version = ++revision.current;
+    try {
+      const h = await transport.getSessionHistory(id);
+      if (revision.current !== version || activeSessionRef.current?.id !== id) return;
+      const restored = [...h.messages];
+      for (const [key,item] of pending.current) {
+        if (item.sessionId !== id) continue;
+        if (h.messages.slice(item.baseline).some(m=>m.role==="user" && m.text===item.bubble.text)) pending.current.delete(key);
+        else restored.push(item.bubble);
       }
-    })();
+      setMessagesState(restored);
+      if(h.thinkingLevel) setActiveThinkingLevel(h.thinkingLevel);
+      if(h.model) setActiveModelId(h.model);
+      setPendingUi((h as typeof h & {pendingUiRequests?:ExtensionUiRequest[]}).pendingUiRequests ?? []);
+    } catch { if(activeSessionRef.current?.id===id) pushToast("历史加载失败，可重新连接","err"); }
+  },[transport,pushToast]);
 
-    return () => {
-      cancelled = true;
-    };
-  }, [transport, activeSessionId]);
+  useEffect(()=>{
+    setMessagesState([]); setQueue([]); setPendingUi([]);
+    setStreamingStatus(activeSessionRef.current?.workerStatus ?? null);
+    if(!transport || !activeSessionId) return;
+    transport.subscribe(activeSessionId);
+    void refreshActiveHistory(activeSessionId);
+    return ()=> {revision.current++; transport.unsubscribe(activeSessionId)};
+  },[transport,activeSessionId,refreshActiveHistory]);
+
+  useEffect(()=>{
+    if (connectionState==="connected") {
+      if(activeSessionId) void refreshActiveHistory(activeSessionId);
+    } else {
+      for(const item of pending.current.values()) if(item.bubble.delivery==="pending") item.bubble={...item.bubble,delivery:"unknown"};
+      setMessagesState(ms=>ms.map(m=>m.role==="user" && m.delivery==="pending"?{...m,delivery:"unknown"}:m));
+    }
+  },[connectionState,activeSessionId,refreshActiveHistory]);
 
   /* ------------------------------ 实时事件订阅 ------------------------------ */
 
@@ -426,6 +441,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (message.type === "commandResult") {
+        const item=pending.current.get(message.requestId);
+        if(item){
+          if(message.success) pending.current.delete(message.requestId);
+          else item.bubble={...item.bubble,delivery:"failed"};
+        }
+        if(message.sessionId!==activeSessionId) return;
+        if(!message.success){
+          pushToast(message.error?.message?.includes("Nothing to compact")?"当前会话太短，无需压缩":"操作失败，请检查连接和模型设置","err");
+          if(item) setStreamingStatus("idle");
+        }
+        if(item) setMessagesState(ms=>ms.map(m=>m.role==="user" && m.id===message.requestId?{...m,delivery:message.success?undefined:"failed"}:m));
         const data = message.data as { steering?: string[]; followUp?: string[] } | undefined;
         if (data && Array.isArray(data.steering) && Array.isArray(data.followUp)) {
           const restored = [...data.steering, ...data.followUp];
@@ -437,6 +463,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       if (message.type === "threadSnapshot") {
         if (message.sessionId !== activeSessionId) return;
+        if(message.isStreaming && message.partialAssistant){
+          const partial=message.partialAssistant as {text?:string;thinking?:string};
+          revision.current++;
+          setMessagesState(ms=>[...ms.filter(m=>m.role!=="assistant"||!m.isStreaming),{
+            ...emptyReply(),text:partial.text??"",thinking:partial.thinking??""
+          }]);
+        } else if(!message.isStreaming) void refreshActiveHistory(message.sessionId);
         setQueue(mergeQueueState(message.queue.steering, message.queue.followUp));
         setStreamingStatus(message.isStreaming ? "running" : message.status);
         if (message.thinkingLevel) setActiveThinkingLevel(message.thinkingLevel);
@@ -451,11 +484,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setQueue(mergeQueueState(steering, followUp));
           return;
         }
+        if(event.type==="message_start"){
+          const m=event.message as {role?:string;model?:string;provider?:string;content?:unknown};
+          if(m?.role==="assistant"){
+            revision.current++;
+            const reply=emptyReply();
+            reply.model=m.model??null;reply.provider=m.provider??null;
+            setMessagesState(ms=>[...ms,reply]);
+          }
+          if(m?.role==="user"){
+            const text=typeof m.content==="string"?m.content:Array.isArray(m.content)?m.content.map(c=>c.text??"").join(""):"";
+            const id=crypto.randomUUID();
+            setMessagesState(ms=>ms.at(-1)?.role==="user" && !ms.at(-1)?.id.startsWith("queued:") ? ms :
+              [...ms,{role:"user",id,entryId:null,timestamp:new Date().toISOString(),text,images:[]}]);
+          }
+          return;
+        }
+        if(event.type==="message_end" && (event.message as {role?:string})?.role==="assistant"){
+          setMessagesState(ms=>ms.map(m=>m.role==="assistant" && m.isStreaming?{...m,phase:"done",isStreaming:false}:m));
+          return;
+        }
+        if(event.type==="extension_ui_request"){
+          void transport.getPendingUiRequests(message.sessionId).then(ui=>{if(activeSessionRef.current?.id===message.sessionId)setPendingUi(ui)}).catch(()=>{});
+        }
         if (event.type === "message_update") {
+          const update=(event.assistantMessageEvent ?? event) as Record<string,unknown>;
           const targetId = typeof event.messageId === "string" ? event.messageId : null;
-          const field = event.field;
-          const delta = typeof event.delta === "string" ? event.delta : "";
+          const field = update.field ?? update.type;
+          const delta = typeof update.delta === "string" ? update.delta : "";
           if (!delta) return;
+          revision.current++;
           setMessagesState((prev) => {
             const idx = targetId
               ? prev.findIndex((item) => item.id === targetId && item.role === "assistant")
@@ -582,9 +640,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         if (event.type === "agent_settled") {
           setStreamingStatus("idle");
-          void transport.getSessionHistory(message.sessionId).then((history) => {
-            setMessagesState(history.messages);
-          }).catch(() => {});
+          void refreshActiveHistory(message.sessionId);
           return;
         }
         return;
@@ -758,23 +814,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /* ------------------------------ 发送 / 停止 / 队列 ------------------------------ */
 
-  const refreshActiveHistory = useCallback(
-    async (sessionId: string) => {
-      if (!transport) return;
-      try {
-        const history = await transport.getSessionHistory(sessionId);
-        setMessagesState(history.messages);
-        const stillStreaming = history.messages.some(
-          (message) => message.role === "assistant" && message.isStreaming,
-        );
-        if (!stillStreaming) setStreamingStatus("idle");
-      } catch {
-        /* 忽略 */
-      }
-    },
-    [transport],
-  );
-
   const sendPrompt = useCallback(
     async (text: string, images: ImageAttachment[], behavior?: "steer" | "followUp") => {
       if (!transport || !activeSession) return;
@@ -782,10 +821,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const cwd = activeSession.cwd;
       const requestId = nextRequestId();
 
+      if(connectionState!=="connected"){pushToast("连接中断，已保留输入","warn");return;}
       if (text.trim() === "/compact") {
         transport.send({ type: "compact", requestId, sessionId });
         setComposerText("");
-        setTimeout(() => void refreshActiveHistory(sessionId), 120);
+
         return;
       }
 
@@ -804,8 +844,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       setComposerText("");
       setComposerAttachments([]);
+      revision.current++;
+      const bubble = {role:"user" as const,id:requestId,text,images,timestamp:new Date().toISOString(),entryId:null,delivery:"pending" as const};
+      pending.current.set(requestId,{sessionId,bubble,baseline:messages.length});
+      setMessagesState(ms=>[...ms.filter(m=>m.role!=="user" || !m.delivery || m.text!==text),bubble]);
       setStreamingStatus("running");
-
       transport.send({
         type: "prompt",
         requestId,
@@ -815,9 +858,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         images,
         ...(behavior ? { streamingBehavior: behavior } : {}),
       });
-      setTimeout(() => void refreshActiveHistory(sessionId), 40);
+
     },
-    [transport, activeSession, streamingStatus, pushToast, refreshActiveHistory],
+    [transport, activeSession, streamingStatus, pushToast, connectionState,messages],
   );
 
   const stopGeneration = useCallback(async () => {
@@ -854,10 +897,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!transport || !activeSession) return;
     const sessionId = activeSession.id;
     transport.send({ type: "compact", requestId: nextRequestId(), sessionId });
-    setTimeout(() => {
-      void refreshActiveHistory(sessionId);
-      pushToast("已执行上下文压缩");
-    }, 120);
   }, [transport, activeSession, pushToast, refreshActiveHistory]);
 
   const setModel = useCallback(

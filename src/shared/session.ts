@@ -95,6 +95,7 @@ export interface ChatCodeBlock {
 
 /** 用户消息。 */
 export interface UserMessage {
+  delivery?: "pending" | "failed" | "unknown";
   id: string;
   role: "user";
   entryId: string | null;

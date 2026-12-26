@@ -493,3 +493,6 @@ export type ServerWsMessage =
 | **M2：Codex 风格前端与核心对话流** | 浅/深双主题设计令牌、全中文三栏布局、Workspace/Thread 导航、流式 Markdown / 思考折叠 / 工具卡片、Composer（模型/思考切换 + Steer/Queue + Stop）、SSH 断线重连续接 | 桌面与窄屏视觉协调无溢出，断线重连流式不重复不丢失，Worker 状态与底栏内存胶囊实时更新 |
 | **M3：完整 `pi` 生态与右侧审查抽屉** | Extension UI 弹窗/Toast/Widget、Session Fork、`@` 文件引用、图片粘贴、`/` 斜杠命令、上下文环与 Compact、Model/Provider 管理器、Git Diff（Unified/Split + Discard）、轻量文件树与图片原生预览 | 全部契约功能实机端到端通过，`models.json` 密钥全程脱敏 |
 | **M4：双入口打包、1GB VPS 压测与发布** | `bin/pi-codex-webui.mjs` + `index.ts`（`pi --web`）预编译打包、低内存环境压测（Node RSS `<= 50MB`、空闲自动回收验证）、端到端烟雾测试与发布文档 | 干净环境免构建启动成功，烟雾测试全绿 |
+
+### 运行实例与订阅确认
+客户端 subscribe 可带 runId 与 lastSeq。服务器先返回 subscribed（sessionId、可选 runId），再按现有契约发送快照或重放。rpcEvent 与 threadSnapshot 携带运行实例 runId，实例变化时清空旧序号。未确认的发送在重连后先核对历史，禁止自动重复投递。

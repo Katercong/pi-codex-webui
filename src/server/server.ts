@@ -456,12 +456,13 @@ export async function createWebUiServer(
   const onRpcEvent = (payload: {
     sessionId: string;
     seq: number;
+    runId: string;
     event: Record<string, unknown>;
   }) => {
     wsHub.broadcastToSession(payload.sessionId, {
       type: "rpcEvent",
       sessionId: payload.sessionId,
-      seq: payload.seq,
+      seq: payload.seq, runId: payload.runId,
       event: payload.event,
     });
   };
@@ -611,14 +612,16 @@ export async function createWebUiServer(
       }
       case "subscribe": {
         conn.subscribedSessions.add(msg.sessionId);
-        const result = workerPool.subscribe(msg.sessionId, msg.lastSeq);
+        const runId = workerPool.getSnapshot(msg.sessionId)?.runId;
+        conn.sendJson({ type: "subscribed", sessionId: msg.sessionId, runId });
+        const result = workerPool.subscribe(msg.sessionId, msg.runId && msg.runId !== runId ? undefined : msg.lastSeq);
         if (!result) return;
         if (result.mode === "replay" && result.events) {
           for (const item of result.events) {
             conn.sendJson({
               type: "rpcEvent",
               sessionId: msg.sessionId,
-              seq: item.seq,
+              seq: item.seq, runId,
               event: item.event,
             });
           }

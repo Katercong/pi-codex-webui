@@ -12,7 +12,7 @@ import type { ApiError, SystemMetrics, WorkerStatus } from "./system.js";
 
 export type ClientWsMessage =
   | { type: "ping"; ts: number }
-  | { type: "subscribe"; sessionId: string; lastSeq?: number }
+  | { type: "subscribe"; sessionId: string; lastSeq?: number; runId?: string }
   | { type: "unsubscribe"; sessionId: string }
   | {
       type: "prompt";
@@ -95,7 +95,7 @@ export interface ModelRef {
 /** 订阅活跃会话下发的运行态全量快照（SPEC §3.4 / §8.4）。 */
 export interface ThreadSnapshot {
   sessionId: string;
-  seq: number;
+  seq: number; runId?: string;
   status: WorkerStatus;
   isStreaming: boolean;
   isCompacting: boolean;
@@ -112,6 +112,7 @@ export interface ThreadSnapshot {
 }
 
 export type ServerWsMessage =
+  | { type: "subscribed"; sessionId: string; runId?: string }
   | { type: "pong"; ts: number }
   | { type: "systemMetrics"; metrics: SystemMetrics }
   | {
@@ -126,7 +127,7 @@ export type ServerWsMessage =
   | {
       type: "rpcEvent";
       sessionId: string;
-      seq: number;
+      seq: number; runId?: string;
       event: Record<string, unknown>;
     }
   | {

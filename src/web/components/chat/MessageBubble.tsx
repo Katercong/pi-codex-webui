@@ -47,7 +47,7 @@ function formatTokens(tokens: number | null): string | null {
 /* -------------------------------------------------------------------------- */
 
 const UserBubble = memo(function UserBubble({ message }: { message: UserMessage }) {
-  const { setDrawerTab, setDrawerOpen, selectFile, openLightbox, forkSessionAt } = useApp();
+  const { sendPrompt, setDrawerTab, setDrawerOpen, selectFile, openLightbox, forkSessionAt } = useApp();
 
   const handleOpenMention = useCallback(
     (relPath: string) => {
@@ -126,6 +126,10 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
             </div>
           )}
           <div className="user-text">{renderedText}</div>
+          {message.delivery === "pending" && <small>发送中…</small>}
+          {message.delivery && message.delivery !== "pending" && <button type="button" onClick={() => {
+            if (message.delivery === "failed" || window.confirm("发送结果未知，重新发送可能重复执行。继续吗？")) void sendPrompt(message.text,message.images);
+          }}>{message.delivery === "failed" ? "发送失败，重试" : "结果未知，核对后重试"}</button>}
         </div>
 
         {message.entryId && (
