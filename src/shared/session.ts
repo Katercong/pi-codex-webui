@@ -235,3 +235,13 @@ export interface WorkspaceFileHint {
   isDirectory: boolean;
   score: number;
 }
+
+export interface ResourceChange {
+  cwd?: string;
+  group: ExtensionItemGroup;
+  action: "install" | "remove" | "enable" | "disable" | "check";
+  name:string;
+  id?:string;
+  source:string;
+  tokenEnv?:string;
+}

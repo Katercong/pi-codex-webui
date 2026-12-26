@@ -3,6 +3,7 @@
  * 提供统一鉴权、静态资源托管、Worker 池事件广播、REST 路由与优雅停机。
  */
 
+import {Resources} from "./resources.js";
 import crypto from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
@@ -414,6 +415,7 @@ export async function createWebUiServer(
 
   const pathGuard = new PathGuard();
   const sessionIndex = new SessionIndex(agentDir);
+  const resources = new Resources(agentDir,pathGuard);
   const modelsService = new ModelsService({ agentDir });
   const gitService = new GitService(pathGuard);
   const workerPool =
@@ -521,6 +523,13 @@ export async function createWebUiServer(
     throw err;
   }
 
+  const safeOrigin=(req:http.IncomingMessage)=>{
+    if(!req.headers.origin)return true;
+    try{
+      const origin=new URL(req.headers.origin);
+      return origin.host===req.headers.host && (authRequired || ["127.0.0.1","localhost","[::1]"].includes(origin.hostname));
+    }catch{return false}
+  };
   const isAuthorized = (req: http.IncomingMessage, url: URL): boolean => {
     if (!authRequired || token === null) return true;
     const candidate = extractRequestToken(req, url);
@@ -864,7 +873,7 @@ export async function createWebUiServer(
       return;
     }
 
-    if (!isAuthorized(req, url)) {
+    if (!safeOrigin(req) || !isAuthorized(req, url)) {
       sendJson(res, 401, { code: "UNAUTHORIZED", message: "未授权访问" } satisfies ApiError);
       return;
     }
@@ -1165,18 +1174,25 @@ export async function createWebUiServer(
     /* ------------------------------ 插件与定时任务 ------------------------------ */
 
     if (method === "GET" && pathname === "/api/extensions") {
-      sendJson(res, 200, sessionIndex.listExtensions());
+      sendJson(res,200,await resources.list(url.searchParams.get("cwd")||undefined));
       return;
     }
-
-    const extMatch = /^\/api\/extensions\/([^/]+)$/.exec(pathname);
-    if (extMatch && method === "PATCH") {
-      const extId = decodeSegment(extMatch[1]!);
-      const body = await readJsonBody<{ enabled?: unknown }>(req);
-      if (typeof body.enabled !== "boolean") {
-        throw new ServerApiError("BAD_REQUEST", "enabled 必须为布尔值", 400);
+    if(method==="POST" && (pathname==="/api/extensions/prepare"||pathname==="/api/extensions/apply")){
+      if(req.headers["x-webui-action"]!=="confirm")throw new ServerApiError("BAD_REQUEST","缺少确认",400);
+      try{
+        if(pathname.endsWith("/prepare")){
+          const body=await readJsonBody<import("../shared/index.js").ResourceChange & Record<string,unknown>>(req);
+          sendJson(res,200,await resources.prepare(body));
+        }else{
+          const {ticket}=await readJsonBody<{ticket:string}>(req);
+          const result=await resources.apply(ticket);
+          if(result==="配置已更新")await reloadIdle();
+          sendJson(res,200,{result});
+        }
+      }catch(e){
+        if(e instanceof ServerApiError)throw e;
+        throw new ServerApiError("BAD_REQUEST","操作失败，请检查来源、项目权限及配置格式",400);
       }
-      sendJson(res, 200, sessionIndex.setExtensionEnabled(extId, body.enabled));
       return;
     }
 
@@ -1308,7 +1324,7 @@ export async function createWebUiServer(
       return;
     }
 
-    if (!isAuthorized(req, reqUrl)) {
+    if (!safeOrigin(req) || !isAuthorized(req, reqUrl)) {
       rejectUnauthorizedUpgrade(socket);
       return;
     }

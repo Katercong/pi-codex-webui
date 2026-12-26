@@ -127,7 +127,8 @@ export interface CodexTransport {
   ): Promise<{ handled: boolean }>;
 
   /** 扩展 / MCP / 技能 条目列表。 */
-  listExtensions(): Promise<ExtensionItem[]>;
+  listExtensions(cwd?:string): Promise<ExtensionItem[]>;
+  manage?<T>(path:string,data:unknown):Promise<T>;
   /** 切换条目启用状态。 */
   setExtensionEnabled(id: string, enabled: boolean): Promise<ExtensionItem[]>;
 

@@ -502,3 +502,6 @@ export type ServerWsMessage =
 
 ### 模型探测
 POST /api/models/probe 无 modelId 时只检查目录。带 modelId 时发送可能收费的短对话，必须收到非空模型文本才视为推理成功。服务端只向已保存的对应地址附加已存密钥。配置变化后回收空闲进程，繁忙进程完成后再回收。
+
+### 扩展管理
+GET /api/extensions?cwd=... 读取项目配置，省略 cwd 时读取个人配置。POST /api/extensions/prepare 解析来源与范围，返回有效期两分钟的单次 ticket；用户确认后 POST /api/extensions/apply 只接受该 ticket。两个请求均需要 X-Webui-Action: confirm。项目需先在 pi 中信任，凭据只填写环境变量名。npm 和 Git 使用固定版本或提交，本地来源引用路径。斜杠菜单通过 getCommands 查询当前运行进程。

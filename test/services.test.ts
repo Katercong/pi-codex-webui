@@ -618,3 +618,23 @@ it("refreshes message counts and searches assistant text without restarting",asy
    assert.equal(db.listSessions({q:"unique条目"})[0].lastModel,"real");
  }finally{db.close()}
 });
+
+it("requires project trust and consumes resource confirmations exactly once",async()=>{
+ const {Resources}=await import("../src/server/resources.js");
+ const root=await fs.realpath(await makeTempDir("resource-"));
+ const cwd=path.join(root,"project");
+ await fs.mkdir(cwd);
+ const guard=new PathGuard();
+ await guard.allowRoot(cwd);
+ const r=new Resources(root,guard);
+ const body={action:"install",group:"mcp",name:"fixture",source:"https://example.invalid/mcp",cwd,tokenEnv:"QA_TOKEN"} as const;
+ await assert.rejects(r.prepare(body),/trust/);
+ await fs.writeFile(path.join(root,"trust.json"),JSON.stringify({[cwd]:true}));
+ const {ticket}=await r.prepare(body);
+ await r.apply(ticket);
+ await assert.rejects(r.apply(ticket));
+ assert.equal((await r.list(cwd))[0]?.name,"fixture");
+ assert.equal((await r.list()).length,0);
+ const file=await fs.readFile(path.join(cwd,".pi/mcp.json"),"utf8");
+ assert.ok(file.includes("Bearer ${QA_TOKEN}"));
+});

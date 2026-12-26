@@ -450,8 +450,11 @@ export class LiveTransport implements CodexTransport {
 
   /* ------------------------------ 插件与定时任务 ------------------------------ */
 
-  listExtensions(): Promise<ExtensionItem[]> {
-    return this.request<ExtensionItem[]>("/api/extensions");
+  manage<T>(path:string,data:unknown):Promise<T>{
+    return this.request<T>("/api/"+path,{method:"POST",headers:{"X-Webui-Action":"confirm"},body:JSON.stringify(data)});
+  }
+  listExtensions(cwd?:string): Promise<ExtensionItem[]> {
+    return this.request<ExtensionItem[]>("/api/extensions"+this.qs({cwd}));
   }
 
   setExtensionEnabled(id: string, enabled: boolean): Promise<ExtensionItem[]> {
