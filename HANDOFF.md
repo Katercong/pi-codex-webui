@@ -76,7 +76,7 @@
 3. ✅ **Step C：模块化核心前端组件（Mock + Live 双通）**（`sidebar/`、`chat/`、`composer/`、`drawer/`、`overlays/`）
 4. ✅ **Step D：零依赖后端、双入口打包与实机验证**（`src/server/{path-guard,fs-service,git-service,rpc-client,worker-pool,session-reader,session-index,models-service,ws,server,index}.ts`、`bin/pi-codex-webui.mjs`、`index.ts`、`test/*.test.ts`）
 
-> 已完成真实 909 MB Linux VPS（`aws-vps`：Ubuntu 24.04、Node `v22.24.0`、`pi 1.11.0`）全量压测与 `/api/health` 并发缓存修复（300 次 / 20 并发 **0 失败**、`308.9 req/s`、`p95 = 133.71 ms`、20 路 WS 重连通过、真实 `pi` LRU 驱逐 `1 → 2 → 2` 与 TTL 自动回收至 `0`、`heapUsed = 8.76–11.48 MB`、`VmRSS = 64.41–79.09 MB`）。当前仅剩本地 `npm login` 后执行 `npm publish --access public`。
+> 已完成真实 909 MB Linux VPS（`aws-vps`：Ubuntu 24.04、Node `v22.24.0`、`pi 1.11.0`）全量压测与 `/api/health` 并发缓存修复（300 次 / 20 并发 **0 失败**、`308.9 req/s`、`p95 = 133.71 ms`、20 路 WS 重连通过、真实 `pi` LRU 驱逐 `1 → 2 → 2` 与 TTL 自动回收至 `0`、`heapUsed = 8.76–11.48 MB`、`VmRSS = 64.41–79.09 MB`）。当前通过 **GitHub Release `v0.1.0`** 附带零运行时依赖预编译 `.tgz` 分发（后续如注册 npm 账号可再补发 npm）。
 
 ---
 

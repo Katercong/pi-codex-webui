@@ -32,6 +32,25 @@ pi --mode rpc 子进程池 (按需懒启动 + 空闲自动回收)
 
 ## 快速上手
 
+### 零构建直接安装（推荐，GitHub Release `v0.1.0`）
+
+无需克隆仓库或构建，预编译包零运行时依赖（`~214 kB`）：
+
+```bash
+# 全局安装
+npm install -g https://github.com/Katercong/pi-codex-webui/releases/download/v0.1.0/pi-codex-webui-0.1.0.tgz
+
+# 启动服务（1GB VPS 回环监听，配合 ssh -L 5174:127.0.0.1:5174 访问）
+pi-codex-webui --port 5174 --host 127.0.0.1 --no-open
+```
+
+或免全局安装直接作为 `pi` 扩展安装：
+
+```bash
+pi install npm:https://github.com/Katercong/pi-codex-webui/releases/download/v0.1.0/pi-codex-webui-0.1.0.tgz
+pi --web
+```
+
 ### 本地开发与测试
 
 ```bash
@@ -48,7 +67,8 @@ pnpm test        # 运行 node:test 单测、HTTP/WS 测试与 pi 实机握手�
 
 ```bash
 # VPS 端（仅监听回环地址，免鉴权零阻尼）
-node bin/pi-codex-webui.mjs --port 5174 --host 127.0.0.1 --no-open
+pi-codex-webui --port 5174 --host 127.0.0.1 --no-open
+# 若从源码仓库运行：node bin/pi-codex-webui.mjs --port 5174 --host 127.0.0.1 --no-open
 
 # 本地电脑建立 SSH 隧道后访问 http://127.0.0.1:5174
 ssh -L 5174:127.0.0.1:5174 user@your-vps
@@ -57,15 +77,15 @@ ssh -L 5174:127.0.0.1:5174 user@your-vps
 ### 场景 2：局域网 / 非回环访问（自动启用 Token 鉴权）
 
 ```bash
-node bin/pi-codex-webui.mjs --host 0.0.0.0 --port 5174
+pi-codex-webui --host 0.0.0.0 --port 5174
 # 或显式指定令牌
-node bin/pi-codex-webui.mjs --host 0.0.0.0 --port 5174 --token <your-secret>
+pi-codex-webui --host 0.0.0.0 --port 5174 --token <your-secret>
 ```
 
 ### 场景 3：作为 `pi` 扩展使用
 
 ```bash
-pi install npm:pi-codex-webui
+pi install npm:https://github.com/Katercong/pi-codex-webui/releases/download/v0.1.0/pi-codex-webui-0.1.0.tgz
 pi --web
 ```
 
@@ -88,7 +108,7 @@ pi --web
 - **M1**：✅ 工程骨架、共享契约、`src/server/` 核心后端（LF 分帧 Client、自适应 Worker Pool、SQLite 索引、HTTP+RFC 6455 WS 服务）与单元/集成测试
 - **M2**：✅ Codex 风格前端壳与核心对话流（双主题、三栏浮层卡片、统一 `ProcessPanel` 自动收起、Composer、Steer/Queue、Stop、断线续接）
 - **M3**：✅ 完整 `pi` 生态特性与右侧 Diff / 文件图片预览（Extension UI 四形态、Fork、`@`/`/`/图片、Compact、Model 管理器、Git Diff + 全屏 Lightbox）
-- **M4**：✅ 双入口预编译打包（`bin/pi-codex-webui.mjs` 与 `index.ts` `pi --web`）、零运行时依赖包验证、本机 `pi v1.12.0` Live 联调及真实 909 MB Linux VPS 全量压测通过（待完成 npm 登录发布）
+- **M4**：✅ 双入口预编译打包（`bin/pi-codex-webui.mjs` 与 `index.ts` `pi --web`）、零运行时依赖包验证、本机 `pi v1.12.0` Live 联调、真实 909 MB Linux VPS 全量压测及 **GitHub Release `v0.1.0`** 分发上线
 
 ## 文档与协议
 
