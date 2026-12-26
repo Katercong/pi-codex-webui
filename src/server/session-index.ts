@@ -201,6 +201,9 @@ export class SessionIndex {
     this.db = new DatabaseSync(dbPath);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     this.initSchema();
+    if (!this.db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='search_text'").get()) {
+      this.db.exec("BEGIN; ALTER TABLE sessions ADD COLUMN search_text TEXT NOT NULL DEFAULT ''; DELETE FROM dir_signatures; UPDATE sessions SET mtime_ms=-1; PRAGMA user_version=1; COMMIT");
+    }
     this.seedDefaultsIfEmpty();
   }
 
@@ -333,8 +336,8 @@ export class SessionIndex {
       .prepare(`
         INSERT INTO sessions (
           id, file_path, cwd, title, parent_session, created_at, updated_at,
-          mtime_ms, file_size, message_count, last_model, last_thinking_level
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          mtime_ms, file_size, message_count, last_model, last_thinking_level, search_text
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           file_path = excluded.file_path,
           cwd = excluded.cwd,
@@ -346,7 +349,7 @@ export class SessionIndex {
           file_size = excluded.file_size,
           message_count = excluded.message_count,
           last_model = excluded.last_model,
-          last_thinking_level = excluded.last_thinking_level
+          last_thinking_level = excluded.last_thinking_level, search_text = excluded.search_text
       `)
       .run(
         entry.id,
@@ -360,7 +363,7 @@ export class SessionIndex {
         entry.fileSize,
         entry.messageCount,
         entry.lastModel,
-        entry.lastThinkingLevel,
+        entry.lastThinkingLevel,entry.searchText,
       );
   }
 
@@ -583,8 +586,8 @@ export class SessionIndex {
 
     if (params?.q?.trim()) {
       const pattern = `%${params.q.trim().toLowerCase()}%`;
-      conditions.push("(LOWER(title) LIKE ? OR LOWER(cwd) LIKE ? OR LOWER(id) LIKE ?)");
-      bindings.push(pattern, pattern, pattern);
+      conditions.push("(LOWER(title) LIKE ? OR LOWER(cwd) LIKE ? OR LOWER(id) LIKE ? OR instr(search_text, ?) > 0)");
+      bindings.push(pattern, pattern, pattern,params.q.trim().toLowerCase());
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
@@ -633,6 +636,15 @@ export class SessionIndex {
     this.upsertSessionEntry(entry);
     await this.refreshDirSignature(normalizedCwd);
     return this.getSession(entry.id)!;
+  }
+
+  async refreshSession(id:string) {
+    const old=this.getSession(id);
+    if (!old) return null;
+    const entry=await readSessionIndexEntry(old.filePath);
+    if(!entry || !this.getSession(id)) return null;
+    this.upsertSessionEntry(entry);
+    return this.getSession(id);
   }
 
   async renameSession(id: string, title: string): Promise<SessionSummary | null> {

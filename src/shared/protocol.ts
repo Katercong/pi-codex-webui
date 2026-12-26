@@ -112,6 +112,7 @@ export interface ThreadSnapshot {
 }
 
 export type ServerWsMessage =
+  | { type:"sessionUpdated"; session:SessionSummary }
   | { type: "subscribed"; sessionId: string; runId?: string }
   | { type: "pong"; ts: number }
   | { type: "systemMetrics"; metrics: SystemMetrics }

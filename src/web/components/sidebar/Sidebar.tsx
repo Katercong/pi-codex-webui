@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useEffect, useCallback, useMemo, useState } from "react";
 
 import type { SessionSummary } from "@shared/index";
 
@@ -43,7 +43,7 @@ export function Sidebar({
   const {
     setSidebarOpen,
     toggleTheme,
-    theme,
+    theme, transport,
     workspaces,
     sessions,
     addWorkspace,
@@ -68,9 +68,17 @@ export function Sidebar({
 
   const query = searchQuery.trim().toLowerCase();
 
+  const [matches,setMatches]=useState<SessionSummary[]>([]);
+  useEffect(()=>{
+    let current=true;
+    setMatches([]);
+    if(!query||!transport)return;
+    const timer=setTimeout(()=>void transport.listSessions({q:query}).then(rows=>{if(current)setMatches(rows)}).catch(()=>{}),220);
+    return ()=>{current=false;clearTimeout(timer)};
+  },[query,transport,sessions]);
   const grouped = useMemo(() => {
     const byCwd = new Map<string, SessionSummary[]>();
-    for (const session of sessions) {
+    for (const session of query ? matches : sessions) {
       const list = byCwd.get(session.cwd);
       if (list) list.push(session);
       else byCwd.set(session.cwd, [session]);
@@ -78,18 +86,12 @@ export function Sidebar({
     const result: Array<{ path: string; name: string; sessions: SessionSummary[] }> = [];
     for (const workspace of workspaces) {
       const all = byCwd.get(workspace.path) ?? [];
-      const matched = query
-        ? all.filter(
-            (session) =>
-              session.title.toLowerCase().includes(query) ||
-              session.cwd.toLowerCase().includes(query),
-          )
-        : all;
+      const matched = all;
       if (query && matched.length === 0) continue;
       result.push({ path: workspace.path, name: workspace.name, sessions: matched });
     }
     return result;
-  }, [workspaces, sessions, query]);
+  }, [workspaces, sessions, query,matches]);
 
   const toggleCollapsed = useCallback((path: string) => {
     setCollapsedMap((prev) => ({ ...prev, [path]: !prev[path] }));

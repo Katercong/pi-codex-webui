@@ -607,3 +607,14 @@ it("失败的助手消息可见且不泄漏原始错误", async () => {
   assert.match(JSON.stringify(messages), /模型权限/);
   assert.doesNotMatch(JSON.stringify(messages), /secret-value/);
 });
+
+it("refreshes message counts and searches assistant text without restarting",async()=>{
+ const dir=await makeTempDir("index-message-");
+ const db=new SessionIndex(dir);
+ try{
+   const s=await db.createSessionDraft({cwd:dir});
+   await fs.appendFile(s.filePath,JSON.stringify({type:"message",id:"a",message:{role:"assistant",content:[{type:"text",text:"Unique条目"}],model:"real"}})+"\n");
+   assert.equal((await db.refreshSession(s.id))?.messageCount,1);
+   assert.equal(db.listSessions({q:"unique条目"})[0].lastModel,"real");
+ }finally{db.close()}
+});

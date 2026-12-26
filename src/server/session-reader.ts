@@ -33,6 +33,7 @@ export interface SessionIndexEntry {
   mtimeMs: number;
   fileSize: number;
   messageCount: number;
+  searchText: string;
   lastModel: string | null;
   lastThinkingLevel: string | null;
 }
@@ -393,6 +394,7 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
   let updatedAt = createdAt;
   let explicitTitle: string | null = null;
   let firstUserSnippet: string | null = null;
+  const search:string[]=[];
   let messageCount = 0;
   let lastModel: string | null = null;
   let lastThinkingLevel: string | null = null;
@@ -430,6 +432,10 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
       const msg = entry.message as Record<string, unknown>;
       if (msg.role === "user") {
         messageCount += 1;
+        if (typeof msg.content==="string") search.push(msg.content);
+        else if(Array.isArray(msg.content)) for(const block of msg.content) {
+          if(block?.type==="text" && typeof block.text==="string") search.push(block.text);
+        }
         if (!firstUserSnippet) {
           const { text } = extractUserContent(msg.content);
           const snippet = formatSnippetTitle(text);
@@ -439,6 +445,10 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
         }
       } else if (msg.role === "assistant") {
         messageCount += 1;
+        if (typeof msg.content==="string") search.push(msg.content);
+        else if(Array.isArray(msg.content)) for(const block of msg.content) {
+          if(block?.type==="text" && typeof block.text==="string") search.push(block.text);
+        }
         const msgModel = asNonEmptyString(msg.model);
         if (msgModel) {
           lastModel = msgModel;
@@ -457,7 +467,7 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
     updatedAt,
     mtimeMs: stat.mtimeMs,
     fileSize: stat.size,
-    messageCount,
+    messageCount, searchText:search.join("\n").toLowerCase(),
     lastModel,
     lastThinkingLevel,
   };

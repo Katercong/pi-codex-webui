@@ -459,6 +459,11 @@ export async function createWebUiServer(
     runId: string;
     event: Record<string, unknown>;
   }) => {
+    if (payload.event.type==="agent_settled" || payload.event.type==="compaction_end") {
+      void sessionIndex.refreshSession(payload.sessionId).then(session=>{
+        if(session) wsHub.broadcastAll({type:"sessionUpdated",session:{...session,workerStatus:workerPool.getWorkerStatus(session.id)}});
+      }).catch(()=>console.warn("会话索引刷新失败"));
+    }
     wsHub.broadcastToSession(payload.sessionId, {
       type: "rpcEvent",
       sessionId: payload.sessionId,

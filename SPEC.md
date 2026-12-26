@@ -496,3 +496,6 @@ export type ServerWsMessage =
 
 ### 运行实例与订阅确认
 客户端 subscribe 可带 runId 与 lastSeq。服务器先返回 subscribed（sessionId、可选 runId），再按现有契约发送快照或重放。rpcEvent 与 threadSnapshot 携带运行实例 runId，实例变化时清空旧序号。未确认的发送在重连后先核对历史，禁止自动重复投递。
+
+### 索引更新
+每轮结束后通过 sessionUpdated 推送最新 session 摘要。GET /api/sessions 的 q 兼查活动分支的用户及助手正文，不索引思考、工具输出或图片。SQLite 版本 1 增加 search_text，旧库启动时从 JSONL 重建。

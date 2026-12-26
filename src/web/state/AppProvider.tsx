@@ -381,6 +381,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [mode, pushToast]);
 
+  const fileDrafts=useRef(new Map<string,PendingAttachment[]>());
+  useEffect(()=>{
+    if(!activeSessionId)return;
+    return ()=>{fileDrafts.current.set(activeSessionId,composerAttachments);
+       setDraftBySession(d=>d[activeSessionId]===composerText?d:{...d,[activeSessionId]:composerText})};
+  },[activeSessionId,composerAttachments,composerText]);
   const revision = useRef(0);
   const pending = useRef(new Map<string,{sessionId:string; bubble:Extract<ChatMessage,{role:"user"}>; baseline:number}>());
   const refreshActiveHistory = useCallback(async (id:string) => {
@@ -404,6 +410,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(()=>{
     setMessagesState([]); setQueue([]); setPendingUi([]);
+    setComposerText(activeSessionId?draftBySession[activeSessionId]??"":"");
+    setComposerAttachments(activeSessionId?fileDrafts.current.get(activeSessionId)??[]:[]);
     setStreamingStatus(activeSessionRef.current?.workerStatus ?? null);
     if(!transport || !activeSessionId) return;
     transport.subscribe(activeSessionId);
@@ -427,6 +435,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return transport.onMessage((message: ServerWsMessage) => {
       if (message.type === "systemMetrics") {
         setMetrics(message.metrics);
+        return;
+      }
+      if(message.type==="sessionUpdated"){
+        setSessions(prev=>[message.session,...prev.filter(s=>s.id!==message.session.id)]);
+        void transport.listWorkspaces().then(setWorkspaces).catch(()=>{});
         return;
       }
       if (message.type === "workerStateChanged") {
@@ -658,9 +671,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const selectSession = useCallback(
     (id: string) => {
-      if (activeSessionId) {
-        setDraftBySession((prev) => ({ ...prev, [activeSessionId]: composerText }));
-      }
       setActiveSessionId(id);
       if (typeof window !== "undefined" && window.innerWidth <= 960) setSidebarOpen(false);
     },
@@ -674,6 +684,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const created = await transport.createSession({ cwd });
         setSessions((prev) => [created, ...prev]);
         setActiveSessionId(created.id);
+        void transport.listWorkspaces().then(setWorkspaces).catch(()=>{});
         setMessagesState([]);
         pushToast("已创建会话草稿");
       } catch (error) {
@@ -731,7 +742,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (sessionId: string) => {
       if (!transport) return;
       const snapshot = sessions.find((session) => session.id === sessionId);
-      if (!snapshot) return;
+      if (!snapshot || !window.confirm("确定永久删除此会话及全部消息？")) return;
       try {
         await transport.deleteSession(sessionId);
         setSessions((prev) => prev.filter((session) => session.id !== sessionId));
@@ -739,18 +750,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const next = sessions.find((session) => session.id !== sessionId);
           setActiveSessionId(next?.id ?? null);
         }
-        pushToast("已删除会话", "warn", () => {
-          void (async () => {
-            try {
-              const restored = await transport.createSession({ cwd: snapshot.cwd, title: snapshot.title });
-              setSessions((prev) => [restored, ...prev]);
-              setActiveSessionId(restored.id);
-              pushToast("已撤销删除");
-            } catch {
-              pushToast("撤销失败", "err");
-            }
-          })();
-        });
+        pushToast("已删除会话","warn");
       } catch (error) {
         pushToast(error instanceof Error ? error.message : "删除失败", "err");
       }
