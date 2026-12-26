@@ -2,11 +2,12 @@
 
 对标 **Codex Desktop GUI** 视觉与交互质感、专为原生 [pi](https://github.com/earendil-works/pi)（`@earendil-works/pi-coding-agent`）打造的轻量化 WebUI。针对 **1GB 内存 VPS（SSH 端口转发）** 深度优化，同时在高内存主机上自动放宽并发与缓存策略。
 
-> 当前处于架构与契约锁定阶段（v1 SPEC 已就绪，详见 [SPEC.md](./SPEC.md)）。
+> 当前已完成 v1 架构契约（[SPEC.md](./SPEC.md)）、交互式产品原型（[prototype/index.html](./prototype/index.html)）与前端交接文档（[HANDOFF.md](./HANDOFF.md)），即将进入正式前端工程开发。
 
 ## 核心特性
 
-- **经典 Codex 三栏克制界面**：左侧 Workspace / Thread 导航、中间流式对话与悬浮 Composer、右侧可折叠「Git 变更审查（Unified / Split Diff + 回滚） / 文件与图片预览」抽屉；全简体中文，支持浅色 / 深色双主题（跟随系统 + 手动切换）。
+- **经典 Codex 三栏浮层卡片界面**：桌面端 `12px` 外框留白与 `14px` 圆角浮层卡片；左侧快捷入口（新建会话选项目、折叠内联搜索、插件与扩展、零 Cron 白话定时任务）与 Workspace / Thread 导航；中间流式对话与 Codex 极简 Composer（`+` 合并菜单、上下文进度环、合并式模型与思考强度滑块胶囊）；右侧可拖拽调宽「Git 变更审查（Unified / Split Diff + 回滚） / 文件与图片预览」抽屉，内置全屏 Lightbox。全简体中文，支持浅色 / 深色双主题（跟随系统 + 手动切换）。
+- **流式过程自动收起**：思考增量与工具调用实时流式展开，完成后自动平滑收起为单行摘要，仅保留最终结论与代码/图片卡片；随时支持手动点击展开回看完整过程，且尊重运行期间用户的手动切换状态。
 - **轻量极致、适配 1GB VPS**：
   - 前端预编译为纯静态产物（`dist/web/`），VPS 端免构建依赖；
   - 零冗余 Node 原生 HTTP + WebSocket + `node:sqlite` 服务端（目标常驻 RSS `<= 50MB`）；
@@ -68,4 +69,6 @@ pi --web
 ## 文档与协议
 
 - 完整工程架构与接口契约：[SPEC.md](./SPEC.md)
+- 前端正式开发交接文档：[HANDOFF.md](./HANDOFF.md)
+- 已验收交互原型基准：[prototype/index.html](./prototype/index.html)
 - 代码仓库：[Katercong/pi-codex-webui](https://github.com/Katercong/pi-codex-webui)
