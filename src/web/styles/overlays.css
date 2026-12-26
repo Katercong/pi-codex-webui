@@ -689,3 +689,40 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* 长列表的编辑区随对应行展开，操作栏留在滚动容器外。 */
+.modal-foot, .modal-head { flex-shrink: 0; }
+.modal-body { overscroll-behavior: contain; }
+.modal-body > .ov-stack { flex-shrink: 0; }
+.ov-foot-bar, .ov-section-head, .ov-row-actions { flex-wrap: wrap; }
+.ov-section-head > .ov-input { flex: 1; min-width: 125px; }
+.ov-row-main, .ov-card, .model-entry, .ov-row-title > span, .ov-row-desc { overflow-wrap: anywhere; }
+.model-entry .mono { user-select: all; }
+.model-entry:has(.inline-edit) .ov-model-crud-row {
+  border-color: var(--line-strong);
+  background: var(--bg-subtle);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+.model-entry .inline-edit {
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  border-top: 0;
+  padding-block: 12px;
+}
+.inline-edit { min-width: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .inline-edit { animation: inline-open 180ms var(--ease-out); }
+  @keyframes inline-open {
+    from { opacity: 0; transform: translateY(-5px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
+@media (max-width: 600px) {
+  .modal .ov-model-crud-row, .modal .ov-row-card, .modal .ov-provider-head { align-items: stretch; flex-direction: column; gap: 4px; }
+  .modal .ov-row-actions { justify-content: flex-end; }
+  .modal .icon-btn, .modal .text-btn, .modal .ov-chip, .modal .seg-tab { min-width: 44px; min-height: 44px; }
+  .modal .ov-input { min-width: 0; font-size: 16px; }
+  .modal .ov-row-actions .icon-btn:last-child { margin-left: 8px; }
+  .modal .ov-foot-bar { gap: 4px; }
+  .modal .modal-body { padding: 12px; }
+  .modal .modal-foot { padding: 8px 12px; }
+}

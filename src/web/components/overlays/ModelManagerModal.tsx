@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, useRef, useLayoutEffect } from "react";
 
 import type {
   DiscoverModelsResponse,
@@ -12,6 +12,7 @@ import type {
 
 import { useApp } from "../../state/AppProvider";
 import { IconPencil, IconPlus, IconTrash } from "../ui/Icons";
+import { InlineEditor } from "../ui/InlineEditor";
 import { Modal } from "../ui/Modal";
 
 export interface ModelManagerModalProps {
@@ -71,73 +72,173 @@ const EMPTY_MODEL_DRAFT: ModelDraft = {
   imageInput: false,
 };
 
-/**
- * 模型与 Provider 管理弹窗：列表展示、检测目录、模型拉取导入与增删改。
- */
+type Row = { key: string; value: ModelDraft; original?: ModelDraft; removed?: boolean };
+function row(model: ProviderModelConfig, imported = false): Row {
+  const value = {
+    id: model.id,
+    name: model.name,
+    contextWindow: String(model.contextWindow ?? ""),
+    maxTokens: String(model.maxTokens ?? ""),
+    reasoning: model.reasoning,
+    textInput: model.input.includes("text"),
+    imageInput: model.input.includes("image"),
+  };
+  return { key: crypto.randomUUID(), value, original: imported ? undefined : value };
+}
+function changed(r: Row) {
+  return r.removed || JSON.stringify(r.value) !== JSON.stringify(r.original);
+}
+function check(r: Row, rows: Row[]) {
+  const m = r.value;
+  if (!m.id.trim()) return { field: "model-id-input", text: "请填写模型 ID" };
+  if (rows.some((other) => other.key !== r.key && !other.removed && other.value.id.trim() === m.id.trim()))
+    return { field: "model-id-input", text: "模型 ID 重复" };
+  for (const [field, v] of [
+    ["model-ctx-input", m.contextWindow],
+    ["model-max-input", m.maxTokens],
+  ]) {
+    if (v !== "" && (!/^[1-9]\d*$/.test(v) || !Number.isSafeInteger(Number(v))))
+      return { field, text: "请填写正整数或留空" };
+  }
+  if (!m.textInput && !m.imageInput) return { field: "model-input-types", text: "至少选择一种输入类型" };
+}
+function serialize({ value: m }: Row): ProviderModelConfig {
+  const input: ProviderModelConfig["input"] = [];
+  if (m.textInput) input.push("text");
+  if (m.imageInput) input.push("image");
+  return {
+    id: m.id.trim(),
+    name: m.name.trim() || m.id.trim(),
+    contextWindow: Number(m.contextWindow) || null,
+    maxTokens: Number(m.maxTokens) || null,
+    reasoning: m.reasoning,
+    input,
+  };
+}
+
 export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
-  const { providers, refreshProviders, transport, pushToast } = useApp();
-
+  const { providers, transport, refreshProviders, pushToast } = useApp();
   const [probeMap, setProbeMap] = useState<Record<string, ProbeProviderResponse | "loading">>({});
-  const [discoverState, setDiscoverState] = useState<{
-    providerId: string;
-    loading: boolean;
-    response: DiscoverModelsResponse | null;
-    selectedIds: Record<string, boolean>;
-  } | null>(null);
-
-  const [editorMode, setEditorMode] = useState<"create" | "edit" | null>(null);
-  const [editingProvider, setEditingProvider] = useState<MaskedProviderConfig | null>(null);
+  const [busyProviderId, setBusyProviderId] = useState("");
+  const [editingProvider, setProvider] = useState<MaskedProviderConfig | null>(null);
+  const [detail, setDetail] = useState(false);
   const [name, setName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [protocol, setProtocol] = useState<ProviderProtocol>("openai-compatible");
   const [apiKey, setApiKey] = useState("");
   const [clearApiKey, setClearApiKey] = useState(false);
-  const [formModels, setFormModels] = useState<ProviderModelConfig[]>([]);
-  const [modelDraft, setModelDraft] = useState<ModelDraft>(EMPTY_MODEL_DRAFT);
-  const [editingModelIndex, setEditingModelIndex] = useState<number | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
+  const [rows, setRows] = useState<Row[]>([]);
+  const [active, setActive] = useState("");
+  const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(false);
-  const [busyProviderId, setBusyProviderId] = useState<string | null>(null);
-
+  const [formError, setFormError] = useState<string | null>(null);
+  const [leave, setLeave] = useState<"back" | "close" | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [discovery, setDiscovery] = useState<DiscoverModelsResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [page, setPage] = useState(0);
+  const [chosen, setChosen] = useState<string[]>([]);
+  const [hide, setHide] = useState(true);
+  const generation = useRef(0);
+  const list = useRef<HTMLDivElement>(null);
+  const scroll = useRef(0);
+  const focusTarget = useRef("");
+  const count =
+    rows.filter(changed).length +
+    Number(
+      !!apiKey ||
+        clearApiKey ||
+        name !== (editingProvider?.name ?? "") ||
+        baseUrl !== (editingProvider?.baseUrl ?? "https://api.openai.com/v1") ||
+        protocol !== (editingProvider?.protocol ?? "openai-compatible"),
+    );
   useEffect(() => {
-    if (open) {
-      void refreshProviders();
-    } else {
-      setEditorMode(null);
-      setEditingProvider(null);
-      setDiscoverState(null);
-      setFormError(null);
+    if (open) void refreshProviders().catch(() => pushToast("服务商加载失败", "err"));
+  }, [open, refreshProviders, pushToast]);
+  useLayoutEffect(() => {
+    const body = list.current?.closest(".modal-body");
+    if (body) body.scrollTop = detail ? 0 : scroll.current;
+  }, [detail]);
+  useLayoutEffect(() => {
+    const target = focusTarget.current;
+    if (!target) return;
+    focusTarget.current = "";
+    const el = document.getElementById(target);
+    el?.focus({ preventScroll: true });
+    const panel = el?.closest(".model-entry");
+    const body = el?.closest(".modal-body");
+    if (panel && body) {
+      const rect = panel.getBoundingClientRect(),
+        bounds = body.getBoundingClientRect();
+      if (rect.top < bounds.top || rect.bottom > bounds.bottom) body.scrollTop += rect.top - bounds.top - 8;
+    } else el?.scrollIntoView({ block: "nearest" });
+  });
+  function select(key: string, field = "model-id-input") {
+    focusTarget.current = field;
+    setActive(key);
+  }
+  function collapse() {
+    list.current
+      ?.querySelector<HTMLButtonElement>('.model-entry [aria-expanded="true"]')
+      ?.focus({ preventScroll: true });
+    setActive("");
+  }
+  function start(provider: MaskedProviderConfig | null, load = false) {
+    scroll.current = list.current?.closest(".modal-body")?.scrollTop ?? 0;
+    setDetail(true);
+    setProvider(provider);
+    setExpanded(!provider);
+    setName(provider?.name ?? "");
+    setBaseUrl(provider?.baseUrl ?? "https://api.openai.com/v1");
+    setProtocol(provider?.protocol ?? "openai-compatible");
+    setApiKey("");
+    setClearApiKey(false);
+    setRows(provider?.models.map((m) => row(m)) ?? []);
+    setQuery("");
+    setActive("");
+    setFormError(null);
+    setDiscovery(null);
+    setLoading(false);
+    setHide(true);
+    if (load && provider) void discover(provider);
+  }
+  function finish(close: boolean) {
+    generation.current++;
+    setDetail(false);
+    setApiKey("");
+    setLeave(null);
+    setRows([]);
+    setProvider(null);
+    setFormError(null);
+    if (close) onClose();
+  }
+  function exit(close: boolean) {
+    if (saving) return;
+    if (leave) {
+      setLeave(null);
+      return;
     }
-  }, [open, refreshProviders]);
-
-  const openCreateForm = useCallback(() => {
-    setEditorMode("create");
-    setEditingProvider(null);
-    setName("");
-    setBaseUrl("https://api.openai.com/v1");
-    setProtocol("openai-compatible");
-    setApiKey("");
-    setClearApiKey(false);
-    setFormModels([]);
-    setModelDraft(EMPTY_MODEL_DRAFT);
-    setEditingModelIndex(null);
-    setFormError(null);
-  }, []);
-
-  const openEditForm = useCallback((provider: MaskedProviderConfig) => {
-    setEditorMode("edit");
-    setEditingProvider(provider);
-    setName(provider.name);
-    setBaseUrl(provider.baseUrl);
-    setProtocol(provider.protocol);
-    setApiKey("");
-    setClearApiKey(false);
-    setFormModels(provider.models.map((m) => ({ ...m, input: [...m.input] })));
-    setModelDraft(EMPTY_MODEL_DRAFT);
-    setEditingModelIndex(null);
-    setFormError(null);
-  }, []);
-
+    if (detail && count) setLeave(close ? "close" : "back");
+    else finish(close);
+  }
+  async function handleDeleteProvider(provider: MaskedProviderConfig) {
+    if (
+      busyProviderId ||
+      !confirm(`删除服务商「${provider.name}」及其 ${provider.models.length} 个模型？此操作无法撤销。`)
+    )
+      return;
+    setBusyProviderId(provider.id);
+    try {
+      await transport.deleteProvider(provider.id);
+      await refreshProviders();
+      pushToast("已删除服务商");
+    } catch {
+      pushToast("删除失败，请重试", "err");
+    } finally {
+      setBusyProviderId("");
+    }
+  }
   const [checks, setChecks] = useState<Record<string, string>>({});
   const [testing, setTesting] = useState(false);
   async function infer(provider: MaskedProviderConfig, ids: string[]) {
@@ -193,267 +294,177 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
     [transport],
   );
 
-  const handleDiscover = useCallback(
-    async (provider: MaskedProviderConfig) => {
-      setDiscoverState({
+  async function discover(provider: MaskedProviderConfig) {
+    const id = ++generation.current;
+    setLoading(true);
+    setDiscovery(null);
+    setChosen([]);
+    setFilter("");
+    setPage(0);
+    try {
+      const res = await transport.discoverModels({
         providerId: provider.id,
-        loading: true,
-        response: null,
-        selectedIds: {},
+        protocol: provider.protocol,
+        baseUrl: provider.baseUrl,
       });
-      try {
-        const response = await transport.discoverModels({
-          providerId: provider.id,
-          protocol: provider.protocol,
-          baseUrl: provider.baseUrl,
-        });
-        const selectedIds: Record<string, boolean> = {};
-        for (const item of response.models) {
-          selectedIds[item.id] = true;
-        }
-        setDiscoverState({
-          providerId: provider.id,
-          loading: false,
-          response,
-          selectedIds,
-        });
-      } catch (error) {
-        setDiscoverState({
-          providerId: provider.id,
-          loading: false,
-          response: {
-            ok: false,
-            models: [],
-            statusCode: null,
-            message: error instanceof Error ? error.message : "拉取模型失败",
-          },
-          selectedIds: {},
-        });
-      }
-    },
-    [transport],
-  );
-
-  const handleImportDiscovered = useCallback(
-    async (provider: MaskedProviderConfig) => {
-      if (!discoverState || discoverState.providerId !== provider.id || !discoverState.response) return;
-      const chosen = discoverState.response.models.filter((item) => discoverState.selectedIds[item.id]);
-      if (chosen.length === 0) {
-        pushToast("请至少选择一个待导入模型", "warn");
-        return;
-      }
-
-      const existingIds = new Set(provider.models.map((m) => m.id));
-      const additions: ProviderModelConfig[] = chosen
-        .filter((item) => !existingIds.has(item.id))
-        .map((item) => ({
-          id: item.id,
-          name: item.name,
-          contextWindow: item.contextWindow,
-          maxTokens: 8192,
-          reasoning: false,
-          input: ["text"],
-        }));
-
-      if (additions.length === 0) {
-        pushToast("所选模型已存在", "warn");
-        return;
-      }
-
-      setBusyProviderId(provider.id);
-      try {
-        await transport.upsertProvider(provider.id, {
-          id: provider.id,
-          name: provider.name,
-          protocol: provider.protocol,
-          baseUrl: provider.baseUrl,
-          models: [...provider.models, ...additions],
-        });
-        await refreshProviders();
-        setDiscoverState(null);
-        pushToast(`已导入 ${additions.length} 个模型`);
-      } catch (error) {
-        pushToast(error instanceof Error ? error.message : "导入模型失败", "err");
-      } finally {
-        setBusyProviderId(null);
-      }
-    },
-    [discoverState, transport, refreshProviders, pushToast],
-  );
-
-  const handleDeleteProvider = useCallback(
-    async (provider: MaskedProviderConfig) => {
-      if (busyProviderId || !confirm(`删除服务商「${provider.name}」及其 ${provider.models.length} 个模型？此操作无法撤销。`)) return;
-      setBusyProviderId(provider.id);
-      try {
-        await transport.deleteProvider(provider.id);
-        await refreshProviders();
-        if (editingProvider?.id === provider.id) {
-          setEditorMode(null);
-          setEditingProvider(null);
-        }
-        pushToast(`已删除 Provider：${provider.name}`, "warn");
-      } catch (error) {
-        pushToast(error instanceof Error ? error.message : "删除失败", "err");
-      } finally {
-        setBusyProviderId(null);
-      }
-    },
-    [busyProviderId, transport, refreshProviders, editingProvider, pushToast],
-  );
-
-  const handleSaveModelDraft = useCallback(() => {
-    const id = modelDraft.id.trim();
-    const displayName = modelDraft.name.trim() || id;
-    if (!id) {
-      setFormError("请填写模型 ID");
-      return;
+      if (generation.current === id) setDiscovery(res);
+    } catch {
+      if (generation.current === id) setFormError("拉取失败，请重试");
+    } finally {
+      if (generation.current === id) setLoading(false);
     }
-
-    const inputTypes: ("text" | "image")[] = [];
-    if (modelDraft.textInput) inputTypes.push("text");
-    if (modelDraft.imageInput) inputTypes.push("image");
-    if (inputTypes.length === 0) inputTypes.push("text");
-
-    const parsedCtx = Number(modelDraft.contextWindow);
-    const parsedMax = Number(modelDraft.maxTokens);
-    const entry: ProviderModelConfig = {
-      id,
-      name: displayName,
-      contextWindow: Number.isFinite(parsedCtx) && parsedCtx > 0 ? Math.round(parsedCtx) : null,
-      maxTokens: Number.isFinite(parsedMax) && parsedMax > 0 ? Math.round(parsedMax) : null,
-      reasoning: modelDraft.reasoning,
-      input: inputTypes,
-    };
-
-    setFormModels((prev) => {
-      if (editingModelIndex !== null && prev[editingModelIndex]) {
-        return prev.map((item, idx) => (idx === editingModelIndex ? entry : item));
-      }
-      if (prev.some((item) => item.id === entry.id)) {
-        return prev.map((item) => (item.id === entry.id ? entry : item));
-      }
-      return [...prev, entry];
-    });
-    setModelDraft(EMPTY_MODEL_DRAFT);
-    setEditingModelIndex(null);
-    setFormError(null);
-  }, [modelDraft, editingModelIndex]);
-
-  const handleEditModel = useCallback((model: ProviderModelConfig, index: number) => {
-    setEditingModelIndex(index);
-    setModelDraft({
-      id: model.id,
-      name: model.name,
-      contextWindow: model.contextWindow != null ? String(model.contextWindow) : "",
-      maxTokens: model.maxTokens != null ? String(model.maxTokens) : "",
-      reasoning: model.reasoning,
-      textInput: model.input.includes("text"),
-      imageInput: model.input.includes("image"),
-    });
-  }, []);
-
-  const handleSaveProvider = useCallback(
-    async (event: FormEvent) => {
-      event.preventDefault();
-      if (saving) return;
-      const trimmedName = name.trim();
-      const trimmedUrl = baseUrl.trim();
-      const trimmedKey = apiKey.trim();
-
-      if (!trimmedName) {
-        setFormError("请填写 Provider 名称");
-        return;
-      }
-      if (!URL_RE.test(trimmedUrl)) {
-        setFormError("服务地址需以 http:// 或 https:// 开头");
-        return;
-      }
-      if (!clearApiKey) {
-        const keyErr = validateApiKey(apiKey);
-        if (keyErr) {
-          setFormError(keyErr);
-          return;
-        }
-      }
-
-      const id = editingProvider ? editingProvider.id : slugifyProviderId(trimmedName);
-      setFormError(null);
-      setSaving(true);
-      try {
-        await transport.upsertProvider(id, {
-          id,
-          name: trimmedName,
-          protocol,
-          baseUrl: trimmedUrl,
-          apiKey: !clearApiKey && trimmedKey ? trimmedKey : undefined,
-          clearApiKey: clearApiKey ? true : undefined,
-          models: formModels,
-        });
-        await refreshProviders();
-        pushToast(editingProvider ? `已更新 ${trimmedName}` : `已添加 ${trimmedName}`);
-        setEditorMode(null);
-        setEditingProvider(null);
-      } catch (error) {
-        setFormError(error instanceof Error ? error.message : "保存 Provider 失败");
-      } finally {
-        setSaving(false);
-      }
-    },
-    [
-      saving,
-      name,
-      baseUrl,
-      apiKey,
-      clearApiKey,
-      editingProvider,
-      protocol,
-      formModels,
-      transport,
-      refreshProviders,
-      pushToast,
-    ],
+  }
+  const existing = new Set(rows.filter((r) => !r.removed).map((r) => r.value.id.trim()));
+  const candidates = (discovery?.models ?? []).filter(
+    (m) =>
+      (!hide || !existing.has(m.id)) && (m.name + " " + m.id).toLowerCase().includes(filter.toLowerCase()),
   );
-
+  const visible = candidates.slice(page * 10, page * 10 + 10);
+  const additions = discovery?.models.filter((m) => chosen.includes(m.id) && !existing.has(m.id)) ?? [];
+  function toggle(ids: string[], yes: boolean) {
+    setChosen((prev) => (yes ? [...new Set([...prev, ...ids])] : prev.filter((id) => !ids.includes(id))));
+  }
+  function upload() {
+    setRows([
+      ...additions.map((m) => row({ ...m, input: ["text"], reasoning: false, maxTokens: 8192 }, true)),
+      ...rows,
+    ]);
+    setQuery("");
+    setDiscovery(null);
+    setActive("");
+    pushToast(`已加入 ${additions.length} 个模型，请保存配置`);
+  }
+  function update(key: string, fn: (r: Row) => Row) {
+    setRows((prev) => prev.map((r) => (r.key === key ? fn(r) : r)));
+    setFormError(null);
+  }
+  function undo(r: Row) {
+    const original = r.original;
+    if (original) update(r.key, (x) => ({ ...x, value: original, removed: false }));
+    else setRows((prev) => prev.filter((x) => x.key !== r.key));
+    if (active === r.key) setActive("");
+  }
+  async function save() {
+    if (saving) return;
+    const close = leave === "close";
+    setLeave(null);
+    const id = editingProvider?.id ?? slugifyProviderId(name);
+    function invalid(field: string, msg: string) {
+      setExpanded(true);
+      setFormError(msg);
+      focusTarget.current = field;
+      requestAnimationFrame(() => document.getElementById(field)?.focus());
+    }
+    if (!name.trim()) return invalid("prov-name", "请填写服务商名称");
+    if (!editingProvider && providers.some((p) => p.id === id))
+      return invalid("prov-name", "名称与已有服务商冲突");
+    if (!URL_RE.test(baseUrl.trim())) return invalid("prov-url", "请填写完整服务地址");
+    const keyError = validateApiKey(apiKey);
+    if (keyError) return invalid("prov-key", keyError);
+    for (const r of rows) {
+      if (r.removed) continue;
+      const issue = check(r, rows);
+      if (issue) {
+        setQuery("");
+        select(r.key, issue.field);
+        setFormError(issue.text);
+        requestAnimationFrame(() => document.getElementById(issue.field)?.focus());
+        return;
+      }
+    }
+    setSaving(true);
+    setFormError(null);
+    try {
+      await transport.upsertProvider(id, {
+        id,
+        name: name.trim(),
+        protocol,
+        baseUrl: baseUrl.trim(),
+        apiKey: !clearApiKey && apiKey ? apiKey : undefined,
+        clearApiKey: clearApiKey || undefined,
+        models: rows.filter((r) => !r.removed).map(serialize),
+      });
+      await refreshProviders();
+      setChecks({});
+      setProbeMap({});
+      finish(close);
+      pushToast("配置已保存");
+    } catch (e) {
+      setFormError(e instanceof Error ? e.message : "保存失败，请重试");
+    } finally {
+      setSaving(false);
+    }
+  }
+  const saved = editingProvider;
+  const entries = rows.filter(
+    (r) =>
+      [r.original?.name, r.original?.id, r.value.name, r.value.id]
+        .join(" ")
+        .toLowerCase()
+        .includes(query.trim().toLowerCase()) || active === r.key,
+  );
   return (
     <Modal
       open={open}
-      onClose={onClose}
-      title="模型管理"
-      className="ov-modal-wide"
+      title={detail ? (editingProvider?.name ?? "添加服务商") : "模型管理"}
+      className="ov-modal-wide model-manager"
+      onClose={() => exit(true)}
       footer={
-        <div className="ov-foot-bar">
-          <button className="text-btn bordered" type="button" onClick={onClose}>
-            关闭
-          </button>
-        </div>
+        detail ? (
+          <div className="ov-section" style={{ width: "100%" }}>
+            {formError && (
+              <span role="alert" className="ov-error">
+                {formError}
+              </span>
+            )}
+            <div className="ov-foot-bar">
+              <span style={{ marginRight: "auto" }} role="status">
+                {leave ? "有未保存修改" : count + " 项修改"}
+              </span>
+              {leave ? (
+                <>
+                  <button className="text-btn" onClick={() => setLeave(null)}>
+                    继续编辑
+                  </button>
+                  <button className="text-btn" onClick={() => finish(leave === "close")}>
+                    放弃修改
+                  </button>
+                </>
+              ) : (
+                <button disabled={saving} className="text-btn" onClick={() => exit(false)}>
+                  取消
+                </button>
+              )}
+              <button className="text-btn primary" disabled={saving || !count} onClick={() => void save()}>
+                {saving ? "保存中…" : "保存配置"}
+              </button>
+            </div>
+          </div>
+        ) : undefined
       }
     >
-      <div className="ov-stack">
-        <section className="ov-section">
-          <div className="ov-section-head">
-            <h3 className="ov-section-title">已配置服务商</h3>
-            {editorMode === null && (
-              <button className="text-btn primary" type="button" onClick={openCreateForm}>
+      <div className="ov-stack" ref={list} inert={saving || !!leave}>
+        {!detail ? (
+          <>
+            <div className="ov-section-head">
+              <h3 className="ov-section-title">已配置服务商</h3>
+              <button className="text-btn primary" onClick={() => start(null)}>
                 <IconPlus />
-                <span>添加 Provider</span>
+                添加服务商
               </button>
-            )}
-          </div>
-
-          {providers.length === 0 ? (
-            <div className="ov-empty">暂无服务商配置，请点击右上角添加</div>
-          ) : (
+            </div>
             <div className="ov-provider-list">
               {providers.map((provider) => {
                 const probe = probeMap[provider.id];
-                const isDiscoverOpen = discoverState?.providerId === provider.id;
+
                 return (
                   <div className="ov-provider-card" key={provider.id}>
                     <div className="ov-provider-head">
                       <div className="ov-row-main">
                         <div className="ov-row-title">
-                          <span>{provider.name}</span>
+                          <button className="text-btn" onClick={() => start(provider)}>
+                            {provider.name}
+                          </button>
                           <span className="ov-badge">{protocolLabel(provider.protocol)}</span>
                           <span className="ov-badge tnum">{provider.models.length} 模型</span>
                         </div>
@@ -483,8 +494,8 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
                         <button
                           className="text-btn bordered"
                           type="button"
-                          disabled={isDiscoverOpen && discoverState.loading}
-                          onClick={() => void handleDiscover(provider)}
+                          disabled={!!busyProviderId}
+                          onClick={() => start(provider, true)}
                         >
                           拉取模型
                         </button>
@@ -493,7 +504,7 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
                           type="button"
                           aria-label={`编辑 ${provider.name}`}
                           title="编辑"
-                          onClick={() => openEditForm(provider)}
+                          onClick={() => start(provider)}
                         >
                           <IconPencil />
                         </button>
@@ -509,378 +520,444 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
                         </button>
                       </div>
                     </div>
-
-                    {provider.models.length > 0 && (
-                      <div className="ov-chips">
-                        <button
-                          className="text-btn bordered"
-                          disabled={testing}
-                          onClick={() =>
-                            void infer(
-                              provider,
-                              provider.models.map((m) => m.id),
-                            )
-                          }
-                        >
-                          测试全部模型
-                        </button>
-                        {provider.models.map((m) => (
-                          <span className="ov-badge tnum" key={m.id}>
-                            <span>{m.name}</span>
-                            <button
-                              className="text-btn"
-                              disabled={testing}
-                              onClick={() => void infer(provider, [m.id])}
-                            >
-                              {checks[provider.id + "/" + m.id] ?? "测试推理"}
-                            </button>
-                            {m.contextWindow ? <span>{Math.round(m.contextWindow / 1000)}K</span> : null}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-
-                    {isDiscoverOpen && discoverState && (
-                      <div className="ov-discover-box">
-                        {discoverState.loading ? (
-                          <p className="ov-hint">正在拉取可用模型列表...</p>
-                        ) : discoverState.response && discoverState.response.models.length > 0 ? (
-                          <>
-                            <div className="ov-section-head">
-                              <span className="ov-label">
-                                发现模型（<span className="tnum">{discoverState.response.models.length}</span>
-                                ）
-                              </span>
-                              <button
-                                className="text-btn primary"
-                                type="button"
-                                disabled={busyProviderId === provider.id}
-                                onClick={() => void handleImportDiscovered(provider)}
-                              >
-                                导入所选模型
-                              </button>
-                            </div>
-                            {discoverState.response.models.map((candidate) => (
-                              <label className="ov-check-row" key={candidate.id}>
-                                <span className="ov-check-left">
-                                  <input
-                                    type="checkbox"
-                                    checked={Boolean(discoverState.selectedIds[candidate.id])}
-                                    onChange={(event) =>
-                                      setDiscoverState((prev) =>
-                                        prev
-                                          ? {
-                                              ...prev,
-                                              selectedIds: {
-                                                ...prev.selectedIds,
-                                                [candidate.id]: event.target.checked,
-                                              },
-                                            }
-                                          : null,
-                                      )
-                                    }
-                                  />
-                                  <span>{candidate.name}</span>
-                                  <span className="mono ov-hint">{candidate.id}</span>
-                                </span>
-                                {candidate.contextWindow ? (
-                                  <span className="ov-hint tnum">
-                                    {Math.round(candidate.contextWindow / 1000)}K
-                                  </span>
-                                ) : null}
-                              </label>
-                            ))}
-                          </>
-                        ) : (
-                          <p className="ov-hint">{discoverState.response?.message ?? "暂无可导入的新模型"}</p>
-                        )}
-                      </div>
-                    )}
                   </div>
                 );
               })}
             </div>
-          )}
-        </section>
-
-        {editorMode !== null && (
-          <section className="ov-section">
+          </>
+        ) : (
+          <>
             <div className="ov-section-head">
-              <h3 className="ov-section-title">
-                {editorMode === "edit" ? `编辑 ${editingProvider?.name ?? ""}` : "添加 Provider"}
-              </h3>
+              <button className="text-btn" onClick={() => exit(false)}>
+                ‹ 返回服务商
+              </button>
               <button
-                className="text-btn"
-                type="button"
-                onClick={() => {
-                  setEditorMode(null);
-                  setEditingProvider(null);
-                  setFormError(null);
-                }}
+                className="text-btn bordered"
+                aria-expanded={expanded}
+                onClick={() => setExpanded(!expanded)}
               >
-                收起表单
+                基础资料 {expanded ? "▴" : "▾"}
               </button>
             </div>
-
-            <form className="ov-card" onSubmit={(event) => void handleSaveProvider(event)}>
-              <div className="ov-grid-2">
-                <div className="ov-field">
-                  <label className="ov-label" htmlFor="prov-name">
-                    名称
-                  </label>
-                  <input
-                    id="prov-name"
-                    className="ov-input"
-                    type="text"
-                    value={name}
-                    placeholder="例如 OpenAI Compatible"
-                    onChange={(event) => {
-                      setName(event.target.value);
-                      if (formError) setFormError(null);
-                    }}
-                  />
-                </div>
-
-                <div className="ov-field">
-                  <label className="ov-label" htmlFor="prov-url">
-                    服务地址
-                  </label>
-                  <input
-                    id="prov-url"
-                    className="ov-input mono"
-                    type="text"
-                    value={baseUrl}
-                    placeholder="https://api.openai.com/v1"
-                    spellCheck={false}
-                    onChange={(event) => {
-                      setBaseUrl(event.target.value);
-                      if (formError) setFormError(null);
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div className="ov-field">
-                <span className="ov-label">协议类型</span>
-                <div className="ov-seg-wrap" role="tablist" aria-label="选择协议类型">
-                  {PROTOCOL_OPTIONS.map((item) => (
-                    <button
-                      key={item.value}
-                      type="button"
-                      role="tab"
-                      className="seg-tab"
-                      aria-selected={protocol === item.value}
-                      onClick={() => setProtocol(item.value)}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="ov-field">
-                <label className="ov-label" htmlFor="prov-key">
-                  访问密钥
-                </label>
-                <div className="ov-key-row">
-                  <input
-                    id="prov-key"
-                    className="ov-input mono"
-                    type="password"
-                    value={clearApiKey ? "" : apiKey}
-                    disabled={clearApiKey}
-                    autoComplete="new-password"
-                    placeholder={editorMode === "edit" ? "留空保留当前密钥" : "输入密钥（本地服务可留空）"}
-                    onChange={(event) => {
-                      setApiKey(event.target.value);
-                      if (formError) setFormError(null);
-                    }}
-                  />
-                  {editorMode === "edit" && editingProvider?.hasKey && (
-                    <button
-                      type="button"
-                      className={`ov-chip${clearApiKey ? " is-active" : ""}`}
-                      aria-pressed={clearApiKey}
-                      onClick={() => {
-                        setClearApiKey((prev) => !prev);
-                        setApiKey("");
-                        setFormError(null);
+            {expanded && (
+              <section className="ov-card inline-edit">
+                <div className="ov-grid-2">
+                  <div className="ov-field">
+                    <label className="ov-label" htmlFor="prov-name">
+                      名称
+                    </label>
+                    <input
+                      id="prov-name"
+                      className="ov-input"
+                      type="text"
+                      value={name}
+                      placeholder="例如 OpenAI Compatible"
+                      onChange={(event) => {
+                        setName(event.target.value);
+                        if (formError) setFormError(null);
                       }}
-                    >
-                      清空密钥
-                    </button>
-                  )}
-                </div>
-              </div>
+                    />
+                  </div>
 
-              <div className="ov-section">
-                <div className="ov-section-head">
-                  <span className="ov-label">
-                    模型列表（<span className="tnum">{formModels.length}</span>）
-                  </span>
+                  <div className="ov-field">
+                    <label className="ov-label" htmlFor="prov-url">
+                      服务地址
+                    </label>
+                    <input
+                      id="prov-url"
+                      className="ov-input mono"
+                      type="text"
+                      value={baseUrl}
+                      placeholder="https://api.openai.com/v1"
+                      spellCheck={false}
+                      onChange={(event) => {
+                        setBaseUrl(event.target.value);
+                        if (formError) setFormError(null);
+                      }}
+                    />
+                  </div>
                 </div>
 
-                {formModels.map((model, idx) => (
-                  <div className="ov-model-crud-row" key={`${model.id}-${idx}`}>
-                    <div className="ov-row-main">
-                      <div className="ov-row-title">
-                        <span>{model.name}</span>
-                        <span className="ov-badge mono">{model.id}</span>
-                        {model.reasoning && <span className="ov-badge running">推理</span>}
-                      </div>
-                      <div className="ov-row-meta tnum">
-                        <span>上下文：{model.contextWindow ?? "默认"}</span>
-                        <span>最大输出：{model.maxTokens ?? "默认"}</span>
-                        <span>输入：{model.input.join(" / ")}</span>
-                      </div>
-                    </div>
-                    <div className="ov-row-actions">
+                <div className="ov-field">
+                  <span className="ov-label">协议类型</span>
+                  <div className="ov-seg-wrap" role="tablist" aria-label="选择协议类型">
+                    {PROTOCOL_OPTIONS.map((item) => (
                       <button
+                        key={item.value}
                         type="button"
-                        className="icon-btn"
-                        aria-label={`编辑模型 ${model.name}`}
-                        onClick={() => handleEditModel(model, idx)}
+                        role="tab"
+                        className="seg-tab"
+                        aria-selected={protocol === item.value}
+                        onClick={() => setProtocol(item.value)}
                       >
-                        <IconPencil />
+                        {item.label}
                       </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="ov-field">
+                  <label className="ov-label" htmlFor="prov-key">
+                    访问密钥
+                  </label>
+                  <div className="ov-key-row">
+                    <input
+                      id="prov-key"
+                      className="ov-input mono"
+                      type="password"
+                      value={clearApiKey ? "" : apiKey}
+                      disabled={clearApiKey}
+                      autoComplete="new-password"
+                      placeholder={editingProvider ? "留空保留当前密钥" : "输入密钥（本地服务可留空）"}
+                      onChange={(event) => {
+                        setApiKey(event.target.value);
+                        if (formError) setFormError(null);
+                      }}
+                    />
+                    {editingProvider && editingProvider?.hasKey && (
                       <button
                         type="button"
-                        className="icon-btn"
-                        aria-label={`移除模型 ${model.name}`}
+                        className={`ov-chip${clearApiKey ? " is-active" : ""}`}
+                        aria-pressed={clearApiKey}
                         onClick={() => {
-                          setFormModels((prev) => prev.filter((_, i) => i !== idx));
-                          if (editingModelIndex === idx) {
-                            setEditingModelIndex(null);
-                            setModelDraft(EMPTY_MODEL_DRAFT);
-                          }
+                          setClearApiKey((prev) => !prev);
+                          setApiKey("");
+                          setFormError(null);
                         }}
                       >
-                        <IconTrash />
+                        清空密钥
                       </button>
-                    </div>
-                  </div>
-                ))}
-
-                <div className="ov-discover-box">
-                  <div className="ov-grid-2">
-                    <div className="ov-field">
-                      <label className="ov-label" htmlFor="model-id-input">
-                        模型 ID
-                      </label>
-                      <input
-                        id="model-id-input"
-                        className="ov-input mono"
-                        type="text"
-                        value={modelDraft.id}
-                        placeholder="例如 gpt-5.4"
-                        spellCheck={false}
-                        onChange={(event) => setModelDraft((prev) => ({ ...prev, id: event.target.value }))}
-                      />
-                    </div>
-                    <div className="ov-field">
-                      <label className="ov-label" htmlFor="model-name-input">
-                        显示名称
-                      </label>
-                      <input
-                        id="model-name-input"
-                        className="ov-input"
-                        type="text"
-                        value={modelDraft.name}
-                        placeholder="例如 GPT-5.4"
-                        onChange={(event) => setModelDraft((prev) => ({ ...prev, name: event.target.value }))}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="ov-grid-2">
-                    <div className="ov-field">
-                      <label className="ov-label" htmlFor="model-ctx-input">
-                        上下文窗口
-                      </label>
-                      <input
-                        id="model-ctx-input"
-                        className="ov-input tnum"
-                        type="number"
-                        min={1}
-                        value={modelDraft.contextWindow}
-                        onChange={(event) =>
-                          setModelDraft((prev) => ({ ...prev, contextWindow: event.target.value }))
-                        }
-                      />
-                    </div>
-                    <div className="ov-field">
-                      <label className="ov-label" htmlFor="model-max-input">
-                        最大输出 Token
-                      </label>
-                      <input
-                        id="model-max-input"
-                        className="ov-input tnum"
-                        type="number"
-                        min={1}
-                        value={modelDraft.maxTokens}
-                        onChange={(event) =>
-                          setModelDraft((prev) => ({ ...prev, maxTokens: event.target.value }))
-                        }
-                      />
-                    </div>
-                  </div>
-
-                  <div className="ov-section-head" style={{ flexWrap: "wrap" }}>
-                    <div className="ov-chips">
-                      <button
-                        type="button"
-                        className={`ov-chip${modelDraft.reasoning ? " is-active" : ""}`}
-                        onClick={() => setModelDraft((prev) => ({ ...prev, reasoning: !prev.reasoning }))}
-                      >
-                        支持推理
-                      </button>
-                      <button
-                        type="button"
-                        className={`ov-chip${modelDraft.textInput ? " is-active" : ""}`}
-                        onClick={() => setModelDraft((prev) => ({ ...prev, textInput: !prev.textInput }))}
-                      >
-                        文本输入
-                      </button>
-                      <button
-                        type="button"
-                        className={`ov-chip${modelDraft.imageInput ? " is-active" : ""}`}
-                        onClick={() => setModelDraft((prev) => ({ ...prev, imageInput: !prev.imageInput }))}
-                      >
-                        图像输入
-                      </button>
-                    </div>
-                    <button type="button" className="text-btn bordered" onClick={handleSaveModelDraft}>
-                      <IconPlus />
-                      <span>{editingModelIndex !== null ? "更新模型" : "添加模型"}</span>
-                    </button>
+                    )}
                   </div>
                 </div>
+              </section>
+            )}
+            <div className="ov-section-head">
+              <strong>模型列表（{rows.filter((r) => !r.removed).length}）</strong>
+              {saved && (
+                <button
+                  className="text-btn"
+                  disabled={loading || !!count}
+                  title="使用已保存配置"
+                  onClick={() => void discover(saved)}
+                >
+                  拉取模型
+                </button>
+              )}
+              <button
+                className="text-btn primary"
+                onClick={() => {
+                  const key = crypto.randomUUID();
+                  setRows([{ key, value: { ...EMPTY_MODEL_DRAFT } }, ...rows]);
+                  setQuery("");
+                  select(key);
+                }}
+              >
+                新增模型
+              </button>
+            </div>
+            {loading && <span>正在拉取模型…</span>}
+            {discovery && (
+              <div className="ov-card">
+                <div className="ov-section-head">
+                  <strong>发现模型</strong>
+                  <button className="text-btn" onClick={() => setDiscovery(null)}>
+                    收起
+                  </button>
+                </div>
+                <input
+                  className="ov-input"
+                  placeholder="搜索可导入模型"
+                  value={filter}
+                  onChange={(e) => {
+                    setFilter(e.target.value);
+                    setPage(0);
+                  }}
+                />
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={hide}
+                    onChange={() => {
+                      setHide(!hide);
+                      setPage(0);
+                    }}
+                  />{" "}
+                  隐藏已有模型
+                </label>
+                {visible.map((m) => (
+                  <label key={m.id}>
+                    <input
+                      type="checkbox"
+                      disabled={existing.has(m.id)}
+                      checked={chosen.includes(m.id)}
+                      onChange={(e) => toggle([m.id], e.target.checked)}
+                    />{" "}
+                    {m.name} · {m.id}
+                  </label>
+                ))}
+                {!visible.length && <span>{discovery.message || "暂无可导入模型"}</span>}
+                <div className="ov-chips">
+                  <button className="text-btn" disabled={!page} onClick={() => setPage(page - 1)}>
+                    上一页
+                  </button>
+                  <button
+                    className="text-btn"
+                    disabled={(page + 1) * 10 >= candidates.length}
+                    onClick={() => setPage(page + 1)}
+                  >
+                    下一页
+                  </button>
+                  <button
+                    className="text-btn"
+                    onClick={() =>
+                      toggle(
+                        visible.filter((m) => !existing.has(m.id)).map((m) => m.id),
+                        true,
+                      )
+                    }
+                  >
+                    选择本页
+                  </button>
+                  <button className="text-btn" onClick={() => setChosen([])}>
+                    清空选择
+                  </button>
+                  <button className="text-btn primary" disabled={!additions.length} onClick={upload}>
+                    导入所选（{additions.length}）
+                  </button>
+                </div>
               </div>
-
-              {formError && <p className="ov-error">{formError}</p>}
-
-              <div className="ov-foot-bar">
+            )}
+            <div className="ov-section-head">
+              <input
+                className="ov-input"
+                type="search"
+                placeholder="搜索名称或模型 ID"
+                value={query}
+                onChange={(e) => {
+                  setActive("");
+                  setQuery(e.target.value);
+                }}
+              />
+              {saved && saved.models.length > 0 && (
                 <button
                   className="text-btn bordered"
-                  type="button"
-                  onClick={() => {
-                    setEditorMode(null);
-                    setEditingProvider(null);
-                    setFormError(null);
-                  }}
+                  disabled={testing || !!count}
+                  onClick={() =>
+                    void infer(
+                      saved,
+                      saved.models.map((m) => m.id),
+                    )
+                  }
                 >
-                  取消
+                  测试全部模型
                 </button>
-                <button className="text-btn primary" type="submit" disabled={saving}>
-                  <span>{saving ? "保存中..." : "保存配置"}</span>
-                </button>
-              </div>
-            </form>
-          </section>
+              )}
+            </div>
+            {!entries.length && <span className="ov-hint">{query ? "未找到模型" : "请新增模型"}</span>}
+            <div className="ov-section">
+              {entries.map((r) => {
+                const modelDraft = r.value;
+                const label = modelDraft.name || modelDraft.id || "新模型";
+                const issue = check(r, rows);
+                function setModelDraft(fn: (prev: ModelDraft) => ModelDraft) {
+                  update(r.key, (x) => ({ ...x, value: fn(x.value) }));
+                }
+                const show = active === r.key && !r.removed;
+                return (
+                  <section className="model-entry" key={r.key}>
+                    <div className="ov-model-crud-row">
+                      <div className="ov-row-main">
+                        <div className="ov-row-title">
+                          <span>{label}</span>
+                          {changed(r) && (
+                            <span className="ov-badge">
+                              {r.removed ? "待移除" : r.original ? "已修改" : "新增"}
+                            </span>
+                          )}
+                        </div>
+                        <span className="ov-row-desc mono">{modelDraft.id}</span>
+                        {!r.removed && (
+                          <span className="ov-row-meta">
+                            上下文 {modelDraft.contextWindow || "默认"} · 输出{" "}
+                            {modelDraft.maxTokens || "默认"} {modelDraft.reasoning ? " · 推理" : ""}
+                          </span>
+                        )}
+                      </div>
+                      <div className="ov-row-actions">
+                        {changed(r) && (
+                          <button className="text-btn" onClick={() => undo(r)}>
+                            {r.removed ? "恢复" : "撤销本行"}
+                          </button>
+                        )}
+                        {!r.removed && (
+                          <>
+                            {saved && r.original && !changed(r) && (
+                              <button
+                                className="text-btn"
+                                disabled={testing || !!count}
+                                onClick={() => void infer(saved, [modelDraft.id])}
+                              >
+                                测试推理
+                              </button>
+                            )}
+                            <button
+                              className="icon-btn"
+                              aria-expanded={show}
+                              aria-label={`编辑模型 ${label}`}
+                              onClick={() => (show ? collapse() : select(r.key))}
+                            >
+                              <IconPencil />
+                            </button>
+                            <button
+                              className="icon-btn"
+                              aria-label={`移除模型 ${label}`}
+                              onClick={() => {
+                                if (active === r.key) setActive("");
+                                update(r.key, (x) => ({ ...x, removed: true }));
+                              }}
+                            >
+                              <IconTrash />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {saved && checks[saved.id + "/" + modelDraft.id] && (
+                      <p role="status">{checks[saved.id + "/" + modelDraft.id]}</p>
+                    )}
+                    <InlineEditor>
+                      {show && (
+                        <div className="ov-card inline-edit">
+                          <div className="ov-grid-2">
+                            <div className="ov-field">
+                              <label className="ov-label" htmlFor="model-id-input">
+                                模型 ID
+                              </label>
+                              <input
+                                id="model-id-input"
+                                className="ov-input mono"
+                                type="text"
+                                value={modelDraft.id}
+                                placeholder="例如 gpt-5.4"
+                                spellCheck={false}
+                                onChange={(event) =>
+                                  setModelDraft((prev) => ({ ...prev, id: event.target.value }))
+                                }
+                              />
+                              {issue?.field === "model-id-input" && (
+                                <span className="ov-error">{issue.text}</span>
+                              )}
+                            </div>
+                            <div className="ov-field">
+                              <label className="ov-label" htmlFor="model-name-input">
+                                显示名称
+                              </label>
+                              <input
+                                id="model-name-input"
+                                className="ov-input"
+                                type="text"
+                                value={modelDraft.name}
+                                placeholder="例如 GPT-5.4"
+                                onChange={(event) =>
+                                  setModelDraft((prev) => ({ ...prev, name: event.target.value }))
+                                }
+                              />
+                            </div>
+                          </div>
+
+                          <div className="ov-grid-2">
+                            <div className="ov-field">
+                              <label className="ov-label" htmlFor="model-ctx-input">
+                                上下文窗口
+                              </label>
+                              <input
+                                id="model-ctx-input"
+                                className="ov-input tnum"
+                                type="text"
+                                inputMode="numeric"
+                                min={1}
+                                value={modelDraft.contextWindow}
+                                onChange={(event) =>
+                                  setModelDraft((prev) => ({ ...prev, contextWindow: event.target.value }))
+                                }
+                              />
+                              {issue?.field === "model-ctx-input" && (
+                                <span className="ov-error">{issue.text}</span>
+                              )}
+                            </div>
+                            <div className="ov-field">
+                              <label className="ov-label" htmlFor="model-max-input">
+                                最大输出 Token
+                              </label>
+                              <input
+                                id="model-max-input"
+                                className="ov-input tnum"
+                                type="text"
+                                inputMode="numeric"
+                                min={1}
+                                value={modelDraft.maxTokens}
+                                onChange={(event) =>
+                                  setModelDraft((prev) => ({ ...prev, maxTokens: event.target.value }))
+                                }
+                              />
+                              {issue?.field === "model-max-input" && (
+                                <span className="ov-error">{issue.text}</span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="ov-section-head" style={{ flexWrap: "wrap" }}>
+                            <div className="ov-chips">
+                              <button
+                                type="button"
+                                className={`ov-chip${modelDraft.reasoning ? " is-active" : ""}`}
+                                onClick={() =>
+                                  setModelDraft((prev) => ({ ...prev, reasoning: !prev.reasoning }))
+                                }
+                              >
+                                支持推理
+                              </button>
+                              <button
+                                type="button"
+                                className={`ov-chip${modelDraft.textInput ? " is-active" : ""}`}
+                                onClick={() =>
+                                  setModelDraft((prev) => ({ ...prev, textInput: !prev.textInput }))
+                                }
+                              >
+                                文本输入
+                              </button>
+                              <button
+                                type="button"
+                                className={`ov-chip${modelDraft.imageInput ? " is-active" : ""}`}
+                                onClick={() =>
+                                  setModelDraft((prev) => ({ ...prev, imageInput: !prev.imageInput }))
+                                }
+                              >
+                                图像输入
+                              </button>
+                            </div>
+
+                            <button type="button" className="text-btn bordered" onClick={collapse}>
+                              收起
+                            </button>
+                          </div>
+                          {issue?.field === "model-input-types" && (
+                            <span tabIndex={-1} id="model-input-types" className="ov-error">
+                              {issue.text}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </InlineEditor>
+                  </section>
+                );
+              })}
+            </div>
+          </>
         )}
       </div>
     </Modal>
   );
 }
-
 export default ModelManagerModal;
