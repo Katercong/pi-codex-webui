@@ -451,8 +451,140 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setQueue(mergeQueueState(steering, followUp));
           return;
         }
+        if (event.type === "message_update") {
+          const targetId = typeof event.messageId === "string" ? event.messageId : null;
+          const field = event.field;
+          const delta = typeof event.delta === "string" ? event.delta : "";
+          if (!delta) return;
+          setMessagesState((prev) => {
+            const idx = targetId
+              ? prev.findIndex((item) => item.id === targetId && item.role === "assistant")
+              : (() => {
+                  for (let i = prev.length - 1; i >= 0; i -= 1) {
+                    if (prev[i].role === "assistant") return i;
+                  }
+                  return -1;
+                })();
+            if (idx === -1) return prev;
+            const current = prev[idx];
+            if (current.role !== "assistant") return prev;
+            const next =
+              field === "thinking_delta"
+                ? { ...current, thinking: current.thinking + delta, phase: "thinking" as const, isStreaming: true }
+                : field === "text_delta"
+                  ? { ...current, text: current.text + delta, phase: "answering" as const, isStreaming: true }
+                  : current;
+            if (next === current) return prev;
+            const copy = prev.slice();
+            copy[idx] = next;
+            return copy;
+          });
+          return;
+        }
+        if (event.type === "tool_execution_start") {
+          const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : "";
+          const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
+          const args = (event.args as Record<string, unknown> | undefined) ?? {};
+          if (!toolCallId) return;
+          setMessagesState((prev) => {
+            let idx = -1;
+            for (let i = prev.length - 1; i >= 0; i -= 1) {
+              if (prev[i].role === "assistant") {
+                idx = i;
+                break;
+              }
+            }
+            if (idx === -1) return prev;
+            const current = prev[idx];
+            if (current.role !== "assistant") return prev;
+            if (current.tools.some((tool) => tool.toolCallId === toolCallId)) return prev;
+            const copy = prev.slice();
+            copy[idx] = {
+              ...current,
+              phase: "tools",
+              isStreaming: true,
+              tools: [
+                ...current.tools,
+                {
+                  toolCallId,
+                  toolName,
+                  args,
+                  status: "running",
+                  output: "",
+                  isError: false,
+                  durationMs: null,
+                  startedAt: new Date().toISOString(),
+                  finishedAt: null,
+                  miniDiff: null,
+                },
+              ],
+            };
+            return copy;
+          });
+          return;
+        }
+        if (event.type === "tool_execution_update") {
+          const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : "";
+          const partial = typeof event.partial === "string" ? event.partial : "";
+          if (!toolCallId) return;
+          setMessagesState((prev) => {
+            let idx = -1;
+            for (let i = prev.length - 1; i >= 0; i -= 1) {
+              if (prev[i].role === "assistant") {
+                idx = i;
+                break;
+              }
+            }
+            if (idx === -1) return prev;
+            const current = prev[idx];
+            if (current.role !== "assistant") return prev;
+            const toolIdx = current.tools.findIndex((tool) => tool.toolCallId === toolCallId);
+            if (toolIdx === -1) return prev;
+            const nextTools = current.tools.slice();
+            nextTools[toolIdx] = { ...nextTools[toolIdx], output: partial };
+            const copy = prev.slice();
+            copy[idx] = { ...current, tools: nextTools };
+            return copy;
+          });
+          return;
+        }
+        if (event.type === "tool_execution_end") {
+          const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : "";
+          const isError = Boolean(event.isError);
+          const durationMs = typeof event.durationMs === "number" ? event.durationMs : null;
+          if (!toolCallId) return;
+          setMessagesState((prev) => {
+            let idx = -1;
+            for (let i = prev.length - 1; i >= 0; i -= 1) {
+              if (prev[i].role === "assistant") {
+                idx = i;
+                break;
+              }
+            }
+            if (idx === -1) return prev;
+            const current = prev[idx];
+            if (current.role !== "assistant") return prev;
+            const toolIdx = current.tools.findIndex((tool) => tool.toolCallId === toolCallId);
+            if (toolIdx === -1) return prev;
+            const nextTools = current.tools.slice();
+            nextTools[toolIdx] = {
+              ...nextTools[toolIdx],
+              status: isError ? "error" : "done",
+              isError,
+              durationMs,
+              finishedAt: new Date().toISOString(),
+            };
+            const copy = prev.slice();
+            copy[idx] = { ...current, tools: nextTools };
+            return copy;
+          });
+          return;
+        }
         if (event.type === "agent_settled") {
           setStreamingStatus("idle");
+          void transport.getSessionHistory(message.sessionId).then((history) => {
+            setMessagesState(history.messages);
+          }).catch(() => {});
           return;
         }
         return;
@@ -683,7 +815,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         images,
         ...(behavior ? { streamingBehavior: behavior } : {}),
       });
-      setTimeout(() => void refreshActiveHistory(sessionId), 160);
+      setTimeout(() => void refreshActiveHistory(sessionId), 40);
     },
     [transport, activeSession, streamingStatus, pushToast, refreshActiveHistory],
   );

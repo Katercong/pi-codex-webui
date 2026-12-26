@@ -3,27 +3,15 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./styles/index.css";
 
-const container = document.getElementById("app");
+const container = document.getElementById("root");
 
 if (!container) {
-  throw new Error("Root container #app not found");
+  throw new Error("Root container #root not found");
 }
 
 /**
- * 首帧前就位主题属性，避免刷新时白屏闪烁。
- * 仅修改 #app 的 data-theme，不触碰 :root 颜色。
+ * 挂载入口，主题属性由 AppProvider 统一维护在唯一 #app 根节点上。
  */
-try {
-  const stored = window.localStorage.getItem("pi-codex-theme");
-  const prefersLight =
-    typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: light)").matches;
-  const initial =
-    stored === "light" || stored === "dark" ? stored : prefersLight ? "light" : "dark";
-  container.setAttribute("data-theme", initial);
-} catch {
-  container.setAttribute("data-theme", "dark");
-}
-
 createRoot(container).render(
   <StrictMode>
     <App />

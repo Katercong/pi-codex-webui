@@ -90,7 +90,7 @@ export function Modal({
     </div>
   );
 
-  return createPortal(content, document.body);
+  return createPortal(content, document.getElementById("app") ?? document.body);
 }
 
 export default Modal;

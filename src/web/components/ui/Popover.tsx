@@ -151,7 +151,7 @@ export function Popover({
     >
       {children}
     </div>,
-    document.body,
+    document.getElementById("app") ?? document.body,
   );
 }
 

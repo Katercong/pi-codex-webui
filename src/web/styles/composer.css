@@ -890,6 +890,33 @@
   color: var(--ink-2);
 }
 
+/* ------------------------------ 移动端紧凑适配 ------------------------------ */
+
+@media (max-width: 560px) {
+  .composer-bar {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    padding: 4px 8px 8px;
+  }
+
+  .composer-bar-right {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 5px;
+  }
+
+  .mt-pill {
+    max-width: 170px;
+    padding: 0 9px;
+  }
+
+  .stream-queue-btn {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+}
+
 /* ------------------------------ 无障碍动效降级 ------------------------------ */
 
 @media (prefers-reduced-motion: reduce) {

@@ -451,6 +451,8 @@
   border-radius: var(--radius-sm);
   font-size: var(--text-num);
   color: var(--ink-3);
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
 }
 
@@ -660,6 +662,15 @@
   line-height: 1.62;
   color: var(--ink-1);
   tab-size: 2;
+  white-space: pre;
+}
+
+/* 覆盖 drawer.css 中文件预览表同名 .code-line (table-cell) 样式，避免聊天代码块竖排 */
+.code-card-pre .code-line {
+  display: block;
+  padding: 0;
+  white-space: pre;
+  word-break: normal;
 }
 
 /* ============================== 内嵌图片资产卡 ============================== */

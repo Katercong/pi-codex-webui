@@ -1,5 +1,7 @@
 "use client";
 
+import { createPortal } from "react-dom";
+
 import { useApp } from "../../state/AppProvider";
 import { IconClose } from "../ui/Icons";
 
@@ -10,9 +12,9 @@ export function ToastContainer() {
   const { toasts, dismissToast } = useApp();
   const visible = toasts.slice(-3);
 
-  if (visible.length === 0) return null;
+  if (visible.length === 0 || typeof document === "undefined") return null;
 
-  return (
+  const content = (
     <div className="toast-stack" role="region" aria-label="系统通知" aria-live="polite">
       {visible.map((toast) => (
         <div
@@ -48,6 +50,8 @@ export function ToastContainer() {
       ))}
     </div>
   );
+
+  return createPortal(content, document.getElementById("app") ?? document.body);
 }
 
 export default ToastContainer;
