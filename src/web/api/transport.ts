@@ -209,6 +209,13 @@ export function resolveTransportMode(): DataMode {
   const fromEnv = normalizeMode(readEnvMode());
   if (fromEnv) return fromEnv;
 
+  try {
+    const env = import.meta.env as { PROD?: boolean } | undefined;
+    if (env?.PROD) return "live";
+  } catch {
+    /* 忽略 */
+  }
+
   return "mock";
 }
 

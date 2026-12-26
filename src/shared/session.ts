@@ -3,7 +3,7 @@
  * 字段统一 camelCase，与 SPEC.md §8.2 逐字对齐。
  */
 
-import type { WorkerStatus } from "./system";
+import type { WorkerStatus } from "./system.js";
 
 /** Workspace 摘要（SPEC §8.2）。 */
 export interface WorkspaceSummary {

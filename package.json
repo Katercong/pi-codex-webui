@@ -4,11 +4,26 @@
   "private": false,
   "type": "module",
   "packageManager": "pnpm@12.10.1",
+  "main": "./dist/index.js",
+  "bin": {
+    "pi-codex-webui": "./bin/pi-codex-webui.mjs"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build:web": "vite build",
+    "build:server": "tsc -p tsconfig.server.json",
+    "build": "pnpm run build:web && pnpm run build:server",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js"
   },
   "dependencies": {
     "react": "^19.0.0",

@@ -1,0 +1,1125 @@
+/**
+ * 内存自适应 Worker 池：严格懒启动、LRU 空闲回收、防 OOM 限流、有界事件环形缓冲与状态快照重建。
+ */
+
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import type {
+  ContextUsage,
+  MemoryTier,
+  QueueState,
+  SystemMetrics,
+  ThreadSnapshot,
+  WidgetPayload,
+  WorkerStatus,
+  WorkerSummary,
+} from "../shared/index.js";
+import { PiRpcClient, type RpcResponse } from "./rpc-client.js";
+
+const GB = 1024 * 1024 * 1024;
+const MB = 1024 * 1024;
+const DEFAULT_REAPER_INTERVAL_MS = 15_000;
+
+const TIER_POLICIES: Record<MemoryTier, TierPolicy> = {
+  low: {
+    memoryTier: "low",
+    maxWorkers: 2,
+    idleTtlSec: 180,
+    maxEvents: 512,
+    maxEventBytes: 1 * MB,
+  },
+  standard: {
+    memoryTier: "standard",
+    maxWorkers: 4,
+    idleTtlSec: 420,
+    maxEvents: 1024,
+    maxEventBytes: 2 * MB,
+  },
+  high: {
+    memoryTier: "high",
+    maxWorkers: 6,
+    idleTtlSec: 600,
+    maxEvents: 2048,
+    maxEventBytes: 4 * MB,
+  },
+};
+
+const DIALOG_UI_METHODS = new Set(["select", "confirm", "input", "editor"]);
+
+export interface TierPolicy {
+  memoryTier: MemoryTier;
+  maxWorkers: number;
+  idleTtlSec: number;
+  maxEvents: number;
+  maxEventBytes: number;
+}
+
+export interface BufferedRpcEvent {
+  seq: number;
+  event: Record<string, unknown>;
+  byteLength: number;
+}
+
+export interface SubscribeResult {
+  mode: "replay" | "snapshot";
+  events?: BufferedRpcEvent[];
+  snapshot?: ThreadSnapshot;
+}
+
+export interface PiRpcClientLike extends EventEmitter {
+  start(): void;
+  sendCommand(
+    command: string,
+    payload?: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<RpcResponse>;
+  sendRaw(obj: Record<string, unknown>): Promise<void>;
+  getStderrTail(): string;
+  getPid(): number | null;
+  isAlive(): boolean;
+  gracefulClose(sigtermMs?: number, sigkillMs?: number): Promise<void>;
+}
+
+export interface WorkerPoolOptions {
+  piBin?: string;
+  maxWorkers?: number;
+  idleTtlSec?: number;
+  memoryTier?: MemoryTier;
+  reaperIntervalMs?: number;
+  clientFactory?: (opts: { sessionId: string; cwd: string; filePath: string }) => PiRpcClientLike;
+}
+
+class WorkerPoolError extends Error {
+  readonly code: string;
+  readonly statusCode: number;
+
+  constructor(code: string, statusCode: number, message: string) {
+    super(message);
+    this.name = "WorkerPoolError";
+    this.code = code;
+    this.statusCode = statusCode;
+  }
+}
+
+interface PartialAssistantState {
+  role: "assistant";
+  blocks: Record<number, Record<string, unknown>>;
+  thinking: string;
+  text: string;
+  message?: Record<string, unknown>;
+}
+
+interface WorkerRecord {
+  sessionId: string;
+  cwd: string;
+  filePath: string;
+  title: string;
+  client: PiRpcClientLike;
+  status: WorkerStatus;
+  isStreaming: boolean;
+  isCompacting: boolean;
+  model: unknown | null;
+  thinkingLevel: string | null;
+  availableThinkingLevels: string[];
+  contextUsage: ContextUsage | null;
+  partialAssistant: PartialAssistantState | Record<string, unknown> | null;
+  activeTools: Record<string, unknown>;
+  queue: QueueState;
+  pendingUiRequests: Record<string, unknown>[];
+  statusMap: Record<string, string>;
+  widgets: Record<string, WidgetPayload>;
+  seq: number;
+  events: BufferedRpcEvent[];
+  totalEventBytes: number;
+  lastActiveAt: number;
+  stopping: boolean;
+}
+
+/**
+ * 根据宿主机总内存（或显式覆盖参数）计算 Worker 池策略（SPEC §3.2）。
+ */
+export function resolveTierPolicy(
+  totalBytes: number,
+  overrides?: { maxWorkers?: number; idleTtlSec?: number; memoryTier?: MemoryTier },
+): TierPolicy {
+  let inferredTier: MemoryTier;
+  if (totalBytes <= 2 * GB) {
+    inferredTier = "low";
+  } else if (totalBytes <= 6 * GB) {
+    inferredTier = "standard";
+  } else {
+    inferredTier = "high";
+  }
+
+  const tier = overrides?.memoryTier ?? inferredTier;
+  const base = TIER_POLICIES[tier];
+
+  const maxWorkers =
+    overrides?.maxWorkers !== undefined &&
+    Number.isFinite(overrides.maxWorkers) &&
+    overrides.maxWorkers >= 1
+      ? Math.floor(overrides.maxWorkers)
+      : base.maxWorkers;
+
+  const idleTtlSec =
+    overrides?.idleTtlSec !== undefined &&
+    Number.isFinite(overrides.idleTtlSec) &&
+    overrides.idleTtlSec >= 1
+      ? Math.floor(overrides.idleTtlSec)
+      : base.idleTtlSec;
+
+  return {
+    memoryTier: base.memoryTier,
+    maxWorkers,
+    idleTtlSec,
+    maxEvents: base.maxEvents,
+    maxEventBytes: base.maxEventBytes,
+  };
+}
+
+/**
+ * 采集宿主机总内存与可用内存；Linux 优先读取 `/proc/meminfo` 的 `MemAvailable`。
+ */
+export function collectHostMemory(): { totalBytes: number; availableBytes: number } {
+  const totalBytes = os.totalmem();
+
+  if (process.platform === "linux") {
+    try {
+      const meminfo = fs.readFileSync("/proc/meminfo", "utf8");
+      const match = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(meminfo);
+      if (match) {
+        const availableBytes = Number(match[1]) * 1024;
+        if (Number.isFinite(availableBytes) && availableBytes >= 0) {
+          return { totalBytes, availableBytes };
+        }
+      }
+    } catch {
+      // 回退到 os.freemem()
+    }
+  }
+
+  return {
+    totalBytes,
+    availableBytes: os.freemem(),
+  };
+}
+
+function readProcessRssBytes(pid: number | null): number | null {
+  if (pid === null || process.platform !== "linux") return null;
+  try {
+    const statm = fs.readFileSync(`/proc/${pid}/statm`, "utf8").trim().split(/\s+/);
+    const residentPages = Number(statm[1]);
+    if (Number.isFinite(residentPages) && residentPages >= 0) {
+      return residentPages * 4096;
+    }
+  } catch {
+    // 忽略进程读取失败
+  }
+  return null;
+}
+
+function extractContextWindow(model: unknown): number | null {
+  if (!model || typeof model !== "object") return null;
+  const cw = (model as Record<string, unknown>).contextWindow;
+  return typeof cw === "number" && Number.isFinite(cw) && cw > 0 ? cw : null;
+}
+
+function updateContextUsageFromUsage(
+  worker: WorkerRecord,
+  usage: unknown,
+): void {
+  if (!usage || typeof usage !== "object") return;
+  const rec = usage as Record<string, unknown>;
+  const totalTokens =
+    typeof rec.totalTokens === "number" && Number.isFinite(rec.totalTokens)
+      ? rec.totalTokens
+      : null;
+  if (totalTokens === null) return;
+
+  const contextWindow =
+    worker.contextUsage?.contextWindow ?? extractContextWindow(worker.model) ?? 0;
+  const percent =
+    contextWindow > 0 ? Math.min(100, Math.round((totalTokens / contextWindow) * 1000) / 10) : null;
+  worker.contextUsage = {
+    tokens: totalTokens,
+    contextWindow,
+    percent,
+  };
+}
+
+/**
+ * 管理所有按需懒启动的 `pi --mode rpc` 子进程、事件缓冲与内存自适应驱逐。
+ */
+export class WorkerPool extends EventEmitter {
+  private readonly options: WorkerPoolOptions;
+  private readonly workers = new Map<string, WorkerRecord>();
+  private readonly startingPromises = new Map<string, Promise<void>>();
+  private spawnMutex: Promise<void> = Promise.resolve();
+  private policy: TierPolicy;
+  private reaperTimer: ReturnType<typeof setInterval> | null = null;
+  private disposed = false;
+
+  constructor(options: WorkerPoolOptions = {}) {
+    super();
+    this.options = options;
+    const host = collectHostMemory();
+    this.policy = resolveTierPolicy(host.totalBytes, {
+      maxWorkers: options.maxWorkers,
+      idleTtlSec: options.idleTtlSec,
+      memoryTier: options.memoryTier,
+    });
+
+    const intervalMs = options.reaperIntervalMs ?? DEFAULT_REAPER_INTERVAL_MS;
+    if (intervalMs > 0) {
+      this.reaperTimer = setInterval(() => {
+        this.reapIdleWorkers();
+      }, intervalMs);
+      this.reaperTimer.unref();
+    }
+  }
+
+  async ensureWorker(
+    sessionId: string,
+    cwd: string,
+    filePath: string,
+    title: string,
+  ): Promise<void> {
+    if (this.disposed) {
+      throw new WorkerPoolError("CONFLICT", 409, "WorkerPool has been disposed");
+    }
+
+    const existing = this.workers.get(sessionId);
+    if (existing && !existing.stopping && existing.client.isAlive() && existing.status !== "error") {
+      existing.lastActiveAt = Date.now();
+      if (title) existing.title = title;
+      if (cwd) existing.cwd = cwd;
+      return;
+    }
+
+    const inFlight = this.startingPromises.get(sessionId);
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const startPromise = this.enqueueSpawn(async () => {
+      if (this.disposed) {
+        throw new WorkerPoolError("CONFLICT", 409, "WorkerPool has been disposed");
+      }
+
+      const current = this.workers.get(sessionId);
+      if (current && !current.stopping && current.client.isAlive() && current.status !== "error") {
+        current.lastActiveAt = Date.now();
+        if (title) current.title = title;
+        if (cwd) current.cwd = cwd;
+        return;
+      }
+
+      if (current) {
+        await this.stopWorker(sessionId, "respawn");
+      }
+
+      await this.evictIfAtCapacity();
+
+      const client = this.createClient(sessionId, cwd, filePath);
+      const worker: WorkerRecord = {
+        sessionId,
+        cwd,
+        filePath,
+        title,
+        client,
+        status: "starting",
+        isStreaming: false,
+        isCompacting: false,
+        model: null,
+        thinkingLevel: null,
+        availableThinkingLevels: [],
+        contextUsage: null,
+        partialAssistant: null,
+        activeTools: {},
+        queue: { steering: [], followUp: [] },
+        pendingUiRequests: [],
+        statusMap: {},
+        widgets: {},
+        seq: 0,
+        events: [],
+        totalEventBytes: 0,
+        lastActiveAt: Date.now(),
+        stopping: false,
+      };
+
+      this.workers.set(sessionId, worker);
+      this.attachClientListeners(worker);
+      this.emit("workerStateChanged", { sessionId, status: "starting" as WorkerStatus });
+
+      try {
+        client.start();
+      } catch (err) {
+        this.workers.delete(sessionId);
+        this.emit("workerStateChanged", {
+          sessionId,
+          status: null,
+          reason: "start_failed",
+        });
+        throw err;
+      }
+
+      if (!this.options.clientFactory && client.isAlive()) {
+        try {
+          const stateRes = await client.sendCommand("get_state", undefined, 5_000);
+          if (stateRes.success && stateRes.data && typeof stateRes.data === "object") {
+            this.applyStateData(worker, stateRes.data as Record<string, unknown>);
+          }
+        } catch {
+          // 若进程已退出则外层判定
+        }
+      }
+
+      if (!client.isAlive() && this.workers.get(sessionId) !== worker) {
+        throw new WorkerPoolError("INTERNAL_ERROR", 500, "pi worker exited during startup");
+      }
+
+      if (this.workers.get(sessionId) === worker && !worker.stopping) {
+        const nextStatus = this.computeStatus(worker);
+        if (nextStatus !== worker.status) {
+          worker.status = nextStatus;
+          this.emit("workerStateChanged", { sessionId, status: nextStatus });
+        }
+        this.emit("metricsChanged", this.getSystemMetrics());
+      }
+    });
+
+    this.startingPromises.set(sessionId, startPromise);
+    try {
+      await startPromise;
+    } finally {
+      if (this.startingPromises.get(sessionId) === startPromise) {
+        this.startingPromises.delete(sessionId);
+      }
+    }
+  }
+
+  subscribe(sessionId: string, lastSeq?: number): SubscribeResult | null {
+    const worker = this.workers.get(sessionId);
+    if (!worker) return null;
+
+    if (lastSeq !== undefined && Number.isInteger(lastSeq) && lastSeq >= 0) {
+      const earliestSeq = worker.events.length > 0 ? worker.events[0].seq : worker.seq + 1;
+      const currentSeq = worker.seq;
+      if (lastSeq >= earliestSeq - 1 && lastSeq <= currentSeq) {
+        return {
+          mode: "replay",
+          events: worker.events.filter((item) => item.seq > lastSeq),
+        };
+      }
+    }
+
+    return {
+      mode: "snapshot",
+      snapshot: this.buildSnapshot(worker),
+    };
+  }
+
+  getSnapshot(sessionId: string): ThreadSnapshot | null {
+    const worker = this.workers.get(sessionId);
+    return worker ? this.buildSnapshot(worker) : null;
+  }
+
+  hasWorker(sessionId: string): boolean {
+    return this.workers.has(sessionId);
+  }
+
+  getWorkerStatus(sessionId: string): WorkerStatus | null {
+    return this.workers.get(sessionId)?.status ?? null;
+  }
+
+  async sendCommand(
+    sessionId: string,
+    command: string,
+    payload?: Record<string, unknown>,
+    timeoutMs?: number,
+  ): Promise<RpcResponse> {
+    const worker = this.workers.get(sessionId);
+    if (!worker || worker.stopping || !worker.client.isAlive()) {
+      throw new WorkerPoolError("NOT_FOUND", 404, `Worker not active for session: ${sessionId}`);
+    }
+
+    worker.lastActiveAt = Date.now();
+    const res = await worker.client.sendCommand(command, payload, timeoutMs);
+
+    if (res.success) {
+      this.applyCommandSideEffects(worker, command, payload, res.data);
+    }
+
+    return res;
+  }
+
+  async sendExtensionUiResponse(
+    sessionId: string,
+    payload: { id: string; value?: string; confirmed?: boolean; cancelled?: boolean },
+  ): Promise<void> {
+    const worker = this.workers.get(sessionId);
+    if (!worker || worker.stopping || !worker.client.isAlive()) {
+      throw new WorkerPoolError("NOT_FOUND", 404, `Worker not active for session: ${sessionId}`);
+    }
+
+    worker.lastActiveAt = Date.now();
+    worker.pendingUiRequests = worker.pendingUiRequests.filter((item) => item.id !== payload.id);
+    this.updateWorkerStatus(worker);
+
+    const record: Record<string, unknown> = {
+      type: "extension_ui_response",
+      id: payload.id,
+    };
+    if (payload.value !== undefined) record.value = payload.value;
+    if (payload.confirmed !== undefined) record.confirmed = payload.confirmed;
+    if (payload.cancelled !== undefined) record.cancelled = payload.cancelled;
+
+    await worker.client.sendRaw(record);
+  }
+
+  async stopInteractive(sessionId: string): Promise<{ steering: string[]; followUp: string[] }> {
+    const worker = this.workers.get(sessionId);
+    if (!worker || worker.stopping || !worker.client.isAlive()) {
+      throw new WorkerPoolError("NOT_FOUND", 404, `Worker not active for session: ${sessionId}`);
+    }
+
+    let steering: string[] = [];
+    let followUp: string[] = [];
+
+    try {
+      const clearRes = await this.sendCommand(sessionId, "clear_queue");
+      if (clearRes.success && clearRes.data && typeof clearRes.data === "object") {
+        const data = clearRes.data as { steering?: unknown; followUp?: unknown };
+        if (Array.isArray(data.steering)) {
+          steering = data.steering.map((item) => String(item));
+        }
+        if (Array.isArray(data.followUp)) {
+          followUp = data.followUp.map((item) => String(item));
+        }
+      }
+    } finally {
+      if (this.workers.get(sessionId) === worker && !worker.stopping && worker.client.isAlive()) {
+        await this.sendCommand(sessionId, "abort");
+      }
+    }
+
+    return { steering, followUp };
+  }
+
+  async stopWorker(sessionId: string, reason = "manual"): Promise<boolean> {
+    const worker = this.workers.get(sessionId);
+    if (!worker) return false;
+
+    worker.stopping = true;
+    this.workers.delete(sessionId);
+
+    try {
+      await worker.client.gracefulClose();
+    } finally {
+      this.emit("workerStateChanged", { sessionId, status: null, reason });
+      this.emit("metricsChanged", this.getSystemMetrics());
+    }
+    return true;
+  }
+
+  setMemoryTier(tier: MemoryTier): SystemMetrics {
+    const host = collectHostMemory();
+    this.policy = resolveTierPolicy(host.totalBytes, { memoryTier: tier });
+    const metrics = this.getSystemMetrics();
+    this.emit("metricsChanged", metrics);
+    return metrics;
+  }
+
+  getSystemMetrics(): SystemMetrics {
+    const host = collectHostMemory();
+    const mem = process.memoryUsage();
+    const now = Date.now();
+
+    const workers: WorkerSummary[] = [];
+    for (const worker of this.workers.values()) {
+      workers.push({
+        sessionId: worker.sessionId,
+        cwd: worker.cwd,
+        title: worker.title,
+        status: worker.status,
+        lastActiveAt: new Date(worker.lastActiveAt).toISOString(),
+        idleSec: Math.max(0, Math.floor((now - worker.lastActiveAt) / 1000)),
+        rssBytes: readProcessRssBytes(worker.client.getPid()),
+        pendingUiCount: worker.pendingUiRequests.length,
+      });
+    }
+
+    return {
+      memoryTier: this.policy.memoryTier,
+      hostTotalBytes: host.totalBytes,
+      hostAvailableBytes: host.availableBytes,
+      serverRssBytes: mem.rss,
+      serverHeapUsedBytes: mem.heapUsed,
+      maxWorkers: this.policy.maxWorkers,
+      idleTtlSec: this.policy.idleTtlSec,
+      activeWorkerCount: this.workers.size,
+      workers,
+      updatedAt: new Date(now).toISOString(),
+    };
+  }
+
+  async disposeAll(): Promise<void> {
+    this.disposed = true;
+    if (this.reaperTimer) {
+      clearInterval(this.reaperTimer);
+      this.reaperTimer = null;
+    }
+
+    const inFlight = [...this.startingPromises.values()];
+    if (inFlight.length > 0) {
+      await Promise.allSettled(inFlight);
+    }
+
+    const sessionIds = [...this.workers.keys()];
+    await Promise.allSettled(sessionIds.map((id) => this.stopWorker(id, "shutdown")));
+  }
+
+  private enqueueSpawn<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.spawnMutex.then(fn);
+    this.spawnMutex = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async evictIfAtCapacity(): Promise<void> {
+    while (this.workers.size >= this.policy.maxWorkers) {
+      let lruIdle: WorkerRecord | null = null;
+      for (const worker of this.workers.values()) {
+        if (
+          worker.status === "idle" &&
+          worker.pendingUiRequests.length === 0 &&
+          !worker.isStreaming &&
+          !worker.isCompacting &&
+          !worker.stopping
+        ) {
+          if (!lruIdle || worker.lastActiveAt < lruIdle.lastActiveAt) {
+            lruIdle = worker;
+          }
+        }
+      }
+
+      if (!lruIdle) {
+        throw new WorkerPoolError(
+          "WORKER_LIMIT_REACHED",
+          429,
+          `已达到最大并发 Worker 上限 (${this.policy.maxWorkers})，且当前无空闲会话可回收`,
+        );
+      }
+
+      await this.stopWorker(lruIdle.sessionId, "evicted_lru");
+    }
+  }
+
+  private createClient(sessionId: string, cwd: string, filePath: string): PiRpcClientLike {
+    if (this.options.clientFactory) {
+      return this.options.clientFactory({ sessionId, cwd, filePath });
+    }
+    return new PiRpcClient({
+      cwd,
+      sessionFile: filePath,
+      piBin: this.options.piBin,
+    });
+  }
+
+  private attachClientListeners(worker: WorkerRecord): void {
+    const { sessionId, client } = worker;
+
+    client.on("event", (event: Record<string, unknown>) => {
+      if (this.workers.get(sessionId) !== worker || worker.stopping) return;
+      this.handleRpcEvent(worker, event);
+    });
+
+    client.on("error", () => {
+      if (this.workers.get(sessionId) !== worker || worker.stopping) return;
+      if (!client.isAlive()) {
+        worker.status = "error";
+        this.emit("workerStateChanged", { sessionId, status: "error" as WorkerStatus });
+      }
+    });
+
+    client.on("exit", (info: { code: number | null; signal: NodeJS.Signals | null }) => {
+      if (this.workers.get(sessionId) !== worker || worker.stopping) return;
+      this.workers.delete(sessionId);
+      const reason = info.signal ? `signal:${info.signal}` : `exit:${info.code ?? "null"}`;
+      this.emit("workerStateChanged", { sessionId, status: null, reason });
+      this.emit("metricsChanged", this.getSystemMetrics());
+    });
+  }
+
+  private handleRpcEvent(worker: WorkerRecord, event: Record<string, unknown>): void {
+    worker.lastActiveAt = Date.now();
+    worker.seq += 1;
+
+    const seq = worker.seq;
+    const byteLength = Buffer.byteLength(JSON.stringify(event), "utf8");
+    const entry: BufferedRpcEvent = { seq, event, byteLength };
+    worker.events.push(entry);
+    worker.totalEventBytes += byteLength;
+
+    while (
+      worker.events.length > this.policy.maxEvents ||
+      (worker.events.length > 0 && worker.totalEventBytes > this.policy.maxEventBytes)
+    ) {
+      const removed = worker.events.shift();
+      if (removed) {
+        worker.totalEventBytes -= removed.byteLength;
+      }
+    }
+
+    this.applyEventToSnapshot(worker, event);
+    this.emit("rpcEvent", { sessionId: worker.sessionId, seq, event });
+  }
+
+  private applyEventToSnapshot(worker: WorkerRecord, event: Record<string, unknown>): void {
+    const type = typeof event.type === "string" ? event.type : "";
+
+    switch (type) {
+      case "agent_start": {
+        worker.isStreaming = true;
+        this.updateWorkerStatus(worker);
+        break;
+      }
+      case "agent_end": {
+        // 严格以 agent_settled 为准，agent_end 后仍可能有自动重试、压缩恢复或队列消息
+        break;
+      }
+      case "agent_settled": {
+        worker.isStreaming = false;
+        worker.partialAssistant = null;
+        worker.activeTools = {};
+        this.updateWorkerStatus(worker);
+        break;
+      }
+      case "message_start": {
+        const msg = event.message;
+        if (msg && typeof msg === "object" && (msg as Record<string, unknown>).role === "assistant") {
+          worker.isStreaming = true;
+          worker.partialAssistant = {
+            role: "assistant",
+            blocks: {},
+            thinking: "",
+            text: "",
+            message: msg as Record<string, unknown>,
+          };
+          this.updateWorkerStatus(worker);
+        }
+        break;
+      }
+      case "message_update": {
+        worker.isStreaming = true;
+        this.applyMessageUpdate(worker, event);
+        if (event.usage) {
+          updateContextUsageFromUsage(worker, event.usage);
+        }
+        this.updateWorkerStatus(worker);
+        break;
+      }
+      case "message_end": {
+        const msg = event.message;
+        if (msg && typeof msg === "object" && (msg as Record<string, unknown>).role === "assistant") {
+          const rec = msg as Record<string, unknown>;
+          worker.partialAssistant = rec;
+          if (rec.usage) {
+            updateContextUsageFromUsage(worker, rec.usage);
+          }
+        }
+        break;
+      }
+      case "tool_execution_start": {
+        const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : "";
+        if (toolCallId) {
+          worker.activeTools[toolCallId] = {
+            toolCallId,
+            toolName: typeof event.toolName === "string" ? event.toolName : "tool",
+            args:
+              event.args && typeof event.args === "object" && !Array.isArray(event.args)
+                ? event.args
+                : {},
+            status: "running",
+            output: null,
+            isError: false,
+            durationMs: null,
+            startedAt: new Date().toISOString(),
+            finishedAt: null,
+          };
+        }
+        worker.isStreaming = true;
+        this.updateWorkerStatus(worker);
+        break;
+      }
+      case "tool_execution_update": {
+        const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : "";
+        if (toolCallId && worker.activeTools[toolCallId]) {
+          const existing = worker.activeTools[toolCallId] as Record<string, unknown>;
+          worker.activeTools[toolCallId] = {
+            ...existing,
+            partialResult: event.partialResult ?? event.partial ?? existing.partialResult,
+            output: typeof event.partial === "string" ? event.partial : existing.output,
+          };
+        }
+        break;
+      }
+      case "tool_execution_end": {
+        const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : "";
+        if (toolCallId) {
+          const existing = (worker.activeTools[toolCallId] as Record<string, unknown> | undefined) ?? {
+            toolCallId,
+            toolName: typeof event.toolName === "string" ? event.toolName : "tool",
+            args: {},
+            startedAt: new Date().toISOString(),
+          };
+          const isError = Boolean(event.isError);
+          worker.activeTools[toolCallId] = {
+            ...existing,
+            status: isError ? "error" : "done",
+            isError,
+            durationMs: typeof event.durationMs === "number" ? event.durationMs : null,
+            result: event.result ?? existing.result,
+            finishedAt: new Date().toISOString(),
+          };
+        }
+        break;
+      }
+      case "queue_update": {
+        worker.queue = {
+          steering: Array.isArray(event.steering) ? event.steering.map((s) => String(s)) : [],
+          followUp: Array.isArray(event.followUp) ? event.followUp.map((s) => String(s)) : [],
+        };
+        break;
+      }
+      case "compaction_start": {
+        worker.isCompacting = true;
+        this.updateWorkerStatus(worker);
+        break;
+      }
+      case "compaction_end": {
+        worker.isCompacting = false;
+        const result = event.result;
+        if (result && typeof result === "object") {
+          const tokensAfter = (result as Record<string, unknown>).estimatedTokensAfter;
+          if (typeof tokensAfter === "number" && Number.isFinite(tokensAfter) && worker.contextUsage) {
+            const cw = worker.contextUsage.contextWindow;
+            worker.contextUsage = {
+              tokens: tokensAfter,
+              contextWindow: cw,
+              percent: cw > 0 ? Math.min(100, Math.round((tokensAfter / cw) * 1000) / 10) : null,
+            };
+          }
+        }
+        this.updateWorkerStatus(worker);
+        break;
+      }
+      case "thinking_level_changed": {
+        if (typeof event.level === "string") {
+          worker.thinkingLevel = event.level;
+        }
+        break;
+      }
+      case "model_changed": {
+        if (event.model !== undefined) {
+          worker.model = event.model;
+        } else if (event.modelId !== undefined) {
+          worker.model = {
+            provider: event.provider ?? null,
+            id: event.modelId,
+          };
+        }
+        if (typeof event.thinkingLevel === "string") {
+          worker.thinkingLevel = event.thinkingLevel;
+        }
+        break;
+      }
+      case "session_info_changed": {
+        if (typeof event.name === "string" && event.name.length > 0) {
+          worker.title = event.name;
+        }
+        break;
+      }
+      case "extension_ui_request": {
+        this.applyExtensionUiEvent(worker, event);
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  private applyMessageUpdate(worker: WorkerRecord, event: Record<string, unknown>): void {
+    const partial: PartialAssistantState =
+      worker.partialAssistant &&
+      typeof worker.partialAssistant === "object" &&
+      "blocks" in worker.partialAssistant
+        ? (worker.partialAssistant as PartialAssistantState)
+        : {
+            role: "assistant",
+            blocks: {},
+            thinking: "",
+            text: "",
+          };
+    worker.partialAssistant = partial;
+
+    const ame = event.assistantMessageEvent;
+    if (ame && typeof ame === "object" && !Array.isArray(ame)) {
+      const sub = ame as Record<string, unknown>;
+      const subType = typeof sub.type === "string" ? sub.type : "";
+      const idx = typeof sub.contentIndex === "number" ? sub.contentIndex : 0;
+
+      switch (subType) {
+        case "text_start": {
+          partial.blocks[idx] = { type: "text", text: "" };
+          break;
+        }
+        case "text_delta": {
+          const delta = typeof sub.delta === "string" ? sub.delta : "";
+          const blk = partial.blocks[idx] ?? { type: "text", text: "" };
+          blk.text = `${typeof blk.text === "string" ? blk.text : ""}${delta}`;
+          partial.blocks[idx] = blk;
+          partial.text += delta;
+          break;
+        }
+        case "text_end": {
+          const content = typeof sub.content === "string" ? sub.content : "";
+          partial.blocks[idx] = { type: "text", text: content };
+          partial.text = this.joinBlocksText(partial.blocks, "text", "text");
+          break;
+        }
+        case "thinking_start": {
+          partial.blocks[idx] = { type: "thinking", thinking: "" };
+          break;
+        }
+        case "thinking_delta": {
+          const delta = typeof sub.delta === "string" ? sub.delta : "";
+          const blk = partial.blocks[idx] ?? { type: "thinking", thinking: "" };
+          blk.thinking = `${typeof blk.thinking === "string" ? blk.thinking : ""}${delta}`;
+          partial.blocks[idx] = blk;
+          partial.thinking += delta;
+          break;
+        }
+        case "thinking_end": {
+          const content = typeof sub.content === "string" ? sub.content : "";
+          partial.blocks[idx] = { type: "thinking", thinking: content };
+          partial.thinking = this.joinBlocksText(partial.blocks, "thinking", "thinking");
+          break;
+        }
+        case "toolcall_start": {
+          partial.blocks[idx] = {
+            type: "toolCall",
+            id: sub.id,
+            name: sub.toolName,
+            partialArgs: "",
+          };
+          break;
+        }
+        case "toolcall_delta": {
+          const delta = typeof sub.delta === "string" ? sub.delta : "";
+          const blk = partial.blocks[idx] ?? { type: "toolCall", partialArgs: "" };
+          blk.partialArgs = `${typeof blk.partialArgs === "string" ? blk.partialArgs : ""}${delta}`;
+          partial.blocks[idx] = blk;
+          break;
+        }
+        case "toolcall_end": {
+          partial.blocks[idx] =
+            sub.toolCall && typeof sub.toolCall === "object"
+              ? (sub.toolCall as Record<string, unknown>)
+              : { type: "toolCall" };
+          break;
+        }
+        default:
+          break;
+      }
+      return;
+    }
+
+    const field = typeof event.field === "string" ? event.field : "";
+    const delta = typeof event.delta === "string" ? event.delta : "";
+    if (field === "text_delta" && delta) {
+      partial.text += delta;
+    } else if (field === "thinking_delta" && delta) {
+      partial.thinking += delta;
+    }
+  }
+
+  private joinBlocksText(
+    blocks: Record<number, Record<string, unknown>>,
+    blockType: string,
+    key: string,
+  ): string {
+    return Object.keys(blocks)
+      .map(Number)
+      .sort((a, b) => a - b)
+      .map((idx) => blocks[idx])
+      .filter((blk) => blk && blk.type === blockType && typeof blk[key] === "string")
+      .map((blk) => blk[key] as string)
+      .join("");
+  }
+
+  private applyExtensionUiEvent(worker: WorkerRecord, event: Record<string, unknown>): void {
+    const method = typeof event.method === "string" ? event.method : "";
+    if (DIALOG_UI_METHODS.has(method)) {
+      const id = typeof event.id === "string" ? event.id : "";
+      if (id && !worker.pendingUiRequests.some((req) => req.id === id)) {
+        worker.pendingUiRequests.push(event);
+      }
+      this.updateWorkerStatus(worker);
+      return;
+    }
+
+    if (method === "setStatus") {
+      const key = typeof event.statusKey === "string" ? event.statusKey : "";
+      if (!key) return;
+      if (typeof event.statusText === "string" && event.statusText.length > 0) {
+        worker.statusMap[key] = event.statusText;
+      } else {
+        delete worker.statusMap[key];
+      }
+      return;
+    }
+
+    if (method === "setWidget") {
+      const key = typeof event.widgetKey === "string" ? event.widgetKey : "";
+      if (!key) return;
+      if (Array.isArray(event.widgetLines)) {
+        worker.widgets[key] = {
+          lines: event.widgetLines.map((line) => String(line)),
+          placement: event.widgetPlacement === "belowEditor" ? "belowEditor" : "aboveEditor",
+        };
+      } else {
+        delete worker.widgets[key];
+      }
+      return;
+    }
+
+    if (method === "setTitle" && typeof event.title === "string") {
+      worker.title = event.title;
+    }
+  }
+
+  private applyCommandSideEffects(
+    worker: WorkerRecord,
+    command: string,
+    payload: Record<string, unknown> | undefined,
+    data: unknown,
+  ): void {
+    if (command === "prompt" && data && typeof data === "object") {
+      const disposition = (data as Record<string, unknown>).disposition;
+      if (disposition === "started") {
+        worker.isStreaming = true;
+        this.updateWorkerStatus(worker);
+      }
+      return;
+    }
+
+    if (command === "set_model" && data !== undefined) {
+      worker.model = data;
+      return;
+    }
+
+    if (command === "set_thinking_level" && payload && typeof payload.level === "string") {
+      worker.thinkingLevel = payload.level;
+      return;
+    }
+
+    if (command === "get_state" && data && typeof data === "object") {
+      this.applyStateData(worker, data as Record<string, unknown>);
+      this.updateWorkerStatus(worker);
+      return;
+    }
+
+    if (command === "get_available_thinking_levels" && data && typeof data === "object") {
+      const levels = (data as Record<string, unknown>).levels;
+      if (Array.isArray(levels)) {
+        worker.availableThinkingLevels = levels.map((l) => String(l));
+      }
+      return;
+    }
+
+    if (command === "clear_queue") {
+      worker.queue = { steering: [], followUp: [] };
+      return;
+    }
+
+    if (command === "abort") {
+      worker.isStreaming = false;
+      this.updateWorkerStatus(worker);
+    }
+  }
+
+  private applyStateData(worker: WorkerRecord, data: Record<string, unknown>): void {
+    if (data.model !== undefined) worker.model = data.model;
+    if (typeof data.thinkingLevel === "string") worker.thinkingLevel = data.thinkingLevel;
+    if (typeof data.isStreaming === "boolean") worker.isStreaming = data.isStreaming;
+    if (typeof data.isCompacting === "boolean") worker.isCompacting = data.isCompacting;
+    if (typeof data.sessionName === "string" && data.sessionName.length > 0) {
+      worker.title = data.sessionName;
+    }
+  }
+
+  private computeStatus(worker: WorkerRecord): WorkerStatus {
+    if (worker.status === "error" && !worker.client.isAlive()) return "error";
+    if (worker.pendingUiRequests.length > 0) return "waitingUi";
+    if (worker.isCompacting) return "compacting";
+    if (worker.isStreaming) return "running";
+    return "idle";
+  }
+
+  private updateWorkerStatus(worker: WorkerRecord): void {
+    const next = this.computeStatus(worker);
+    if (next !== worker.status) {
+      worker.status = next;
+      this.emit("workerStateChanged", { sessionId: worker.sessionId, status: next });
+    }
+  }
+
+  private buildSnapshot(worker: WorkerRecord): ThreadSnapshot {
+    const widgetsCopy: Record<string, WidgetPayload> = {};
+    for (const [k, v] of Object.entries(worker.widgets)) {
+      widgetsCopy[k] = { lines: [...v.lines], placement: v.placement };
+    }
+
+    return {
+      sessionId: worker.sessionId,
+      seq: worker.seq,
+      status: worker.status,
+      isStreaming: worker.isStreaming,
+      isCompacting: worker.isCompacting,
+      model: worker.model,
+      thinkingLevel: worker.thinkingLevel,
+      availableThinkingLevels: [...worker.availableThinkingLevels],
+      contextUsage: worker.contextUsage ? { ...worker.contextUsage } : null,
+      partialAssistant: worker.partialAssistant ? structuredClone(worker.partialAssistant) : null,
+      activeTools: { ...worker.activeTools },
+      queue: {
+        steering: [...worker.queue.steering],
+        followUp: [...worker.queue.followUp],
+      },
+      pendingUiRequests: worker.pendingUiRequests.map((item) => ({ ...item })),
+      statusMap: { ...worker.statusMap },
+      widgets: widgetsCopy,
+    };
+  }
+
+  private reapIdleWorkers(): void {
+    const now = Date.now();
+    const ttlMs = this.policy.idleTtlSec * 1000;
+    for (const worker of this.workers.values()) {
+      if (
+        worker.status === "idle" &&
+        worker.pendingUiRequests.length === 0 &&
+        !worker.isStreaming &&
+        !worker.isCompacting &&
+        !worker.stopping &&
+        now - worker.lastActiveAt >= ttlMs
+      ) {
+        void this.stopWorker(worker.sessionId, "idle_timeout");
+      }
+    }
+  }
+}

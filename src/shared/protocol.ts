@@ -3,8 +3,8 @@
  * 字段统一 camelCase。
  */
 
-import type { ContextUsage, ImageAttachment, SessionSummary, ThinkingLevel } from "./session";
-import type { ApiError, SystemMetrics, WorkerStatus } from "./system";
+import type { ContextUsage, ImageAttachment, SessionSummary, ThinkingLevel } from "./session.js";
+import type { ApiError, SystemMetrics, WorkerStatus } from "./system.js";
 
 /* -------------------------------------------------------------------------- */
 /* 客户端 -> 服务端（SPEC §8.4）                                                */
