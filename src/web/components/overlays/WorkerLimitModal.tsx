@@ -77,7 +77,7 @@ export function WorkerLimitModal({ open, onClose }: WorkerLimitModalProps) {
 
   const handleReclaim = useCallback(
     async (worker: WorkerSummary) => {
-      if (stoppingId) return;
+      if (stoppingId || (worker.status !== "idle" && !confirm("终止正在运行的任务？"))) return;
       setStoppingId(worker.sessionId);
       try {
         await transport.stopWorker(worker.sessionId);
@@ -108,9 +108,7 @@ export function WorkerLimitModal({ open, onClose }: WorkerLimitModalProps) {
       }
     >
       <div className="ov-stack">
-        <p className="ov-hint">
-          当前活跃会话较多时，可一键回收闲置进程以释放宿主机内存。
-        </p>
+        <p className="ov-hint">当前活跃会话较多时，可一键回收闲置进程以释放宿主机内存。</p>
 
         {current && (
           <div className="ov-worker-summary tnum">

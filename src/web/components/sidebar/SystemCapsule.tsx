@@ -43,7 +43,7 @@ export function formatMemory(bytes: number): string {
 /* 系统胶囊                                                                     */
 /* -------------------------------------------------------------------------- */
 
-export function SystemCapsule(){
+export function SystemCapsule() {
   const { metrics, setTier, transport, pushToast, activeSessionId, selectSession } = useApp();
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement | null>(null);
@@ -53,7 +53,7 @@ export function SystemCapsule(){
   const handleStopWorker = useCallback(
     async (worker: WorkerSummary) => {
       try {
-        if(worker.status!=="idle"&&!confirm("此进程仍在工作，确定终止任务？"))return;
+        if (worker.status !== "idle" && !confirm("此进程仍在工作，确定终止任务？")) return;
         await transport.stopWorker(worker.sessionId);
         pushToast(`已回收 Worker：${worker.title}`, "warn");
       } catch (error) {
@@ -172,7 +172,8 @@ export function SystemCapsule(){
                     {worker.title}
                   </span>
                   <span className="worker-sub tnum">
-                    {WORKER_STATUS_LABEL[worker.status] ?? worker.status} · {formatMemory(worker.rssBytes ?? 0)} RSS
+                    {WORKER_STATUS_LABEL[worker.status] ?? worker.status} ·{" "}
+                    {formatMemory(worker.rssBytes ?? 0)} RSS
                   </span>
                 </button>
                 <button
@@ -186,7 +187,6 @@ export function SystemCapsule(){
             ))
           )}
         </div>
-
       </Popover>
     </div>
   );

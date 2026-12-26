@@ -6,14 +6,7 @@ import type { SessionSummary } from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
 
-import {
-
-  IconMoon,
-  IconPlus,
-  IconSettings,
-  IconSidebarLeft,
-  IconSun,
-} from "../ui/Icons";
+import { IconMoon, IconPlus, IconSettings, IconSidebarLeft, IconSun } from "../ui/Icons";
 import { SidebarShortcuts, type SidebarModalKind } from "./SidebarShortcuts";
 import { WorkspaceGroup } from "./WorkspaceGroup";
 import { SystemCapsule } from "./SystemCapsule";
@@ -38,7 +31,17 @@ export function Sidebar({
   onOpenSchedules,
   onOpenModelManager,
 }: SidebarProps = {}) {
- const {setSidebarOpen,toggleTheme,theme,transport,workspaces,sessions,refreshProviders,extensions,scheduleItems}=useApp();
+  const {
+    setSidebarOpen,
+    toggleTheme,
+    theme,
+    transport,
+    workspaces,
+    sessions,
+    refreshProviders,
+    extensions,
+    scheduleItems,
+  } = useApp();
   const [internalSearchOpen, setInternalSearchOpen] = useState(false);
   const searchOpen = controlledSearchOpen ?? internalSearchOpen;
   const setSearchOpen = useCallback(
@@ -54,14 +57,26 @@ export function Sidebar({
 
   const query = searchQuery.trim().toLowerCase();
 
-  const [matches,setMatches]=useState<SessionSummary[]>([]);
-  useEffect(()=>{
-    let current=true;
+  const [matches, setMatches] = useState<SessionSummary[]>([]);
+  useEffect(() => {
+    let current = true;
     setMatches([]);
-    if(!query||!transport)return;
-    const timer=setTimeout(()=>void transport.listSessions({q:query}).then(rows=>{if(current)setMatches(rows)}).catch(()=>{}),220);
-    return ()=>{current=false;clearTimeout(timer)};
-  },[query,transport,sessions]);
+    if (!query || !transport) return;
+    const timer = setTimeout(
+      () =>
+        void transport
+          .listSessions({ q: query })
+          .then((rows) => {
+            if (current) setMatches(rows);
+          })
+          .catch(() => {}),
+      220,
+    );
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [query, transport, sessions]);
   const grouped = useMemo(() => {
     const byCwd = new Map<string, SessionSummary[]>();
     for (const session of query ? matches : sessions) {
@@ -77,7 +92,7 @@ export function Sidebar({
       result.push({ path: workspace.path, name: workspace.name, sessions: matched });
     }
     return result;
-  }, [workspaces, sessions, query,matches]);
+  }, [workspaces, sessions, query, matches]);
 
   const toggleCollapsed = useCallback((path: string) => {
     setCollapsedMap((prev) => ({ ...prev, [path]: !prev[path] }));
@@ -102,7 +117,6 @@ export function Sidebar({
         onOpenModelManager();
         return;
       }
-
     },
     [onOpenModelManager, onOpenNewSession, onOpenPlugins, onOpenSchedules, refreshProviders],
   );
@@ -144,7 +158,6 @@ export function Sidebar({
           aria-label="添加工作区目录"
           onClick={() => {
             if (onOpenNewSession) onOpenNewSession();
-
           }}
         >
           <IconPlus />
@@ -175,12 +188,7 @@ export function Sidebar({
       <footer className="sidebar-foot">
         <SystemCapsule />
         <div className="foot-actions">
-          <button
-            className="text-btn"
-            type="button"
-            title="切换浅色或深色外观"
-            onClick={toggleTheme}
-          >
+          <button className="text-btn" type="button" title="切换浅色或深色外观" onClick={toggleTheme}>
             {theme === "dark" ? <IconSun /> : <IconMoon />}
             <span>{theme === "dark" ? "浅色外观" : "深色外观"}</span>
           </button>
@@ -191,7 +199,6 @@ export function Sidebar({
             onClick={() => {
               void refreshProviders();
               if (onOpenModelManager) onOpenModelManager();
-
             }}
           >
             <IconSettings />
@@ -199,8 +206,6 @@ export function Sidebar({
           </button>
         </div>
       </footer>
-
-
     </>
   );
 }

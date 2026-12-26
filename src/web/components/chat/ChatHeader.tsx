@@ -1,19 +1,12 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { useApp } from "../../state/AppProvider";
 import { IconDrawerRight, IconNewSession, IconSidebarLeft } from "../ui/Icons";
 
 export interface ChatHeaderProps {
   onOpenNewSession?: () => void;
-
 }
 
 export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
@@ -113,7 +106,11 @@ export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
 
   const sshLabel =
     connectionState === "connected"
-      ? activeSession ? (activeSession.id===subscribedId ? "会话已连接" : "同步中") : "服务已连接"
+      ? activeSession
+        ? activeSession.id === subscribedId
+          ? "会话已连接"
+          : "同步中"
+        : "服务已连接"
       : connectionState === "reconnecting"
         ? "重连中"
         : "服务已断开";

@@ -27,3 +27,11 @@ node bin/pi-codex-webui.mjs --host 127.0.0.1 --port 5174 --no-open
 - 变更审查可预览统一或双栏差异。回滚前核对目标文件，撤销备份有时间限制。
 
 详见 [接口规范](SPEC.md)、[升级与验收](HANDOFF.md)。
+
+### 浏览器对话回归
+
+在仅配置一个模型、有可用工作区的隔离实例上运行。需要 Chrome 和可导入的 `playwright-core`。该脚本会创建新会话并发送真实请求，默认两轮，最多二十轮。请先核对费用。它检查首发即时显示、逐轮回复、消息数量、刷新恢复和最终模型。
+
+```sh
+WEBUI_TEST_URL=http://127.0.0.1:15976 WEBUI_TEST_MODEL=your-model-id node test/browser-live.mjs 2
+```

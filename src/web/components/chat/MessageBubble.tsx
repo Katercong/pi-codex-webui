@@ -127,9 +127,20 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
           )}
           <div className="user-text">{renderedText}</div>
           {message.delivery === "pending" && <small>发送中…</small>}
-          {message.delivery && message.delivery !== "pending" && <button type="button" onClick={() => {
-            if (message.delivery === "failed" || window.confirm("发送结果未知，重新发送可能重复执行。继续吗？")) void sendPrompt(message.text,message.images);
-          }}>{message.delivery === "failed" ? "发送失败，重试" : "结果未知，核对后重试"}</button>}
+          {message.delivery && message.delivery !== "pending" && (
+            <button
+              type="button"
+              onClick={() => {
+                if (
+                  message.delivery === "failed" ||
+                  window.confirm("发送结果未知，重新发送可能重复执行。继续吗？")
+                )
+                  void sendPrompt(message.text, message.images);
+              }}
+            >
+              {message.delivery === "failed" ? "发送失败，重试" : "结果未知，核对后重试"}
+            </button>
+          )}
         </div>
 
         {message.entryId && (
@@ -158,7 +169,13 @@ const AssistantBubble = memo(function AssistantBubble({
   message: AssistantMessage;
   onOpenDiff?: (path: string) => void;
 }) {
-  const { forkSessionAt } = useApp();
+  const { forkSessionAt, messages, sendPrompt, streamingStatus } = useApp();
+  const failedPrompt = message.failed
+    ? messages
+        .slice(0, messages.indexOf(message))
+        .reverse()
+        .find((m) => m.role === "user")
+    : null;
 
   const handleFork = useCallback(() => {
     if (!message.entryId) return;
@@ -167,8 +184,7 @@ const AssistantBubble = memo(function AssistantBubble({
 
   const tokenLabel = formatTokens(message.usageTokens);
   const durLabel = formatDurationSec(message.durationMs);
-  const costLabel =
-    message.costUsd !== null && message.costUsd > 0 ? `$${message.costUsd.toFixed(2)}` : null;
+  const costLabel = message.costUsd !== null && message.costUsd > 0 ? `$${message.costUsd.toFixed(2)}` : null;
   const showFooter =
     !message.isStreaming &&
     (Boolean(message.model) || Boolean(tokenLabel) || Boolean(durLabel) || Boolean(message.entryId));
@@ -187,16 +203,20 @@ const AssistantBubble = memo(function AssistantBubble({
         {message.images.length > 0 && (
           <div className="agent-img-grid">
             {message.images.map((asset, index) => (
-              <AgentImageCard
-                key={asset.id}
-                asset={asset}
-                allAssets={message.images}
-                index={index}
-              />
+              <AgentImageCard key={asset.id} asset={asset} allAssets={message.images} index={index} />
             ))}
           </div>
         )}
 
+        {failedPrompt?.role === "user" && (
+          <button
+            className="text-btn bordered"
+            disabled={streamingStatus === "running"}
+            onClick={() => void sendPrompt(failedPrompt.text, failedPrompt.images)}
+          >
+            重新发送
+          </button>
+        )}
         {showFooter && (
           <div className="assistant-foot">
             <div className="assistant-meta tnum">

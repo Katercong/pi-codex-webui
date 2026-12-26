@@ -69,11 +69,7 @@ export interface SubscribeResult {
 
 export interface PiRpcClientLike extends EventEmitter {
   start(): void;
-  sendCommand(
-    command: string,
-    payload?: Record<string, unknown>,
-    timeoutMs?: number,
-  ): Promise<RpcResponse>;
+  sendCommand(command: string, payload?: Record<string, unknown>, timeoutMs?: number): Promise<RpcResponse>;
   sendRaw(obj: Record<string, unknown>): Promise<void>;
   getStderrTail(): string;
   getPid(): number | null;
@@ -157,16 +153,12 @@ export function resolveTierPolicy(
   const base = TIER_POLICIES[tier];
 
   const maxWorkers =
-    overrides?.maxWorkers !== undefined &&
-    Number.isFinite(overrides.maxWorkers) &&
-    overrides.maxWorkers >= 1
+    overrides?.maxWorkers !== undefined && Number.isFinite(overrides.maxWorkers) && overrides.maxWorkers >= 1
       ? Math.floor(overrides.maxWorkers)
       : base.maxWorkers;
 
   const idleTtlSec =
-    overrides?.idleTtlSec !== undefined &&
-    Number.isFinite(overrides.idleTtlSec) &&
-    overrides.idleTtlSec >= 1
+    overrides?.idleTtlSec !== undefined && Number.isFinite(overrides.idleTtlSec) && overrides.idleTtlSec >= 1
       ? Math.floor(overrides.idleTtlSec)
       : base.idleTtlSec;
 
@@ -226,20 +218,14 @@ function extractContextWindow(model: unknown): number | null {
   return typeof cw === "number" && Number.isFinite(cw) && cw > 0 ? cw : null;
 }
 
-function updateContextUsageFromUsage(
-  worker: WorkerRecord,
-  usage: unknown,
-): void {
+function updateContextUsageFromUsage(worker: WorkerRecord, usage: unknown): void {
   if (!usage || typeof usage !== "object") return;
   const rec = usage as Record<string, unknown>;
   const totalTokens =
-    typeof rec.totalTokens === "number" && Number.isFinite(rec.totalTokens)
-      ? rec.totalTokens
-      : null;
+    typeof rec.totalTokens === "number" && Number.isFinite(rec.totalTokens) ? rec.totalTokens : null;
   if (totalTokens === null) return;
 
-  const contextWindow =
-    worker.contextUsage?.contextWindow ?? extractContextWindow(worker.model) ?? 0;
+  const contextWindow = worker.contextUsage?.contextWindow ?? extractContextWindow(worker.model) ?? 0;
   const percent =
     contextWindow > 0 ? Math.min(100, Math.round((totalTokens / contextWindow) * 1000) / 10) : null;
   worker.contextUsage = {
@@ -285,7 +271,7 @@ export class WorkerPool extends EventEmitter {
     cwd: string,
     filePath: string,
     title: string,
-    extraArgs?:string[],
+    extraArgs?: string[],
   ): Promise<void> {
     if (this.disposed) {
       throw new WorkerPoolError("CONFLICT", 409, "WorkerPool has been disposed");
@@ -323,7 +309,7 @@ export class WorkerPool extends EventEmitter {
 
       await this.evictIfAtCapacity();
 
-      const client = this.createClient(sessionId, cwd, filePath,extraArgs);
+      const client = this.createClient(sessionId, cwd, filePath, extraArgs);
       const worker: WorkerRecord = {
         sessionId,
         cwd,
@@ -621,13 +607,19 @@ export class WorkerPool extends EventEmitter {
     }
   }
 
-  private createClient(sessionId: string, cwd: string, filePath: string,extraArgs?:string[]): PiRpcClientLike {
+  private createClient(
+    sessionId: string,
+    cwd: string,
+    filePath: string,
+    extraArgs?: string[],
+  ): PiRpcClientLike {
     if (this.options.clientFactory) {
       return this.options.clientFactory({ sessionId, cwd, filePath });
     }
     return new PiRpcClient({
       cwd,
-      sessionFile: filePath, extraArgs,
+      sessionFile: filePath,
+      extraArgs,
       piBin: this.options.piBin,
     });
   }
@@ -743,9 +735,7 @@ export class WorkerPool extends EventEmitter {
             toolCallId,
             toolName: typeof event.toolName === "string" ? event.toolName : "tool",
             args:
-              event.args && typeof event.args === "object" && !Array.isArray(event.args)
-                ? event.args
-                : {},
+              event.args && typeof event.args === "object" && !Array.isArray(event.args) ? event.args : {},
             status: "running",
             output: null,
             isError: false,
@@ -1089,7 +1079,8 @@ export class WorkerPool extends EventEmitter {
 
     return {
       sessionId: worker.sessionId,
-      seq: worker.seq, runId: worker.runId,
+      seq: worker.seq,
+      runId: worker.runId,
       status: worker.status,
       isStreaming: worker.isStreaming,
       isCompacting: worker.isCompacting,

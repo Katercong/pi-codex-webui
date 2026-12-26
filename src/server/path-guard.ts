@@ -20,12 +20,7 @@ export class ServerApiError extends Error {
   readonly code: ApiErrorCode;
   readonly details?: Record<string, unknown>;
 
-  constructor(
-    code: ApiErrorCode,
-    message: string,
-    statusCode?: number,
-    details?: Record<string, unknown>,
-  ) {
+  constructor(code: ApiErrorCode, message: string, statusCode?: number, details?: Record<string, unknown>) {
     super(message);
     this.name = "ServerApiError";
     this.code = code;
@@ -101,10 +96,7 @@ export function isWithinDirectory(rootDir: string, candidatePath: string): boole
   const rel = path.relative(rootKey, targetKey);
   return (
     rel === "" ||
-    (rel !== ".." &&
-      !rel.startsWith(`..${path.sep}`) &&
-      !rel.startsWith("../") &&
-      !path.isAbsolute(rel))
+    (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !rel.startsWith("../") && !path.isAbsolute(rel))
   );
 }
 
@@ -115,12 +107,7 @@ function assertNoNullBytes(rawPath: string): void {
 }
 
 function hasTraversalOrAbsolutePrefix(rel: string): boolean {
-  if (
-    path.isAbsolute(rel) ||
-    rel.startsWith("/") ||
-    rel.startsWith("\\") ||
-    /^[A-Za-z]:/.test(rel)
-  ) {
+  if (path.isAbsolute(rel) || rel.startsWith("/") || rel.startsWith("\\") || /^[A-Za-z]:/.test(rel)) {
     return true;
   }
   const segments = rel.split(/[/\\]+/);
@@ -185,7 +172,9 @@ export class PathGuard {
     return real;
   }
 
-  removeRoot(root:string){this.roots.delete(normalizeComparisonPath(root))}
+  removeRoot(root: string) {
+    this.roots.delete(normalizeComparisonPath(root));
+  }
   listRoots(): string[] {
     return Array.from(this.roots.values());
   }
@@ -221,11 +210,7 @@ export class PathGuard {
     return realCwd;
   }
 
-  async resolveSafePath(
-    cwd: string,
-    rel: string,
-    options?: { allowMissingLeaf?: boolean },
-  ): Promise<string> {
+  async resolveSafePath(cwd: string, rel: string, options?: { allowMissingLeaf?: boolean }): Promise<string> {
     const rootReal = await this.assertAllowedWorkspace(cwd);
 
     if (typeof rel !== "string") {
@@ -351,17 +336,7 @@ const MIME_TYPES: Record<string, string> = {
   ".bin": "application/octet-stream",
 };
 
-const IMAGE_EXTENSIONS = new Set([
-  ".png",
-  ".jpg",
-  ".jpeg",
-  ".webp",
-  ".gif",
-  ".svg",
-  ".avif",
-  ".bmp",
-  ".ico",
-]);
+const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".avif", ".bmp", ".ico"]);
 
 const LANGUAGE_EXTENSIONS: Record<string, string> = {
   ".ts": "typescript",

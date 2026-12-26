@@ -3,7 +3,7 @@
  * 提供统一鉴权、静态资源托管、Worker 池事件广播、REST 路由与优雅停机。
  */
 
-import {Resources} from "./resources.js";
+import { Resources } from "./resources.js";
 import crypto from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
@@ -99,7 +99,10 @@ export interface StartedWebUiServer {
  * 判断监听地址是否为本机回环地址。
  */
 export function isLoopbackHost(host: string): boolean {
-  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const normalized = host
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "");
   return LOOPBACK_HOSTS.has(normalized);
 }
 
@@ -215,9 +218,7 @@ function parseOptionalInt(value: string | null): number | undefined {
   return parsed;
 }
 
-async function readJsonBody<T extends Record<string, unknown>>(
-  req: http.IncomingMessage,
-): Promise<T> {
+async function readJsonBody<T extends Record<string, unknown>>(req: http.IncomingMessage): Promise<T> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
 
@@ -292,7 +293,9 @@ async function serveStaticFile(
     return;
   }
 
-  const tryOpenRegularFile = async (candidate: string): Promise<{ realPath: string; size: number } | null> => {
+  const tryOpenRegularFile = async (
+    candidate: string,
+  ): Promise<{ realPath: string; size: number } | null> => {
     try {
       const stat = await fs.stat(candidate);
       if (stat.isDirectory()) {
@@ -399,9 +402,7 @@ function rejectUnauthorizedUpgrade(socket: Duplex): void {
   }
 }
 
-export async function createWebUiServer(
-  options: WebUiServerOptions = {},
-): Promise<StartedWebUiServer> {
+export async function createWebUiServer(options: WebUiServerOptions = {}): Promise<StartedWebUiServer> {
   const host = options.host ?? DEFAULT_HOST;
   const requestedPort = options.port ?? DEFAULT_PORT;
   const agentDir = options.agentDir ?? path.join(os.homedir(), ".pi", "agent");
@@ -415,7 +416,7 @@ export async function createWebUiServer(
 
   const pathGuard = new PathGuard();
   const sessionIndex = new SessionIndex(agentDir);
-  const resources = new Resources(agentDir,pathGuard);
+  const resources = new Resources(agentDir, pathGuard);
   const modelsService = new ModelsService({ agentDir });
   const gitService = new GitService(pathGuard);
   const workerPool =
@@ -455,33 +456,52 @@ export async function createWebUiServer(
     syncMetricsTimer();
   });
 
-  const activeTasks=new Map<string,{task:string;slot:string;status:string;timer:ReturnType<typeof setTimeout>}>();
-  function finishTask(id:string,status?:string){
-    const record=activeTasks.get(id);
-    if(!record)return;
-    activeTasks.delete(id);clearTimeout(record.timer);
-    sessionIndex.recordRun(record.task,record.slot,status??record.status,id);
+  const activeTasks = new Map<
+    string,
+    { task: string; slot: string; status: string; timer: ReturnType<typeof setTimeout> }
+  >();
+  function finishTask(id: string, status?: string) {
+    const record = activeTasks.get(id);
+    if (!record) return;
+    activeTasks.delete(id);
+    clearTimeout(record.timer);
+    sessionIndex.recordRun(record.task, record.slot, status ?? record.status, id);
   }
-  async function executeTask(task:ScheduledTask,manual=false){
-    const slot=sessionIndex.claim(task,manual);
-    if(!slot)return null;
-    let id:string|undefined;
-    try{
-      const cwd=await pathGuard.assertAllowedWorkspace(task.workspacePath);
-      const session=await sessionIndex.createSessionDraft({cwd,title:task.name});
-      id=session.id;
-      sessionIndex.recordRun(task.id,slot,"执行中",id);
-      const args=["--no-approve","--no-mcp","--no-extensions","--no-skills","--no-prompt-templates","--no-context-files","--tools",task.writable?"read,grep,find,ls,bash,write,edit":"read,grep,find,ls"];
-      await workerPool.ensureWorker(id,cwd,session.filePath,session.title,args);
-      const timer=setTimeout(()=>{finishTask(session.id,"超时");void workerPool.stopWorker(session.id,"timeout")},15*60*1000);
-      activeTasks.set(id,{task:task.id,slot,status:"未完成",timer});
-      wsHub.broadcastAll({type:"sessionUpdated",session});
-      const res=await workerPool.sendCommand(id,"prompt",{message:task.prompt});
-      if(!res.success)throw Error();
+  async function executeTask(task: ScheduledTask, manual = false) {
+    const slot = sessionIndex.claim(task, manual);
+    if (!slot) return null;
+    let id: string | undefined;
+    try {
+      const cwd = await pathGuard.assertAllowedWorkspace(task.workspacePath);
+      const session = await sessionIndex.createSessionDraft({ cwd, title: task.name });
+      id = session.id;
+      sessionIndex.recordRun(task.id, slot, "执行中", id);
+      const args = [
+        "--no-approve",
+        "--no-mcp",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-context-files",
+        "--tools",
+        task.writable ? "read,grep,find,ls,bash,write,edit" : "read,grep,find,ls",
+      ];
+      await workerPool.ensureWorker(id, cwd, session.filePath, session.title, args);
+      const timer = setTimeout(
+        () => {
+          finishTask(session.id, "超时");
+          void workerPool.stopWorker(session.id, "timeout");
+        },
+        15 * 60 * 1000,
+      );
+      activeTasks.set(id, { task: task.id, slot, status: "未完成", timer });
+      wsHub.broadcastAll({ type: "sessionUpdated", session });
+      const res = await workerPool.sendCommand(id, "prompt", { message: task.prompt });
+      if (!res.success) throw Error();
       return id;
-    }catch{
-      if(id)finishTask(id,"失败");
-      sessionIndex.recordRun(task.id,slot,"失败",id);
+    } catch {
+      if (id) finishTask(id, "失败");
+      sessionIndex.recordRun(task.id, slot, "失败", id);
       return null;
     }
   }
@@ -491,29 +511,38 @@ export async function createWebUiServer(
     runId: string;
     event: Record<string, unknown>;
   }) => {
-    const task=activeTasks.get(payload.sessionId);
-    if(task){
-      const m=payload.event.message as {role?:string;stopReason?:string}|undefined;
-      if(payload.event.type==="message_end"&&m?.role==="assistant")task.status=m.stopReason==="error"?"失败":m.stopReason==="aborted"?"已停止":"成功";
-      if(payload.event.type==="agent_settled")finishTask(payload.sessionId);
+    const task = activeTasks.get(payload.sessionId);
+    if (task) {
+      const m = payload.event.message as { role?: string; stopReason?: string } | undefined;
+      if (payload.event.type === "message_end" && m?.role === "assistant")
+        task.status = m.stopReason === "error" ? "失败" : m.stopReason === "aborted" ? "已停止" : "成功";
+      if (payload.event.type === "agent_settled") finishTask(payload.sessionId);
     }
-    if (payload.event.type==="agent_settled" || payload.event.type==="compaction_end") {
-      void sessionIndex.refreshSession(payload.sessionId).then(session=>{
-        if(session) wsHub.broadcastAll({type:"sessionUpdated",session:{...session,workerStatus:workerPool.getWorkerStatus(session.id)}});
-      }).catch(()=>console.warn("会话索引刷新失败"));
+    if (payload.event.type === "agent_settled" || payload.event.type === "compaction_end") {
+      void sessionIndex
+        .refreshSession(payload.sessionId)
+        .then((session) => {
+          if (session)
+            wsHub.broadcastAll({
+              type: "sessionUpdated",
+              session: { ...session, workerStatus: workerPool.getWorkerStatus(session.id) },
+            });
+        })
+        .catch(() => console.warn("会话索引刷新失败"));
     }
     wsHub.broadcastToSession(payload.sessionId, {
       type: "rpcEvent",
       sessionId: payload.sessionId,
-      seq: payload.seq, runId: payload.runId,
+      seq: payload.seq,
+      runId: payload.runId,
       event: payload.event,
     });
   };
 
-  const outdated=new Set<string>();
-  const reloadIdle=async()=>{
-    for(const w of workerPool.getSystemMetrics().workers){
-      if(w.status==="idle") await workerPool.stopWorker(w.sessionId,"configuration");
+  const outdated = new Set<string>();
+  const reloadIdle = async () => {
+    for (const w of workerPool.getSystemMetrics().workers) {
+      if (w.status === "idle") await workerPool.stopWorker(w.sessionId, "configuration");
       else outdated.add(w.sessionId);
     }
   };
@@ -522,10 +551,13 @@ export async function createWebUiServer(
     status: WorkerStatus | null;
     reason?: string;
   }) => {
-    if(payload.status===null||payload.status==="error")finishTask(payload.sessionId,"已中断");
-    if(payload.status===null)outdated.delete(payload.sessionId);
-    if(payload.status==="idle" && outdated.delete(payload.sessionId)){
-      setImmediate(()=>{if(workerPool.getWorkerStatus(payload.sessionId)==="idle") void workerPool.stopWorker(payload.sessionId,"configuration")});
+    if (payload.status === null || payload.status === "error") finishTask(payload.sessionId, "已中断");
+    if (payload.status === null) outdated.delete(payload.sessionId);
+    if (payload.status === "idle" && outdated.delete(payload.sessionId)) {
+      setImmediate(() => {
+        if (workerPool.getWorkerStatus(payload.sessionId) === "idle")
+          void workerPool.stopWorker(payload.sessionId, "configuration");
+      });
     }
     wsHub.broadcastAll({
       type: "workerStateChanged",
@@ -560,12 +592,17 @@ export async function createWebUiServer(
     throw err;
   }
 
-  const safeOrigin=(req:http.IncomingMessage)=>{
-    if(!req.headers.origin)return true;
-    try{
-      const origin=new URL(req.headers.origin);
-      return origin.host===req.headers.host && (authRequired || ["127.0.0.1","localhost","[::1]"].includes(origin.hostname));
-    }catch{return false}
+  const safeOrigin = (req: http.IncomingMessage) => {
+    if (!req.headers.origin) return true;
+    try {
+      const origin = new URL(req.headers.origin);
+      return (
+        origin.host === req.headers.host &&
+        (authRequired || ["127.0.0.1", "localhost", "[::1]"].includes(origin.hostname))
+      );
+    } catch {
+      return false;
+    }
   };
   const isAuthorized = (req: http.IncomingMessage, url: URL): boolean => {
     if (!authRequired || token === null) return true;
@@ -573,16 +610,13 @@ export async function createWebUiServer(
     return timingSafeMatch(token, candidate);
   };
 
-  const ensureWorkerForSession = async (sessionId: string, cwdOverride?: string): Promise<void> => {
+  const ensureWorkerForSession = async (sessionId: string): Promise<void> => {
     const session = sessionIndex.getSession(sessionId);
-    const resolvedCwd = (cwdOverride && cwdOverride.trim()) || session?.cwd || "";
-    if (!resolvedCwd && !workerPool.hasWorker(sessionId)) {
+    if (!session?.cwd || !session.filePath) {
       throw new ServerApiError("NOT_FOUND", "会话不存在或缺少工作区路径", 404);
     }
-    const effectiveCwd = resolvedCwd || os.homedir();
-    const filePath = session?.filePath ?? "";
-    const title = session?.title ?? "新会话";
-    await workerPool.ensureWorker(sessionId, effectiveCwd, filePath, title);
+    const cwd = await pathGuard.assertAllowedWorkspace(session.cwd);
+    await workerPool.ensureWorker(sessionId, cwd, session.filePath, session.title);
   };
 
   const sendCommandResultError = (
@@ -607,11 +641,11 @@ export async function createWebUiServer(
     sessionId: string,
     command: string,
     payload?: Record<string, unknown>,
-    optionsArg?: { lazySpawn?: boolean; cwd?: string },
+    optionsArg?: { lazySpawn?: boolean },
   ): Promise<void> => {
     try {
       if (optionsArg?.lazySpawn) {
-        await ensureWorkerForSession(sessionId, optionsArg.cwd);
+        await ensureWorkerForSession(sessionId);
       }
       const res = await workerPool.sendCommand(sessionId, command, payload);
       if (res.success) {
@@ -676,14 +710,18 @@ export async function createWebUiServer(
         conn.subscribedSessions.add(msg.sessionId);
         const runId = workerPool.getSnapshot(msg.sessionId)?.runId;
         conn.sendJson({ type: "subscribed", sessionId: msg.sessionId, runId });
-        const result = workerPool.subscribe(msg.sessionId, msg.runId && msg.runId !== runId ? undefined : msg.lastSeq);
+        const result = workerPool.subscribe(
+          msg.sessionId,
+          msg.runId && msg.runId !== runId ? undefined : msg.lastSeq,
+        );
         if (!result) return;
         if (result.mode === "replay" && result.events) {
           for (const item of result.events) {
             conn.sendJson({
               type: "rpcEvent",
               sessionId: msg.sessionId,
-              seq: item.seq, runId,
+              seq: item.seq,
+              runId,
               event: item.event,
             });
           }
@@ -709,7 +747,7 @@ export async function createWebUiServer(
             ...(msg.images && msg.images.length > 0 ? { images: msg.images } : {}),
             ...(msg.streamingBehavior ? { streamingBehavior: msg.streamingBehavior } : {}),
           },
-          { lazySpawn: true, cwd: msg.cwd },
+          { lazySpawn: true },
         );
         return;
       }
@@ -808,9 +846,7 @@ export async function createWebUiServer(
           msg.requestId,
           msg.sessionId,
           "compact",
-          msg.customInstructions !== undefined
-            ? { customInstructions: msg.customInstructions }
-            : undefined,
+          msg.customInstructions !== undefined ? { customInstructions: msg.customInstructions } : undefined,
           { lazySpawn: true },
         );
         return;
@@ -822,14 +858,9 @@ export async function createWebUiServer(
         return;
       }
       case "getModels": {
-        await forwardWorkerCommand(
-          conn,
-          msg.requestId,
-          msg.sessionId,
-          "get_available_models",
-          undefined,
-          { lazySpawn: true },
-        );
+        await forwardWorkerCommand(conn, msg.requestId, msg.sessionId, "get_available_models", undefined, {
+          lazySpawn: true,
+        });
         return;
       }
       case "extensionUiResponse": {
@@ -924,11 +955,7 @@ export async function createWebUiServer(
 
     if (method === "POST" && pathname === "/api/system/tier") {
       const body = await readJsonBody<{ memoryTier?: unknown }>(req);
-      if (
-        body.memoryTier !== "low" &&
-        body.memoryTier !== "standard" &&
-        body.memoryTier !== "high"
-      ) {
+      if (body.memoryTier !== "low" && body.memoryTier !== "standard" && body.memoryTier !== "high") {
         throw new ServerApiError("BAD_REQUEST", "无效的内存档位", 400);
       }
       const metrics = workerPool.setMemoryTier(body.memoryTier as MemoryTier);
@@ -944,29 +971,43 @@ export async function createWebUiServer(
       return;
     }
 
-    const expand=(input:string)=>input==="~"?os.homedir():input.startsWith("~/")?path.join(os.homedir(),input.slice(2)):input;
-    if(method==="POST" && pathname==="/api/workspaces/browse"){
-      const body=await readJsonBody<{path:string}>(req);
-      const root=await fs.realpath(expand(body.path||"~"));
-      const dirs=(await fs.readdir(root,{withFileTypes:true})).filter(d=>d.isDirectory()&&!d.name.startsWith(".")).map(d=>path.join(root,d.name)).sort();
-      sendJson(res,200,{root,dirs:[path.dirname(root),...dirs]});return;
+    const expand = (input: string) =>
+      input === "~" ? os.homedir() : input.startsWith("~/") ? path.join(os.homedir(), input.slice(2)) : input;
+    if (method === "POST" && pathname === "/api/workspaces/browse") {
+      const body = await readJsonBody<{ path: string }>(req);
+      const root = await fs.realpath(expand(body.path || "~"));
+      const dirs = (await fs.readdir(root, { withFileTypes: true }))
+        .filter((d) => d.isDirectory() && !d.name.startsWith("."))
+        .map((d) => path.join(root, d.name))
+        .sort();
+      sendJson(res, 200, { root, dirs: [path.dirname(root), ...dirs] });
+      return;
     }
-    if(method==="POST" && pathname==="/api/workspaces/remove"){
-      const body=await readJsonBody<{path:string}>(req);
-      const root=body.path;
-      if(!sessionIndex.listWorkspaces().some(w=>w.path===root))throw new ServerApiError("NOT_FOUND","工作区不存在",404);
-      if(sessionIndex.listSchedules().some(t=>t.enabled&&t.workspacePath===root)||workerPool.getSystemMetrics().workers.some(w=>w.cwd===root&&w.status!=="idle"))throw new ServerApiError("CONFLICT","请先暂停定时任务并等待会话结束",409);
-      for(const w of workerPool.getSystemMetrics().workers)if(w.cwd===root)await workerPool.stopWorker(w.sessionId,"unregister");
-      sessionIndex.hideWorkspace(root);pathGuard.removeRoot(root);sendJson(res,200,{ok:true});return;
+    if (method === "POST" && pathname === "/api/workspaces/remove") {
+      const body = await readJsonBody<{ path: string }>(req);
+      const root = body.path;
+      if (!sessionIndex.listWorkspaces().some((w) => w.path === root))
+        throw new ServerApiError("NOT_FOUND", "工作区不存在", 404);
+      if (
+        sessionIndex.listSchedules().some((t) => t.enabled && t.workspacePath === root) ||
+        workerPool.getSystemMetrics().workers.some((w) => w.cwd === root && w.status !== "idle")
+      )
+        throw new ServerApiError("CONFLICT", "请先暂停定时任务并等待会话结束", 409);
+      for (const w of workerPool.getSystemMetrics().workers)
+        if (w.cwd === root) await workerPool.stopWorker(w.sessionId, "unregister");
+      sessionIndex.hideWorkspace(root);
+      pathGuard.removeRoot(root);
+      sendJson(res, 200, { ok: true });
+      return;
     }
     if (method === "POST" && pathname === "/api/workspaces") {
       const body = await readJsonBody<CreateWorkspaceRequest & Record<string, unknown>>(req);
       if (typeof body.path !== "string" || !body.path.trim()) {
         throw new ServerApiError("BAD_REQUEST", "工作区路径不能为空", 400);
       }
-      const target=expand(body.path.trim());
-      if(!path.isAbsolute(target))throw new ServerApiError("BAD_REQUEST","请输入绝对路径或用户目录",400);
-      if(body.create===true)await fs.mkdir(target,{recursive:true,mode:0o700});
+      const target = expand(body.path.trim());
+      if (!path.isAbsolute(target)) throw new ServerApiError("BAD_REQUEST", "请输入绝对路径或用户目录", 400);
+      if (body.create === true) await fs.mkdir(target, { recursive: true, mode: 0o700 });
       const realRoot = await pathGuard.allowRoot(target);
       const workspace = sessionIndex.registerWorkspace(realRoot);
       sendJson(res, 201, workspace);
@@ -1004,9 +1045,7 @@ export async function createWebUiServer(
       return;
     }
 
-    const sessionActionMatch = /^\/api\/sessions\/([^/]+)\/(history|fork|clone|rename)$/.exec(
-      pathname,
-    );
+    const sessionActionMatch = /^\/api\/sessions\/([^/]+)\/(history|fork|clone|rename)$/.exec(pathname);
     if (sessionActionMatch) {
       const sessionId = decodeSegment(sessionActionMatch[1]!);
       const action = sessionActionMatch[2]!;
@@ -1149,7 +1188,11 @@ export async function createWebUiServer(
         throw new ServerApiError("BAD_REQUEST", "缺少 cwd 参数", 400);
       }
       const rel = url.searchParams.get("rel") ?? "";
-      sendJson(res, 200, await listFsTree(pathGuard, cwd, rel,200,parseOptionalInt(url.searchParams.get("offset"))));
+      sendJson(
+        res,
+        200,
+        await listFsTree(pathGuard, cwd, rel, 200, parseOptionalInt(url.searchParams.get("offset"))),
+      );
       return;
     }
 
@@ -1209,7 +1252,9 @@ export async function createWebUiServer(
         return;
       }
       if (method === "DELETE") {
-        const updated=await modelsService.deleteProvider(providerId); await reloadIdle();sendJson(res,200,updated);
+        const updated = await modelsService.deleteProvider(providerId);
+        await reloadIdle();
+        sendJson(res, 200, updated);
         return;
       }
     }
@@ -1229,24 +1274,30 @@ export async function createWebUiServer(
     /* ------------------------------ 插件与定时任务 ------------------------------ */
 
     if (method === "GET" && pathname === "/api/extensions") {
-      sendJson(res,200,await resources.list(url.searchParams.get("cwd")||undefined));
+      sendJson(res, 200, await resources.list(url.searchParams.get("cwd") || undefined));
       return;
     }
-    if(method==="POST" && (pathname==="/api/extensions/prepare"||pathname==="/api/extensions/apply")){
-      if(req.headers["x-webui-action"]!=="confirm")throw new ServerApiError("BAD_REQUEST","缺少确认",400);
-      try{
-        if(pathname.endsWith("/prepare")){
-          const body=await readJsonBody<import("../shared/index.js").ResourceChange & Record<string,unknown>>(req);
-          sendJson(res,200,await resources.prepare(body));
-        }else{
-          const {ticket}=await readJsonBody<{ticket:string}>(req);
-          const result=await resources.apply(ticket);
-          if(result==="配置已更新")await reloadIdle();
-          sendJson(res,200,{result});
+    if (
+      method === "POST" &&
+      (pathname === "/api/extensions/prepare" || pathname === "/api/extensions/apply")
+    ) {
+      if (req.headers["x-webui-action"] !== "confirm")
+        throw new ServerApiError("BAD_REQUEST", "缺少确认", 400);
+      try {
+        if (pathname.endsWith("/prepare")) {
+          const body = await readJsonBody<
+            import("../shared/index.js").ResourceChange & Record<string, unknown>
+          >(req);
+          sendJson(res, 200, await resources.prepare(body));
+        } else {
+          const { ticket } = await readJsonBody<{ ticket: string }>(req);
+          const result = await resources.apply(ticket);
+          if (result === "配置已更新") await reloadIdle();
+          sendJson(res, 200, { result });
         }
-      }catch(e){
-        if(e instanceof ServerApiError)throw e;
-        throw new ServerApiError("BAD_REQUEST","操作失败，请检查来源、项目权限及配置格式",400);
+      } catch (e) {
+        if (e instanceof ServerApiError) throw e;
+        throw new ServerApiError("BAD_REQUEST", "操作失败，请检查来源、项目权限及配置格式", 400);
       }
       return;
     }
@@ -1270,16 +1321,28 @@ export async function createWebUiServer(
       ) {
         throw new ServerApiError("BAD_REQUEST", "定时任务名称、提示词与工作区不能为空", 400);
       }
-      body.workspacePath=await pathGuard.assertAllowedWorkspace(body.workspacePath);
-      if(body.writable===true && req.headers["x-webui-action"]!=="confirm")throw new ServerApiError("BAD_REQUEST","需确认执行权限",400);
-      if(body.id && !sessionIndex.listSchedules().some(t=>t.id===body.id))throw new ServerApiError("NOT_FOUND","任务不存在",404);
-      if(!["once","interval","daily","weekly"].includes(body.frequency) ||
-        body.frequency==="once" && (!body.runAt||!(Date.parse(body.runAt)>Date.now())) ||
-        body.frequency==="interval"&&(!Number.isInteger(body.intervalMinutes)||Number(body.intervalMinutes)<1||Number(body.intervalMinutes)>525600) ||
-        body.frequency==="weekly"&&(!Number.isInteger(body.weekday)||Number(body.weekday)<0||Number(body.weekday)>6) ||
-        ["weekly","daily"].includes(body.frequency)&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(body.timeOfDay??""))
-          throw new ServerApiError("BAD_REQUEST","请检查执行时间和频率",400);
-      if(body.runAt)body.runAt=new Date(body.runAt).toISOString();
+      body.workspacePath = await pathGuard.assertAllowedWorkspace(body.workspacePath);
+      if (body.writable === true && req.headers["x-webui-action"] !== "confirm")
+        throw new ServerApiError("BAD_REQUEST", "需确认执行权限", 400);
+      if (body.id && !sessionIndex.listSchedules().some((t) => t.id === body.id))
+        throw new ServerApiError("NOT_FOUND", "任务不存在", 404);
+      if (
+        !["once", "interval", "daily", "weekly"].includes(body.frequency) ||
+        (body.frequency === "once" && (!body.runAt || !(Date.parse(body.runAt) > Date.now()))) ||
+        (body.frequency === "interval" &&
+          (!Number.isInteger(body.intervalMinutes) ||
+            Number(body.intervalMinutes) < 1 ||
+            Number(body.intervalMinutes) > 525600)) ||
+        (body.frequency === "weekly" &&
+          (!Number.isInteger(body.weekday) || Number(body.weekday) < 0 || Number(body.weekday) > 6)) ||
+        (["weekly", "daily"].includes(body.frequency) &&
+          !/^([01]\d|2[0-3]):[0-5]\d$/.test(body.timeOfDay ?? ""))
+      )
+        throw new ServerApiError("BAD_REQUEST", "请检查执行时间和频率", 400);
+      body.timeOfDay = body.timeOfDay ?? null;
+      body.weekday = body.weekday ?? null;
+      body.intervalMinutes = body.intervalMinutes ?? null;
+      body.runAt = body.frequency === "once" ? new Date(body.runAt!).toISOString() : null;
       sendJson(res, 201, sessionIndex.createSchedule(body));
       return;
     }
@@ -1291,9 +1354,9 @@ export async function createWebUiServer(
       if (!task) {
         throw new ServerApiError("NOT_FOUND", "定时任务不存在", 404);
       }
-      const id=await executeTask(task,true);
-      if(!id)throw new ServerApiError("CONFLICT","任务正在运行或启动失败，请查看执行记录",409);
-      sendJson(res,200,{triggered:true,sessionId:id});
+      const id = await executeTask(task, true);
+      if (!id) throw new ServerApiError("CONFLICT", "任务正在运行或启动失败，请查看执行记录", 409);
+      sendJson(res, 200, { triggered: true, sessionId: id });
       return;
     }
 
@@ -1406,12 +1469,12 @@ export async function createWebUiServer(
     httpServer.listen(requestedPort, host);
   });
 
-  const dispatch=setInterval(()=>{
-    for(const task of sessionIndex.listSchedules()){
-      if(task.enabled&&task.nextRunAt&&Date.parse(task.nextRunAt)<=Date.now())
-        void executeTask(task).catch(()=>console.warn("定时任务启动失败"));
+  const dispatch = setInterval(() => {
+    for (const task of sessionIndex.dueSchedules()) {
+      if (task.enabled && task.nextRunAt && Date.parse(task.nextRunAt) <= Date.now())
+        void executeTask(task).catch(() => console.warn("定时任务启动失败"));
     }
-  },2000);
+  }, 2000);
   dispatch.unref();
   const addr = httpServer.address();
   const actualPort = typeof addr === "object" && addr !== null ? addr.port : requestedPort;
@@ -1425,7 +1488,7 @@ export async function createWebUiServer(
     async close(): Promise<void> {
       if (closingPromise) return closingPromise;
       clearInterval(dispatch);
-      for(const id of activeTasks.keys())finishTask(id,"已中断");
+      for (const id of activeTasks.keys()) finishTask(id, "已中断");
       closingPromise = (async () => {
         if (metricsTimer) {
           clearInterval(metricsTimer);

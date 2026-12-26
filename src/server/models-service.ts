@@ -152,18 +152,12 @@ function normalizeModelConfig(raw: unknown): ProviderModelConfig | null {
   }
   const name = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : id;
   const contextWindow =
-    typeof rec.contextWindow === "number" && Number.isFinite(rec.contextWindow)
-      ? rec.contextWindow
-      : null;
+    typeof rec.contextWindow === "number" && Number.isFinite(rec.contextWindow) ? rec.contextWindow : null;
   const maxTokens =
-    typeof rec.maxTokens === "number" && Number.isFinite(rec.maxTokens)
-      ? rec.maxTokens
-      : null;
+    typeof rec.maxTokens === "number" && Number.isFinite(rec.maxTokens) ? rec.maxTokens : null;
   const reasoning = Boolean(rec.reasoning);
   const rawInput = Array.isArray(rec.input) ? rec.input : ["text"];
-  const input = rawInput.filter(
-    (item): item is "text" | "image" => item === "text" || item === "image",
-  );
+  const input = rawInput.filter((item): item is "text" | "image" => item === "text" || item === "image");
 
   return {
     id,
@@ -175,10 +169,7 @@ function normalizeModelConfig(raw: unknown): ProviderModelConfig | null {
   };
 }
 
-function buildAuthHeaders(
-  protocol: ProviderProtocol,
-  apiKey: string | null,
-): Record<string, string> {
+function buildAuthHeaders(protocol: ProviderProtocol, apiKey: string | null): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: "application/json",
   };
@@ -271,9 +262,7 @@ export class ModelsService {
     if (!entry || typeof entry !== "object") {
       return null;
     }
-    return typeof entry.apiKey === "string" && entry.apiKey.trim().length > 0
-      ? entry.apiKey.trim()
-      : null;
+    return typeof entry.apiKey === "string" && entry.apiKey.trim().length > 0 ? entry.apiKey.trim() : null;
   }
 
   async listProviders(): Promise<ProvidersResponse> {
@@ -306,7 +295,10 @@ export class ModelsService {
       });
     }
 
-    const settings=await fs.readFile(path.join(path.dirname(this.modelsFilePath),"settings.json"),"utf8").then(s=>JSON.parse(s)).catch(()=>({}));
+    const settings = await fs
+      .readFile(path.join(path.dirname(this.modelsFilePath), "settings.json"), "utf8")
+      .then((s) => JSON.parse(s))
+      .catch(() => ({}));
     const defaultProviderId =
       typeof data.defaultProviderId === "string"
         ? data.defaultProviderId
@@ -322,8 +314,8 @@ export class ModelsService {
 
     return {
       providers,
-      defaultProviderId:settings.defaultProvider??defaultProviderId,
-      defaultModelId:settings.defaultModel??defaultModelId,
+      defaultProviderId: settings.defaultProvider ?? defaultProviderId,
+      defaultModelId: settings.defaultModel ?? defaultModelId,
     };
   }
 
@@ -347,9 +339,8 @@ export class ModelsService {
 
     const { data } = await this.readRawModelsFile();
     const providers: Record<string, RawProviderEntry> = { ...(data.providers ?? {}) };
-    const existing = providers[targetId] && typeof providers[targetId] === "object"
-      ? providers[targetId]!
-      : {};
+    const existing =
+      providers[targetId] && typeof providers[targetId] === "object" ? providers[targetId]! : {};
 
     const existingModelsById = new Map<string, Record<string, unknown>>();
     if (Array.isArray(existing.models)) {
@@ -444,7 +435,7 @@ export class ModelsService {
       resolvedKey = body.apiKey.trim();
     } else if (body.providerId) {
       const { data } = await this.readRawModelsFile();
-      if(data.providers?.[body.providerId]?.baseUrl!==body.baseUrl) throw new Error("请先保存服务地址");
+      if (data.providers?.[body.providerId]?.baseUrl !== body.baseUrl) throw new Error("请先保存服务地址");
       resolvedKey = this.resolveStoredApiKey(data, body.providerId);
     }
 
@@ -455,28 +446,66 @@ export class ModelsService {
     const start = Date.now();
 
     try {
-      if(body.modelId){
-        const model=body.modelId, prompt="Reply only OK";
-        const google=body.protocol==="google", anthropic=body.protocol==="anthropic";
-        const route=google ? "/models/"+encodeURIComponent(model)+":generateContent":anthropic?"/messages":"/chat/completions";
-        const payload=google?{contents:[{parts:[{text:prompt}]}],generationConfig:{maxOutputTokens:128}}:
-          {model,max_tokens:128,stream:!anthropic,messages:[{role:"user",content:prompt}]};
-        const response=await this.fetchImpl(endpoint.slice(0,-7)+route,{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify(payload),redirect:"error",signal:controller.signal});
-        const raw=await response.text();
-        const extract=(line:string)=>{
-          try{
-            const x=JSON.parse(line);
-            return x.choices?.[0]?.delta?.content??x.choices?.[0]?.message?.content??x.content?.[0]?.text??x.candidates?.[0]?.content?.parts?.[0]?.text??"";
-          }catch{return ""}
+      if (body.modelId) {
+        const model = body.modelId,
+          prompt = "Reply only OK";
+        const google = body.protocol === "google",
+          anthropic = body.protocol === "anthropic";
+        const route = google
+          ? "/models/" + encodeURIComponent(model) + ":generateContent"
+          : anthropic
+            ? "/messages"
+            : "/chat/completions";
+        const payload = google
+          ? { contents: [{ parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: 128 } }
+          : { model, max_tokens: 128, stream: !anthropic, messages: [{ role: "user", content: prompt }] };
+        const response = await this.fetchImpl(endpoint.slice(0, -7) + route, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          redirect: "error",
+          signal: controller.signal,
+        });
+        const raw = await response.text();
+        const extract = (line: string) => {
+          try {
+            const x = JSON.parse(line);
+            return (
+              x.choices?.[0]?.delta?.content ??
+              x.choices?.[0]?.message?.content ??
+              x.content?.[0]?.text ??
+              x.candidates?.[0]?.content?.parts?.[0]?.text ??
+              ""
+            );
+          } catch {
+            return "";
+          }
         };
-        const output=extract(raw)||raw.split("\n").filter(l=>l.startsWith("data:")).map(l=>extract(l.slice(5))).join("");
-        const ok=response.ok&&Boolean(output.trim());
-        const errors:Record<number,string>={401:"密钥无效",403:"无权限",404:"模型或接口不存在",429:"请求限流"};
-        return {ok,statusCode:response.status,latencyMs:Date.now()-start,message:ok?"推理成功":errors[response.status]??"未获得文本回复"};
+        const output =
+          extract(raw) ||
+          raw
+            .split("\n")
+            .filter((l) => l.startsWith("data:"))
+            .map((l) => extract(l.slice(5)))
+            .join("");
+        const ok = response.ok && Boolean(output.trim());
+        const errors: Record<number, string> = {
+          401: "密钥无效",
+          403: "无权限",
+          404: "模型或接口不存在",
+          429: "请求限流",
+        };
+        return {
+          ok,
+          statusCode: response.status,
+          latencyMs: Date.now() - start,
+          message: ok ? "推理成功" : (errors[response.status] ?? "未获得文本回复"),
+        };
       }
       const response = await this.fetchImpl(endpoint, {
         method: "GET",
-        headers,redirect:"error",
+        headers,
+        redirect: "error",
         signal: controller.signal,
       });
       const latencyMs = Date.now() - start;
@@ -525,7 +554,7 @@ export class ModelsService {
       resolvedKey = body.apiKey.trim();
     } else if (body.providerId) {
       const { data } = await this.readRawModelsFile();
-      if(data.providers?.[body.providerId]?.baseUrl!==body.baseUrl) throw new Error("请先保存服务地址");
+      if (data.providers?.[body.providerId]?.baseUrl !== body.baseUrl) throw new Error("请先保存服务地址");
       resolvedKey = this.resolveStoredApiKey(data, body.providerId);
     }
 
@@ -536,7 +565,8 @@ export class ModelsService {
 
     try {
       const response = await this.fetchImpl(endpoint, {
-        method: "GET",redirect:"error",
+        method: "GET",
+        redirect: "error",
         headers,
         signal: controller.signal,
       });
@@ -623,10 +653,7 @@ export class ModelsService {
     return providers.some(
       (p) =>
         Boolean(p.baseUrl) &&
-        (p.hasKey ||
-          p.models.length > 0 ||
-          p.protocol === "ollama" ||
-          p.protocol === "vllm"),
+        (p.hasKey || p.models.length > 0 || p.protocol === "ollama" || p.protocol === "vllm"),
     );
   }
 }

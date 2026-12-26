@@ -16,11 +16,7 @@ import {
   writeRawFileResponse,
 } from "../src/server/fs-service.js";
 import { GitService } from "../src/server/git-service.js";
-import {
-  ModelsService,
-  maskApiKey,
-  validateApiKey,
-} from "../src/server/models-service.js";
+import { ModelsService, maskApiKey, validateApiKey } from "../src/server/models-service.js";
 import { PathGuard, ServerApiError } from "../src/server/path-guard.js";
 import { SessionIndex } from "../src/server/session-index.js";
 import {
@@ -127,13 +123,11 @@ describe("fs-service", () => {
       path.join(workspace, "assets", "dot.png"),
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     );
-    const svgText = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>';
+    const svgText =
+      '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>';
     await fs.writeFile(path.join(workspace, "assets", "icon.svg"), svgText, "utf8");
     await fs.writeFile(path.join(workspace, "assets", "blob.bin"), Buffer.from([1, 2, 0, 3, 4]));
-    await fs.writeFile(
-      path.join(workspace, "src", "huge.txt"),
-      Buffer.alloc(MAX_PREVIEW_BYTES + 2048, 0x61),
-    );
+    await fs.writeFile(path.join(workspace, "src", "huge.txt"), Buffer.alloc(MAX_PREVIEW_BYTES + 2048, 0x61));
 
     const guard = new PathGuard([workspace]);
 
@@ -147,7 +141,10 @@ describe("fs-service", () => {
     assert.equal(searchRes.hits[0]?.rel, "src/hello.ts");
 
     const skippedSearch = await searchFs(guard, workspace, "pkg");
-    assert.equal(skippedSearch.hits.some((h) => h.rel.includes("node_modules")), false);
+    assert.equal(
+      skippedSearch.hits.some((h) => h.rel.includes("node_modules")),
+      false,
+    );
 
     const textPreview = await readFsFile(guard, workspace, "src/hello.ts");
     assert.equal(textPreview.kind, "text");
@@ -600,72 +597,114 @@ describe("GitService", () => {
 
 it("失败的助手消息可见且不泄漏原始错误", async () => {
   const file = path.join(await makeTempDir("failure-"), "chat.jsonl");
-  await fs.writeFile(file, JSON.stringify({type:"message",id:"a",message:{
-    role:"assistant",content:[],stopReason:"error",errorMessage:"403 secret-value"
-  }})+"\n");
+  await fs.writeFile(
+    file,
+    JSON.stringify({
+      type: "message",
+      id: "a",
+      message: {
+        role: "assistant",
+        content: [],
+        stopReason: "error",
+        errorMessage: "403 secret-value",
+      },
+    }) + "\n",
+  );
   const { messages } = await readSessionHistory(file, "session");
   assert.match(JSON.stringify(messages), /模型权限/);
   assert.doesNotMatch(JSON.stringify(messages), /secret-value/);
 });
 
-it("refreshes message counts and searches assistant text without restarting",async()=>{
- const dir=await makeTempDir("index-message-");
- const db=new SessionIndex(dir);
- try{
-   const s=await db.createSessionDraft({cwd:dir});
-   await fs.appendFile(s.filePath,JSON.stringify({type:"message",id:"a",message:{role:"assistant",content:[{type:"text",text:"Unique条目"}],model:"real"}})+"\n");
-   assert.equal((await db.refreshSession(s.id))?.messageCount,1);
-   assert.equal(db.listSessions({q:"unique条目"})[0].lastModel,"real");
- }finally{db.close()}
+it("refreshes message counts and searches assistant text without restarting", async () => {
+  const dir = await makeTempDir("index-message-");
+  const db = new SessionIndex(dir);
+  try {
+    const s = await db.createSessionDraft({ cwd: dir });
+    await fs.appendFile(
+      s.filePath,
+      JSON.stringify({
+        type: "message",
+        id: "a",
+        message: { role: "assistant", content: [{ type: "text", text: "Unique条目" }], model: "real" },
+      }) + "\n",
+    );
+    assert.equal((await db.refreshSession(s.id))?.messageCount, 1);
+    assert.equal(db.listSessions({ q: "unique条目" })[0].lastModel, "real");
+  } finally {
+    db.close();
+  }
 });
 
-it("requires project trust and consumes resource confirmations exactly once",async()=>{
- const {Resources}=await import("../src/server/resources.js");
- const root=await fs.realpath(await makeTempDir("resource-"));
- const cwd=path.join(root,"project");
- await fs.mkdir(cwd);
- const guard=new PathGuard();
- await guard.allowRoot(cwd);
- const r=new Resources(root,guard);
- const body={action:"install",group:"mcp",name:"fixture",source:"https://example.invalid/mcp",cwd,tokenEnv:"QA_TOKEN"} as const;
- await assert.rejects(r.prepare(body),/trust/);
- await fs.writeFile(path.join(root,"trust.json"),JSON.stringify({[cwd]:true}));
- const {ticket}=await r.prepare(body);
- await r.apply(ticket);
- await assert.rejects(r.apply(ticket));
- assert.equal((await r.list(cwd))[0]?.name,"fixture");
- assert.equal((await r.list()).length,0);
- const file=await fs.readFile(path.join(cwd,".pi/mcp.json"),"utf8");
- assert.ok(file.includes("Bearer ${QA_TOKEN}"));
+it("requires project trust and consumes resource confirmations exactly once", async () => {
+  const { Resources } = await import("../src/server/resources.js");
+  const root = await fs.realpath(await makeTempDir("resource-"));
+  const cwd = path.join(root, "project");
+  await fs.mkdir(cwd);
+  const guard = new PathGuard();
+  await guard.allowRoot(cwd);
+  const r = new Resources(root, guard);
+  const body = {
+    action: "install",
+    group: "mcp",
+    name: "fixture",
+    source: "https://example.invalid/mcp",
+    cwd,
+    tokenEnv: "QA_TOKEN",
+  } as const;
+  await assert.rejects(r.prepare(body), /trust/);
+  await fs.writeFile(path.join(root, "trust.json"), JSON.stringify({ [cwd]: true }));
+  const { ticket } = await r.prepare(body);
+  await r.apply(ticket);
+  await assert.rejects(r.apply(ticket));
+  assert.equal((await r.list(cwd))[0]?.name, "fixture");
+  assert.equal((await r.list()).length, 0);
+  const file = await fs.readFile(path.join(cwd, ".pi/mcp.json"), "utf8");
+  assert.ok(file.includes("Bearer ${QA_TOKEN}"));
 });
 
-it("schedules in Beijing time and claims one slot exactly once",async()=>{
-  const {computeNextRunAt}=await import("../src/server/session-index.js");
-  const dir=await makeTempDir("scheduler-");
-  const db=new SessionIndex(dir);
-  const daily={frequency:"daily" as const,timeOfDay:"09:00",enabled:true,weekday:null,intervalMinutes:null,runAt:null};
-  assert.equal(computeNextRunAt(daily,new Date("2026-12-27T00:00Z")),"2026-12-27T01:00:00.000Z");
-  const [task]=db.createSchedule({...daily,name:"test",prompt:"test",workspacePath:dir,frequency:"once",runAt:new Date(Date.now()-1000).toISOString()});
-  assert.equal(task.writable,false);
-  assert.equal(db.claim(task),task.runAt);
-  assert.equal(db.claim(task),null);
-  assert.equal(db.listSchedules()[0].enabled,false);
+it("schedules in Beijing time and claims one slot exactly once", async () => {
+  const { computeNextRunAt } = await import("../src/server/session-index.js");
+  const dir = await makeTempDir("scheduler-");
+  const db = new SessionIndex(dir);
+  const daily = {
+    frequency: "daily" as const,
+    timeOfDay: "09:00",
+    enabled: true,
+    weekday: null,
+    intervalMinutes: null,
+    runAt: null,
+  };
+  assert.equal(computeNextRunAt(daily, new Date("2026-12-27T00:00Z")), "2026-12-27T01:00:00.000Z");
+  const [task] = db.createSchedule({
+    ...daily,
+    name: "test",
+    prompt: "test",
+    workspacePath: dir,
+    frequency: "once",
+    runAt: new Date(Date.now() - 1000).toISOString(),
+  });
+  assert.equal(task.writable, false);
+  assert.equal(db.claim(task), task.runAt);
+  assert.equal(db.claim(task), null);
+  assert.equal(db.listSchedules()[0].enabled, false);
   db.close();
-  const restored=new SessionIndex(dir);
-  assert.equal(restored.listSchedules()[0].runs?.[0].status,"已中断");
+  const restored = new SessionIndex(dir);
+  assert.equal(restored.listSchedules()[0].runs?.[0].status, "已中断");
   restored.close();
 });
 
-it("unregisters a workspace without touching its chat files",async()=>{
- const dir=await makeTempDir("hide-");
- const db=new SessionIndex(dir);
- try{
-   const session=await db.createSessionDraft({cwd:dir});
-   db.hideWorkspace(dir);
-   assert.equal(db.listWorkspaces().length,0);
-   assert.equal(db.listSessions().length,0);
-   await fs.access(session.filePath);
-   db.registerWorkspace(dir);
-   assert.equal(db.listSessions()[0].id,session.id);
- }finally{db.close()}
+it("unregisters a workspace without touching its chat files", async () => {
+  const dir = await makeTempDir("hide-");
+  const db = new SessionIndex(dir);
+  try {
+    const session = await db.createSessionDraft({ cwd: dir });
+    db.hideWorkspace(dir);
+    assert.equal(db.listWorkspaces().length, 0);
+    assert.equal(db.listSessions().length, 0);
+    await fs.access(session.filePath);
+    db.registerWorkspace(dir);
+    assert.equal(db.listSessions()[0].id, session.id);
+  } finally {
+    db.close();
+  }
 });

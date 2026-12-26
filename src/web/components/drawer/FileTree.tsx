@@ -29,7 +29,7 @@ export function FileTree({ cwd, selectedRel, onSelectFile, onNodesLoaded }: File
   const [childrenByRel, setChildrenByRel] = useState<Record<string, FsTreeNode[]>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loadingRel, setLoadingRel] = useState<Record<string, boolean>>({});
-  const [more,setMore]=useState<Record<string,boolean>>({});
+  const [more, setMore] = useState<Record<string, boolean>>({});
   const [rootError, setRootError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -44,7 +44,7 @@ export function FileTree({ cwd, selectedRel, onSelectFile, onNodesLoaded }: File
       .listFsTree(cwd, "")
       .then((res) => {
         if (cancelled) return;
-        setMore({"":res.truncated});
+        setMore({ "": res.truncated });
         setChildrenByRel({ "": res.entries });
         onNodesLoaded?.(res.entries);
       })
@@ -70,7 +70,7 @@ export function FileTree({ cwd, selectedRel, onSelectFile, onNodesLoaded }: File
         setLoadingRel((prev) => ({ ...prev, [node.rel]: true }));
         try {
           const res = await transport.listFsTree(cwd, node.rel);
-          setMore(prev=>({...prev,[node.rel]:res.truncated}));
+          setMore((prev) => ({ ...prev, [node.rel]: res.truncated }));
           setChildrenByRel((prev) => ({ ...prev, [node.rel]: res.entries }));
           onNodesLoaded?.(res.entries);
         } finally {
@@ -81,14 +81,28 @@ export function FileTree({ cwd, selectedRel, onSelectFile, onNodesLoaded }: File
     [expanded, childrenByRel, loadingRel, transport, cwd, onNodesLoaded],
   );
 
-  const nextPage=(rel:string)=>more[rel]&&<button className="text-btn" disabled={loadingRel[rel]} onClick={async()=>{
-    setLoadingRel(p=>({...p,[rel]:true}));
-    try{
-      const page=await transport.listFsTree(cwd,rel,childrenByRel[rel].length);
-      setChildrenByRel(p=>({...p,[rel]:[...p[rel],...page.entries]}));
-      setMore(p=>({...p,[rel]:page.truncated}));onNodesLoaded?.(page.entries)
-    }catch{setRootError("加载失败")}finally{setLoadingRel(p=>({...p,[rel]:false}))}
-  }}>加载更多</button>;
+  const nextPage = (rel: string) =>
+    more[rel] && (
+      <button
+        className="text-btn"
+        disabled={loadingRel[rel]}
+        onClick={async () => {
+          setLoadingRel((p) => ({ ...p, [rel]: true }));
+          try {
+            const page = await transport.listFsTree(cwd, rel, childrenByRel[rel].length);
+            setChildrenByRel((p) => ({ ...p, [rel]: [...p[rel], ...page.entries] }));
+            setMore((p) => ({ ...p, [rel]: page.truncated }));
+            onNodesLoaded?.(page.entries);
+          } catch {
+            setRootError("加载失败");
+          } finally {
+            setLoadingRel((p) => ({ ...p, [rel]: false }));
+          }
+        }}
+      >
+        加载更多
+      </button>
+    );
   const renderNodes = (nodes: FsTreeNode[], depth: number): ReactNode => {
     return nodes.map((node) => {
       const isDir = node.isDirectory;
@@ -119,13 +133,7 @@ export function FileTree({ cwd, selectedRel, onSelectFile, onNodesLoaded }: File
               <span className="tree-chevron" />
             )}
             <span className="tree-icon">
-              {isDir ? (
-                <IconFolder />
-              ) : isImageFilePath(node.name) ? (
-                <IconImage />
-              ) : (
-                <IconFile />
-              )}
+              {isDir ? <IconFolder /> : isImageFilePath(node.name) ? <IconImage /> : <IconFile />}
             </span>
             <span className="tree-name">{node.name}</span>
             {!isDir && node.sizeBytes !== null && (
@@ -136,13 +144,20 @@ export function FileTree({ cwd, selectedRel, onSelectFile, onNodesLoaded }: File
           {isDir && isOpen && (
             <div>
               {isLoading && !children && (
-                <div className="tree-row" style={{ paddingLeft: `${22 + depth * 14}px`, color: "var(--ink-3)" }}>
+                <div
+                  className="tree-row"
+                  style={{ paddingLeft: `${22 + depth * 14}px`, color: "var(--ink-3)" }}
+                >
                   加载中…
                 </div>
               )}
-              {children && children.length > 0 && renderNodes(children, depth + 1)}{nextPage(node.rel)}
+              {children && children.length > 0 && renderNodes(children, depth + 1)}
+              {nextPage(node.rel)}
               {children && children.length === 0 && (
-                <div className="tree-row" style={{ paddingLeft: `${22 + depth * 14}px`, color: "var(--ink-3)" }}>
+                <div
+                  className="tree-row"
+                  style={{ paddingLeft: `${22 + depth * 14}px`, color: "var(--ink-3)" }}
+                >
                   空目录
                 </div>
               )}
@@ -168,7 +183,8 @@ export function FileTree({ cwd, selectedRel, onSelectFile, onNodesLoaded }: File
 
   return (
     <div className="file-tree scroll-thin" role="tree" aria-label="工作区文件目录">
-      {renderNodes(rootNodes, 0)}{nextPage("")}
+      {renderNodes(rootNodes, 0)}
+      {nextPage("")}
     </div>
   );
 }

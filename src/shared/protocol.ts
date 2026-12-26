@@ -95,7 +95,8 @@ export interface ModelRef {
 /** 订阅活跃会话下发的运行态全量快照（SPEC §3.4 / §8.4）。 */
 export interface ThreadSnapshot {
   sessionId: string;
-  seq: number; runId?: string;
+  seq: number;
+  runId?: string;
   status: WorkerStatus;
   isStreaming: boolean;
   isCompacting: boolean;
@@ -112,7 +113,7 @@ export interface ThreadSnapshot {
 }
 
 export type ServerWsMessage =
-  | { type:"sessionUpdated"; session:SessionSummary }
+  | { type: "sessionUpdated"; session: SessionSummary }
   | { type: "subscribed"; sessionId: string; runId?: string }
   | { type: "pong"; ts: number }
   | { type: "systemMetrics"; metrics: SystemMetrics }
@@ -128,7 +129,8 @@ export type ServerWsMessage =
   | {
       type: "rpcEvent";
       sessionId: string;
-      seq: number; runId?: string;
+      seq: number;
+      runId?: string;
       event: Record<string, unknown>;
     }
   | {
@@ -339,7 +341,7 @@ export interface DiscoverModelsResponse {
 
 /** `POST /api/workspaces` 请求体。 */
 export interface CreateWorkspaceRequest {
-  create?:boolean;
+  create?: boolean;
   path: string;
 }
 

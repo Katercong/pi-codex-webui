@@ -17,12 +17,7 @@ export interface ChatPaneProps {
 
 const NEAR_BOTTOM_PX = 120;
 
-export function ChatPane({
-  onOpenModelManager,
-  onOpenExtUi,
-  composerSlot,
-  bannerSlot,
-}: ChatPaneProps) {
+export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, bannerSlot }: ChatPaneProps) {
   const {
     activeSessionId,
     messages,
@@ -85,8 +80,6 @@ export function ChatPane({
 
       {bannerSlot}
 
-
-
       {firstUi && (
         <div className="ext-ui-banner" role="region" aria-label="待处理扩展请求">
           <div className="ext-ui-banner-info">
@@ -105,11 +98,7 @@ export function ChatPane({
       )}
 
       <div className="chat-scroll-wrap">
-        <div
-          ref={scrollRef}
-          className="chat-scroll scroll-thin"
-          onScroll={handleScroll}
-        >
+        <div ref={scrollRef} className="chat-scroll scroll-thin" onScroll={handleScroll}>
           {messages.length === 0 ? (
             <EmptyState onOpenModelManager={onOpenModelManager} />
           ) : (

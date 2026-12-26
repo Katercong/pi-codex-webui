@@ -36,6 +36,15 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
   const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!open) {
+      setGlobal(false);
+      setAddName("");
+      setAddSource("");
+      setTokenEnv("");
+    }
+  }, [open]);
+
+  useEffect(() => {
     if (!open || !transport) return;
     let current = true;
     setItems([]);

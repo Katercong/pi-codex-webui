@@ -2,12 +2,7 @@ import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import * as path from "node:path";
-import type {
-  FsFilePreviewResponse,
-  FsSearchResponse,
-  FsTreeNode,
-  FsTreeResponse,
-} from "../shared/index.js";
+import type { FsFilePreviewResponse, FsSearchResponse, FsTreeNode, FsTreeResponse } from "../shared/index.js";
 import {
   PathGuard,
   ServerApiError,
@@ -71,7 +66,8 @@ export async function listFsTree(
   guard: PathGuard,
   cwd: string,
   rel = "",
-  limit = 200,offset=0,
+  limit = 200,
+  offset = 0,
 ): Promise<FsTreeResponse> {
   const workspaceRoot = await guard.assertAllowedWorkspace(cwd);
   const targetDir = await guard.resolveSafePath(workspaceRoot, rel);
@@ -115,9 +111,9 @@ export async function listFsTree(
     return a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.name.localeCompare(b.name);
   });
 
-  offset=Math.max(0,offset);
-  const truncated = resolvedItems.length > offset+effectiveLimit;
-  const sliced = resolvedItems.slice(offset,offset+effectiveLimit);
+  offset = Math.max(0, offset);
+  const truncated = resolvedItems.length > offset + effectiveLimit;
+  const sliced = resolvedItems.slice(offset, offset + effectiveLimit);
 
   const entries: FsTreeNode[] = await Promise.all(
     sliced.map(async (item) => ({
@@ -275,11 +271,7 @@ export async function searchFs(
   };
 }
 
-export async function readFsFile(
-  guard: PathGuard,
-  cwd: string,
-  rel: string,
-): Promise<FsFilePreviewResponse> {
+export async function readFsFile(guard: PathGuard, cwd: string, rel: string): Promise<FsFilePreviewResponse> {
   const workspaceRoot = await guard.assertAllowedWorkspace(cwd);
   const targetFile = await guard.resolveSafePath(workspaceRoot, rel);
 

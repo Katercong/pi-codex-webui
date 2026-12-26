@@ -106,6 +106,7 @@ export interface UserMessage {
 
 /** Agent 消息：思考 + 工具过程 + 结论 + 代码块 + 生成图片。 */
 export interface AssistantMessage {
+  failed?: boolean;
   id: string;
   role: "assistant";
   entryId: string | null;
@@ -206,8 +207,8 @@ export type ScheduleFrequency = "daily" | "weekly" | "interval" | "once";
 
 /** 白话调度定时任务。 */
 export interface ScheduledTask {
-  writable?:boolean;
-  runs?:{started:string;status:string;sessionId:string|null}[];
+  writable?: boolean;
+  runs?: { started: string; status: string; sessionId: string | null }[];
   id: string;
   name: string;
   prompt: string;
@@ -242,8 +243,8 @@ export interface ResourceChange {
   cwd?: string;
   group: ExtensionItemGroup;
   action: "install" | "remove" | "enable" | "disable" | "check";
-  name:string;
-  id?:string;
-  source:string;
-  tokenEnv?:string;
+  name: string;
+  id?: string;
+  source: string;
+  tokenEnv?: string;
 }

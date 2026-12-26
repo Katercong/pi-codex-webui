@@ -17,7 +17,7 @@ const VALID_PATH_RE = /^(\/|([A-Za-z]:\\))/;
  * 新建会话弹窗：快速选择已有工作区，或校验并添加自定义绝对路径目录后创建会话。
  */
 export function NewSessionModal({ open, onClose }: NewSessionModalProps) {
-  const [folders,setFolders]=useState<string[]>([]);
+  const [folders, setFolders] = useState<string[]>([]);
   const { transport, workspaces, createSession, addWorkspace } = useApp();
   const [customPath, setCustomPath] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -54,7 +54,7 @@ export function NewSessionModal({ open, onClose }: NewSessionModalProps) {
         setErrorMsg("请输入工作区目录路径");
         return;
       }
-      if (!VALID_PATH_RE.test(trimmed)&&trimmed!=="~"&&!trimmed.startsWith("~/")) {
+      if (!VALID_PATH_RE.test(trimmed) && trimmed !== "~" && !trimmed.startsWith("~/")) {
         setErrorMsg("路径需以 / 或盘符（如 D:\\）开头");
         return;
       }
@@ -95,27 +95,39 @@ export function NewSessionModal({ open, onClose }: NewSessionModalProps) {
           ) : (
             <div className="ov-ws-list">
               {workspaces.map((ws) => (
-                <div key={ws.path} style={{display:"flex",alignItems:"center"}}>
-                <button
-                  key={ws.path}
-                  className="ov-ws-item"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleSelectWorkspace(ws.path)}
-                >
-                  <span className="ov-ws-left">
-                    <IconFolder />
-                    <span className="ov-ws-meta">
-                      <span className="ov-ws-name">{ws.name}</span>
-                      <span className="ov-ws-path">{ws.path}</span>
+                <div key={ws.path} style={{ display: "flex", alignItems: "center" }}>
+                  <button
+                    key={ws.path}
+                    className="ov-ws-item"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleSelectWorkspace(ws.path)}
+                  >
+                    <span className="ov-ws-left">
+                      <IconFolder />
+                      <span className="ov-ws-meta">
+                        <span className="ov-ws-name">{ws.name}</span>
+                        <span className="ov-ws-path">{ws.path}</span>
+                      </span>
                     </span>
-                  </span>
-                  <span className="ov-badge tnum">{ws.sessionCount} 会话</span>
-                </button>
-                <button className="text-btn" type="button" onClick={async()=>{
-                  if(!confirm("从列表移除 "+ws.name+"？磁盘文件和聊天记录将保留。"))return;
-                  try{await transport.manage!("workspaces/remove",{path:ws.path});location.reload()}catch(e){setErrorMsg((e as Error).message)}
-                }}>移除</button></div>
+                    <span className="ov-badge tnum">{ws.sessionCount} 会话</span>
+                  </button>
+                  <button
+                    className="text-btn"
+                    type="button"
+                    onClick={async () => {
+                      if (!confirm("从列表移除 " + ws.name + "？磁盘文件和聊天记录将保留。")) return;
+                      try {
+                        await transport.manage!("workspaces/remove", { path: ws.path });
+                        location.reload();
+                      } catch (e) {
+                        setErrorMsg((e as Error).message);
+                      }
+                    }}
+                  >
+                    移除
+                  </button>
+                </div>
               ))}
             </div>
           )}
@@ -123,13 +135,40 @@ export function NewSessionModal({ open, onClose }: NewSessionModalProps) {
 
         <section className="ov-section">
           <h3 className="ov-section-title">或添加自定义目录</h3>
-          <button type="button" className="text-btn bordered" onClick={async()=>{
-            try{
-              const x=await transport.manage!<{root:string;dirs:string[]}>("workspaces/browse",{path:customPath.trim()||"~"});
-              setCustomPath(x.root);setFolders(x.dirs);setErrorMsg(null)
-            }catch{setErrorMsg("无法读取目录，请检查路径")}
-          }}>浏览目录</button>
-          {!!folders.length&&<div className="ov-ws-list scroll-thin" style={{maxHeight:160,overflow:"auto"}}>{folders.map((f,i)=><button key={f} className="ov-ws-item" onClick={()=>{setCustomPath(f);setFolders([])}}>{i===0?"上级目录":f}</button>)}</div>}
+          <button
+            type="button"
+            className="text-btn bordered"
+            onClick={async () => {
+              try {
+                const x = await transport.manage!<{ root: string; dirs: string[] }>("workspaces/browse", {
+                  path: customPath.trim() || "~",
+                });
+                setCustomPath(x.root);
+                setFolders(x.dirs);
+                setErrorMsg(null);
+              } catch {
+                setErrorMsg("无法读取目录，请检查路径");
+              }
+            }}
+          >
+            浏览目录
+          </button>
+          {!!folders.length && (
+            <div className="ov-ws-list scroll-thin" style={{ maxHeight: 160, overflow: "auto" }}>
+              {folders.map((f, i) => (
+                <button
+                  key={f}
+                  className="ov-ws-item"
+                  onClick={() => {
+                    setCustomPath(f);
+                    setFolders([]);
+                  }}
+                >
+                  {i === 0 ? "上级目录" : f}
+                </button>
+              ))}
+            </div>
+          )}
           <form className="ov-card" onSubmit={(event) => void handleSubmitCustom(event)}>
             <div className="ov-inline-form">
               <input
@@ -146,11 +185,7 @@ export function NewSessionModal({ open, onClose }: NewSessionModalProps) {
                   if (errorMsg) setErrorMsg(null);
                 }}
               />
-              <button
-                className="text-btn primary"
-                type="submit"
-                disabled={busy || !customPath.trim()}
-              >
+              <button className="text-btn primary" type="submit" disabled={busy || !customPath.trim()}>
                 <IconPlus />
                 <span>创建</span>
               </button>

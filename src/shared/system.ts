@@ -63,6 +63,5 @@ export interface HealthResponse {
   hasConfiguredProvider: boolean;
 }
 
-
 /** WebSocket / SSH 隧道连接状态。 */
 export type ConnectionState = "connected" | "reconnecting" | "disconnected";

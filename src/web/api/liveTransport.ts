@@ -57,7 +57,7 @@ export class LiveTransport implements CodexTransport {
 
   private subscribed = new Map<string, number | undefined>();
   /** 每个会话已处理过的最大 seq，用于重连补发去重。 */
-  private runs = new Map<string,string>();
+  private runs = new Map<string, string>();
   private seenSeq = new Map<string, number>();
   private attempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -70,8 +70,6 @@ export class LiveTransport implements CodexTransport {
     this.socketImpl = options.WebSocketImpl ?? WebSocket;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   }
-
-
 
   /* ------------------------------ 连接管理 ------------------------------ */
 
@@ -105,7 +103,8 @@ export class LiveTransport implements CodexTransport {
   }
 
   private wsUrl(): string {
-    const base = this.baseUrl || (typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:5174");
+    const base =
+      this.baseUrl || (typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:5174");
     const url = new URL(`${base}/ws`, base);
     if (this.token) url.searchParams.set("token", this.token);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -124,10 +123,16 @@ export class LiveTransport implements CodexTransport {
     this.ws = socket;
 
     socket.onopen = () => {
+      if (socket !== this.ws) return;
       this.attempt = 0;
       this.setState("connected");
       for (const [sessionId, lastSeq] of this.subscribed) {
-        this.sendRaw({ type: "subscribe", sessionId, runId:this.runs.get(sessionId), ...(lastSeq !== undefined ? { lastSeq } : {}) });
+        this.sendRaw({
+          type: "subscribe",
+          sessionId,
+          runId: this.runs.get(sessionId),
+          ...(lastSeq !== undefined ? { lastSeq } : {}),
+        });
       }
     };
 
@@ -140,7 +145,7 @@ export class LiveTransport implements CodexTransport {
         if (payload.runId !== this.runs.get(payload.sessionId)) {
           this.seenSeq.delete(payload.sessionId);
           this.subscribed.set(payload.sessionId, undefined);
-          if (payload.runId) this.runs.set(payload.sessionId,payload.runId);
+          if (payload.runId) this.runs.set(payload.sessionId, payload.runId);
           else this.runs.delete(payload.sessionId);
         }
       }
@@ -159,7 +164,7 @@ export class LiveTransport implements CodexTransport {
     };
 
     socket.onclose = () => {
-      if (this.manualClose) return;
+      if (this.manualClose || socket !== this.ws) return;
       this.scheduleReconnect();
     };
 
@@ -190,21 +195,38 @@ export class LiveTransport implements CodexTransport {
   subscribe(sessionId: string, lastSeq?: number): void {
     const cursor = lastSeq ?? this.seenSeq.get(sessionId);
     this.subscribed.set(sessionId, cursor);
-    this.sendRaw({ type: "subscribe", sessionId, runId:this.runs.get(sessionId), ...(cursor !== undefined ? { lastSeq: cursor } : {}) });
+    this.sendRaw({
+      type: "subscribe",
+      sessionId,
+      runId: this.runs.get(sessionId),
+      ...(cursor !== undefined ? { lastSeq: cursor } : {}),
+    });
   }
 
   unsubscribe(sessionId: string): void {
     this.subscribed.delete(sessionId);
-    this.seenSeq.delete(sessionId); this.runs.delete(sessionId);
+    this.seenSeq.delete(sessionId);
+    this.runs.delete(sessionId);
     this.sendRaw({ type: "unsubscribe", sessionId });
   }
 
   send(message: ClientWsMessage): void {
     if (this.ws?.readyState !== 1) {
-      if ("requestId" in message) this.emitMessage({type:"commandResult",requestId:message.requestId,sessionId:message.sessionId,success:false,error:{code:"BAD_REQUEST",message:"连接中断，未发送"}});
+      if ("requestId" in message)
+        this.emitMessage({
+          type: "commandResult",
+          requestId: message.requestId,
+          sessionId: message.sessionId,
+          success: false,
+          error: { code: "BAD_REQUEST", message: "连接中断，未发送" },
+        });
       return;
     }
-    this.sendRaw(message);
+    try {
+      this.sendRaw(message);
+    } catch {
+      this.reconnect();
+    }
   }
 
   private sendRaw(message: ClientWsMessage): void {
@@ -372,8 +394,8 @@ export class LiveTransport implements CodexTransport {
 
   /* ------------------------------ 文件系统 ------------------------------ */
 
-  listFsTree(cwd: string, rel = "",offset=0): Promise<FsTreeResponse> {
-    return this.request<FsTreeResponse>(`/api/fs/tree${this.qs({ cwd, rel,offset })}`);
+  listFsTree(cwd: string, rel = "", offset = 0): Promise<FsTreeResponse> {
+    return this.request<FsTreeResponse>(`/api/fs/tree${this.qs({ cwd, rel, offset })}`);
   }
 
   searchFs(cwd: string, q: string): Promise<FsSearchResponse> {
@@ -448,14 +470,16 @@ export class LiveTransport implements CodexTransport {
 
   /* ------------------------------ 插件与定时任务 ------------------------------ */
 
-  manage<T>(path:string,data:unknown):Promise<T>{
-    return this.request<T>("/api/"+path,{method:"POST",headers:{"X-Webui-Action":"confirm"},body:JSON.stringify(data)});
+  manage<T>(path: string, data: unknown): Promise<T> {
+    return this.request<T>("/api/" + path, {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify(data),
+    });
   }
-  listExtensions(cwd?:string): Promise<ExtensionItem[]> {
-    return this.request<ExtensionItem[]>("/api/extensions"+this.qs({cwd}));
+  listExtensions(cwd?: string): Promise<ExtensionItem[]> {
+    return this.request<ExtensionItem[]>("/api/extensions" + this.qs({ cwd }));
   }
-
-
 
   listSchedules(): Promise<ScheduledTask[]> {
     return this.request<ScheduledTask[]>("/api/schedules");

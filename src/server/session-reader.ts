@@ -155,11 +155,7 @@ function extractUserContent(content: unknown): { text: string; images: ImageAtta
     const rec = block as Record<string, unknown>;
     if (rec.type === "text" && typeof rec.text === "string") {
       textParts.push(rec.text);
-    } else if (
-      rec.type === "image" &&
-      typeof rec.data === "string" &&
-      typeof rec.mimeType === "string"
-    ) {
+    } else if (rec.type === "image" && typeof rec.data === "string" && typeof rec.mimeType === "string") {
       images.push({
         type: "image",
         data: rec.data,
@@ -191,8 +187,18 @@ function buildMiniDiff(toolName: string, args: Record<string, unknown>): MiniDif
   }
   const lines: MiniDiffLine[] = [];
   if (normalized === "edit") {
-    const oldText = typeof args.oldText === "string" ? args.oldText : typeof args.old_string === "string" ? args.old_string : null;
-    const newText = typeof args.newText === "string" ? args.newText : typeof args.new_string === "string" ? args.new_string : null;
+    const oldText =
+      typeof args.oldText === "string"
+        ? args.oldText
+        : typeof args.old_string === "string"
+          ? args.old_string
+          : null;
+    const newText =
+      typeof args.newText === "string"
+        ? args.newText
+        : typeof args.new_string === "string"
+          ? args.new_string
+          : null;
     if (oldText !== null) {
       for (const line of oldText.split("\n").slice(0, 12)) {
         lines.push({ kind: "del", text: line });
@@ -234,11 +240,7 @@ function extractToolResultContent(content: unknown): {
     const rec = block as Record<string, unknown>;
     if (rec.type === "text" && typeof rec.text === "string") {
       textParts.push(rec.text);
-    } else if (
-      rec.type === "image" &&
-      typeof rec.data === "string" &&
-      typeof rec.mimeType === "string"
-    ) {
+    } else if (rec.type === "image" && typeof rec.data === "string" && typeof rec.mimeType === "string") {
       images.push({
         id: `img-${i}-${randomUUID().slice(0, 8)}`,
         mimeType: rec.mimeType,
@@ -394,7 +396,7 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
   let updatedAt = createdAt;
   let explicitTitle: string | null = null;
   let firstUserSnippet: string | null = null;
-  const search:string[]=[];
+  const search: string[] = [];
   let messageCount = 0;
   let lastModel: string | null = null;
   let lastThinkingLevel: string | null = null;
@@ -432,10 +434,11 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
       const msg = entry.message as Record<string, unknown>;
       if (msg.role === "user") {
         messageCount += 1;
-        if (typeof msg.content==="string") search.push(msg.content);
-        else if(Array.isArray(msg.content)) for(const block of msg.content) {
-          if(block?.type==="text" && typeof block.text==="string") search.push(block.text);
-        }
+        if (typeof msg.content === "string") search.push(msg.content);
+        else if (Array.isArray(msg.content))
+          for (const block of msg.content) {
+            if (block?.type === "text" && typeof block.text === "string") search.push(block.text);
+          }
         if (!firstUserSnippet) {
           const { text } = extractUserContent(msg.content);
           const snippet = formatSnippetTitle(text);
@@ -445,10 +448,11 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
         }
       } else if (msg.role === "assistant") {
         messageCount += 1;
-        if (typeof msg.content==="string") search.push(msg.content);
-        else if(Array.isArray(msg.content)) for(const block of msg.content) {
-          if(block?.type==="text" && typeof block.text==="string") search.push(block.text);
-        }
+        if (typeof msg.content === "string") search.push(msg.content);
+        else if (Array.isArray(msg.content))
+          for (const block of msg.content) {
+            if (block?.type === "text" && typeof block.text === "string") search.push(block.text);
+          }
         const msgModel = asNonEmptyString(msg.model);
         if (msgModel) {
           lastModel = msgModel;
@@ -467,7 +471,8 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
     updatedAt,
     mtimeMs: stat.mtimeMs,
     fileSize: stat.size,
-    messageCount, searchText:search.join("\n").toLowerCase(),
+    messageCount,
+    searchText: search.join("\n").toLowerCase(),
     lastModel,
     lastThinkingLevel,
   };
@@ -485,8 +490,7 @@ export async function readSessionHistory(
   const { header, branch } = extractActiveBranch(records);
 
   const nowIso = new Date().toISOString();
-  const sessionId =
-    asNonEmptyString(header?.id) ?? fallbackSessionId ?? deriveSessionIdFromPath(filePath);
+  const sessionId = asNonEmptyString(header?.id) ?? fallbackSessionId ?? deriveSessionIdFromPath(filePath);
   const cwd = typeof header?.cwd === "string" ? header.cwd : "";
   let updatedAt = normalizeTimestamp(header?.timestamp, nowIso);
   let explicitTitle: string | null = null;
@@ -500,10 +504,7 @@ export async function readSessionHistory(
   let leafEntryId: string | null = null;
 
   const messages: ChatMessage[] = [];
-  const toolCallOwners = new Map<
-    string,
-    { tool: ToolExecutionItem; assistant: AssistantMessage }
-  >();
+  const toolCallOwners = new Map<string, { tool: ToolExecutionItem; assistant: AssistantMessage }>();
 
   for (let i = 0; i < branch.length; i += 1) {
     const entry = branch[i]!;
@@ -562,8 +563,7 @@ export async function readSessionHistory(
         role: "branchSummary",
         timestamp,
         summary: typeof entry.summary === "string" ? entry.summary : "",
-        fromEntryId:
-          asNonEmptyString(entry.fromId) ?? asNonEmptyString(entry.fromEntryId) ?? null,
+        fromEntryId: asNonEmptyString(entry.fromId) ?? asNonEmptyString(entry.fromEntryId) ?? null,
       };
       messages.push(branchMsg);
       continue;
@@ -629,8 +629,7 @@ export async function readSessionHistory(
                 thinkingParts.push(thought);
               }
             } else if (rec.type === "toolCall") {
-              const toolCallId =
-                asNonEmptyString(rec.id) ?? `tool-${i}-${tools.length}`;
+              const toolCallId = asNonEmptyString(rec.id) ?? `tool-${i}-${tools.length}`;
               const toolName = asNonEmptyString(rec.name) ?? "tool";
               const rawArgs = rec.arguments ?? rec.args;
               const args: Record<string, unknown> =
@@ -664,8 +663,11 @@ export async function readSessionHistory(
             [/timeout|timed out/i, "响应超时，请稍后重试"],
             [/fetch failed|network|econn/i, "网络连接失败，请检查网络"],
           ] as const;
-          textParts.push((textParts.length ? "\n\n" : "") + "模型请求失败，" +
-            (reason.find(([pattern]) => pattern.test(detail))?.[1] ?? "请检查服务商配置后重试"));
+          textParts.push(
+            (textParts.length ? "\n\n" : "") +
+              "模型请求失败，" +
+              (reason.find(([pattern]) => pattern.test(detail))?.[1] ?? "请检查服务商配置后重试"),
+          );
         }
         const fullText = textParts.join("");
         const { tokens, costUsd } = parseUsageMetrics(msg.usage);
@@ -689,6 +691,7 @@ export async function readSessionHistory(
           thinkingDurationMs: null,
           tools,
           phase,
+          failed: msg.stopReason === "error",
           text: fullText,
           codeBlocks: extractCodeBlocks(fullText),
           images: [],
@@ -765,10 +768,7 @@ export async function createDraftSessionFile(
   const now = new Date();
   const nowIso = now.toISOString();
   const sessionId = randomUUID();
-  const filePath = path.join(
-    sessionDir,
-    `${toTimestampFilenamePart(now)}_${sessionId}.jsonl`,
-  );
+  const filePath = path.join(sessionDir, `${toTimestampFilenamePart(now)}_${sessionId}.jsonl`);
 
   const lines: string[] = [
     JSON.stringify({
@@ -916,10 +916,7 @@ export async function forkSessionFile(
 
   const now = new Date();
   const newSessionId = randomUUID();
-  const newFilePath = path.join(
-    sessionDir,
-    `${toTimestampFilenamePart(now)}_${newSessionId}.jsonl`,
-  );
+  const newFilePath = path.join(sessionDir, `${toTimestampFilenamePart(now)}_${newSessionId}.jsonl`);
 
   const newHeader = {
     type: "session",
@@ -963,10 +960,7 @@ export async function cloneSessionFile(
   const now = new Date();
   const nowIso = now.toISOString();
   const newSessionId = randomUUID();
-  const newFilePath = path.join(
-    sessionDir,
-    `${toTimestampFilenamePart(now)}_${newSessionId}.jsonl`,
-  );
+  const newFilePath = path.join(sessionDir, `${toTimestampFilenamePart(now)}_${newSessionId}.jsonl`);
 
   const newHeader = {
     type: "session",

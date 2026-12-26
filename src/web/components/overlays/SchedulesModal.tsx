@@ -38,7 +38,9 @@ function workspaceLabel(path: string): string {
   return idx >= 0 ? normalized.slice(idx + 1) || normalized : normalized;
 }
 
-function formatFrequencySummary(task: Pick<ScheduledTask, "frequency" | "timeOfDay" | "weekday" | "intervalMinutes" | "runAt">): string {
+function formatFrequencySummary(
+  task: Pick<ScheduledTask, "frequency" | "timeOfDay" | "weekday" | "intervalMinutes" | "runAt">,
+): string {
   if (task.frequency === "daily") {
     return `每天 ${task.timeOfDay ?? "09:00"}`;
   }
@@ -60,34 +62,27 @@ function formatTimestamp(iso: string | null): string {
   if (!iso) return "暂无记录";
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
-  return parsed.toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
+  return parsed.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
 }
 
-function defaultOnceDate(){
-  return new Date(Date.now()+32*3600_000).toISOString().slice(0,10)
+function defaultOnceDate() {
+  return new Date(Date.now() + 32 * 3600_000).toISOString().slice(0, 10);
 }
 
 /**
  * 定时任务弹窗：白话调度界面，支持即时试跑、启停、删除与新建。
  */
 export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
-  const {
-    scheduleItems,
-    workspaces,
-    activeSession,
-    refreshSchedules,
-    selectSession,
-    transport,
-    pushToast,
-  } = useApp();
+  const { scheduleItems, workspaces, activeSession, refreshSchedules, selectSession, transport, pushToast } =
+    useApp();
 
-  const [editing,setEditing]=useState<string>();
-  const [writable,setWritable]=useState(false);
-  useEffect(()=>{
-    if(!open)return;
-    const timer=setInterval(()=>void refreshSchedules().catch(()=>{}),4000);
-    return ()=>clearInterval(timer)
-  },[open,refreshSchedules]);
+  const [editing, setEditing] = useState<string>();
+  const [writable, setWritable] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const timer = setInterval(() => void refreshSchedules().catch(() => {}), 4000);
+    return () => clearInterval(timer);
+  }, [open, refreshSchedules]);
   const [name, setName] = useState("");
   const [workspacePath, setWorkspacePath] = useState("");
   const [frequency, setFrequency] = useState<ScheduleFrequency>("daily");
@@ -160,8 +155,8 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
       if (busyId) return;
       setBusyId(task.id);
       try {
-        const result=await transport.runScheduleNow(task.id) as {sessionId?:string};
-        if(result.sessionId)selectSession(result.sessionId);
+        const result = (await transport.runScheduleNow(task.id)) as { sessionId?: string };
+        if (result.sessionId) selectSession(result.sessionId);
         await refreshSchedules();
         pushToast("任务已启动");
         onClose();
@@ -202,10 +197,19 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
       try {
         const runAt =
           frequency === "once" ? new Date(`${onceDate}T${timeOfDay}:00+08:00`).toISOString() : null;
-        if(writable&&!confirm(["允许此任务以当前用户权限修改文件和运行命令？",workspacePath,trimmedName,trimmedPrompt].join("\n")))return;
-        if(!transport.manage)throw Error("当前环境不支持保存");
-        await transport.manage("schedules",{
-          id:editing,writable,
+        if (
+          writable &&
+          !confirm(
+            ["允许此任务以当前用户权限修改文件和运行命令？", workspacePath, trimmedName, trimmedPrompt].join(
+              "\n",
+            ),
+          )
+        )
+          return;
+        if (!transport.manage) throw Error("当前环境不支持保存");
+        await transport.manage("schedules", {
+          id: editing,
+          writable,
           name: trimmedName,
           prompt: trimmedPrompt,
           workspacePath,
@@ -217,7 +221,9 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
           enabled: true,
         });
         await refreshSchedules();
-        setEditing(undefined);setWritable(false);setName("");
+        setEditing(undefined);
+        setWritable(false);
+        setName("");
         setPrompt("");
         pushToast(`已保存并启用：${trimmedName}`);
       } catch (error) {
@@ -227,7 +233,9 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
       }
     },
     [
-      submitting,editing,writable,
+      submitting,
+      editing,
+      writable,
       name,
       prompt,
       workspacePath,
@@ -271,27 +279,60 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
                 <div className="ov-row-card" key={task.id}>
                   <div className="ov-row-main">
                     <div className="ov-row-title">
-                      <span>{task.name}</span><small>{task.writable?"可写及命令":"只读"}</small>
+                      <span>{task.name}</span>
+                      <small>{task.writable ? "可写及命令" : "只读"}</small>
                       <span className="ov-badge tnum">{formatFrequencySummary(task)}</span>
                       <span className="ov-badge mono">{workspaceLabel(task.workspacePath)}</span>
                     </div>
                     <div className="ov-prompt-quote">{task.prompt}</div>
-                    {!!task.runs?.length&&<details><summary>执行记录 · {task.runs[0].status}</summary>
-                      {task.runs.map(r=><div key={r.started}>{formatTimestamp(r.started)} · {r.status}
-                      {r.sessionId&&<button className="text-btn" onClick={()=>{selectSession(r.sessionId!);onClose()}}>查看会话</button>}</div>)}
-                    </details>}
+                    {!!task.runs?.length && (
+                      <details>
+                        <summary>执行记录 · {task.runs[0].status}</summary>
+                        {task.runs.map((r) => (
+                          <div key={r.started}>
+                            {formatTimestamp(r.started)} · {r.status}
+                            {r.sessionId && (
+                              <button
+                                className="text-btn"
+                                onClick={() => {
+                                  selectSession(r.sessionId!);
+                                  onClose();
+                                }}
+                              >
+                                查看会话
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </details>
+                    )}
                     <div className="ov-row-meta tnum">
                       <span>下次：{task.enabled ? formatTimestamp(task.nextRunAt) : "已暂停"}</span>
                       <span>上次：{formatTimestamp(task.lastRunAt)}</span>
                     </div>
                   </div>
                   <div className="ov-row-actions">
-                    <button className="text-btn" onClick={()=>{
-                      setEditing(task.id);setName(task.name);setPrompt(task.prompt);setFrequency(task.frequency);setWorkspacePath(task.workspacePath);setWritable(!!task.writable);
-                      setTimeOfDay(task.timeOfDay??"09:00");setWeekday(task.weekday??1);setIntervalMinutes(task.intervalMinutes??30);
-                      if(task.runAt)setOnceDate(new Date(Date.parse(task.runAt)+8*3600000).toISOString().slice(0,10));
-                      document.getElementById("sched-name")?.focus()
-                    }}>编辑</button>
+                    <button
+                      className="text-btn"
+                      onClick={() => {
+                        setEditing(task.id);
+                        setName(task.name);
+                        setPrompt(task.prompt);
+                        setFrequency(task.frequency);
+                        setWorkspacePath(task.workspacePath);
+                        setWritable(!!task.writable);
+                        setTimeOfDay(task.timeOfDay ?? "09:00");
+                        setWeekday(task.weekday ?? 1);
+                        setIntervalMinutes(task.intervalMinutes ?? 30);
+                        if (task.runAt)
+                          setOnceDate(
+                            new Date(Date.parse(task.runAt) + 8 * 3600000).toISOString().slice(0, 10),
+                          );
+                        document.getElementById("sched-name")?.focus();
+                      }}
+                    >
+                      编辑
+                    </button>
                     <button
                       className="text-btn bordered"
                       type="button"
@@ -327,9 +368,24 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
         </section>
 
         <section className="ov-section">
-          <h3 className="ov-section-title">{editing?"编辑任务":"新建定时任务"}</h3>
-          {editing&&<button className="text-btn" onClick={()=>{setEditing(undefined);setName("");setPrompt("");setWritable(false)}}>取消编辑</button>}
-          <label className="ov-label"><input type="checkbox" checked={writable} onChange={e=>setWritable(e.target.checked)}/> 允许修改文件和运行命令</label>
+          <h3 className="ov-section-title">{editing ? "编辑任务" : "新建定时任务"}</h3>
+          {editing && (
+            <button
+              className="text-btn"
+              onClick={() => {
+                setEditing(undefined);
+                setName("");
+                setPrompt("");
+                setWritable(false);
+              }}
+            >
+              取消编辑
+            </button>
+          )}
+          <label className="ov-label">
+            <input type="checkbox" checked={writable} onChange={(e) => setWritable(e.target.checked)} />{" "}
+            允许修改文件和运行命令
+          </label>
           <form className="ov-card" onSubmit={(event) => void handleCreate(event)}>
             <div className="ov-field">
               <label className="ov-label" htmlFor="sched-name">

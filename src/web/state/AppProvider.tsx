@@ -1,5 +1,6 @@
 "use client";
 
+import type { WidgetPayload } from "@shared/index";
 import {
   createContext,
   useCallback,
@@ -31,7 +32,7 @@ import type {
 } from "@shared/index";
 
 import { createLiveTransport } from "../api/liveTransport";
-import type {CodexTransport} from "../api/transport";
+import type { CodexTransport } from "../api/transport";
 import { useTheme, type ResolvedTheme, type ThemePreference } from "./useTheme";
 
 /* -------------------------------------------------------------------------- */
@@ -67,10 +68,34 @@ export interface ProcessUiState {
   userToggled: boolean;
 }
 
-function emptyReply(): Extract<ChatMessage,{role:"assistant"}> {
-  return {id:crypto.randomUUID(),role:"assistant",entryId:null,timestamp:new Date().toISOString(),
-    model:null,provider:null,thinking:"",thinkingDurationMs:null,tools:[],phase:"thinking",text:"",
-    codeBlocks:[],images:[],usageTokens:null,costUsd:null,durationMs:null,isStreaming:true};
+function resultText(result: unknown) {
+  const r = result as { content?: Array<{ text?: string }> };
+  return typeof result === "string"
+    ? result
+    : Array.isArray(r?.content)
+      ? r.content.map((c) => c.text ?? "").join("\n")
+      : "";
+}
+function emptyReply(): Extract<ChatMessage, { role: "assistant" }> {
+  return {
+    id: crypto.randomUUID(),
+    role: "assistant",
+    entryId: null,
+    timestamp: new Date().toISOString(),
+    model: null,
+    provider: null,
+    thinking: "",
+    thinkingDurationMs: null,
+    tools: [],
+    phase: "thinking",
+    text: "",
+    codeBlocks: [],
+    images: [],
+    usageTokens: null,
+    costUsd: null,
+    durationMs: null,
+    isStreaming: true,
+  };
 }
 
 export interface PendingAttachment {
@@ -110,7 +135,7 @@ export interface AppState {
   setDiffMode: (mode: DiffMode) => void;
 
   /* 传输与连接 */
-  subscribedId:string|null;
+  subscribedId: string | null;
   connectionState: ConnectionState;
   reconnectBanner: string | null;
   health: { piAvailable: boolean; version: string } | null;
@@ -143,6 +168,8 @@ export interface AppState {
   activeThinkingLevel: string | null;
   activeModelId: string | null;
 
+  widgets: Record<string, WidgetPayload>;
+  statusItems: Record<string, string>;
   /* Composer */
   composerText: string;
   setComposerText: (text: string) => void;
@@ -225,7 +252,6 @@ function mergeQueueState(steering: string[], followUp: string[]): QueueEntry[] {
 
 /* -------------------------------------------------------------------------- */
 
-
 /* -------------------------------------------------------------------------- */
 /* Provider                                                                   */
 /* -------------------------------------------------------------------------- */
@@ -252,7 +278,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   /* ------------------------------ 传输与系统 ------------------------------ */
 
   const [transport, setTransport] = useState<CodexTransport | null>(null);
-  const [subscribedId,setSubscribedId]=useState<string|null>(null);
+  const [subscribedId, setSubscribedId] = useState<string | null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected");
   const [reconnectBanner, setReconnectBanner] = useState<string | null>(null);
   const [health, setHealth] = useState<{ piAvailable: boolean; version: string } | null>(null);
@@ -269,6 +295,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [activeThinkingLevel, setActiveThinkingLevel] = useState<string | null>("medium");
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
 
+  const [widgets, setWidgets] = useState<Record<string, WidgetPayload>>({});
+  const [statusItems, setStatusItems] = useState<Record<string, string>>({});
   const [composerText, setComposerText] = useState("");
   const [composerAttachments, setComposerAttachments] = useState<PendingAttachment[]>([]);
   const [draftBySession, setDraftBySession] = useState<Record<string, string>>({});
@@ -300,19 +328,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  const pushToast = useCallback(
-    (message: string, kind: ToastKind = "ok", undo?: () => void) => {
-      const id = `toast-${++toastSeq}`;
-      setToasts((prev) => {
-        const next = [...prev, { id, message, kind, undo }];
-        return next.length > 3 ? next.slice(next.length - 3) : next;
-      });
-      setTimeout(() => {
-        setToasts((prev) => prev.filter((item) => item.id !== id));
-      }, 4200);
-    },
-    [],
-  );
+  const pushToast = useCallback((message: string, kind: ToastKind = "ok", undo?: () => void) => {
+    const id = `toast-${++toastSeq}`;
+    setToasts((prev) => {
+      const next = [...prev, { id, message, kind, undo }];
+      return next.length > 3 ? next.slice(next.length - 3) : next;
+    });
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 4200);
+  }, []);
 
   /* ------------------------------ 连接初始化 ------------------------------ */
 
@@ -321,7 +346,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setTransport(instance);
 
     const disposeConnection = instance.onConnectionChange((state) => {
-      setConnectionState(state);if(state!=="connected")setSubscribedId(null);
+      setConnectionState(state);
+      if (state !== "connected") setSubscribedId(null);
       if (state === "reconnecting") {
         setReconnectBanner("连接中断，正在重连并补发增量事件");
       } else if (state === "connected") {
@@ -337,13 +363,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     void (async () => {
       try {
-        const [nextWorkspaces, nextSessions, providerResp, nextExtensions, nextSchedules] = await Promise.all([
-          instance.listWorkspaces(),
-          instance.listSessions(),
-          instance.listProviders(),
-          instance.listExtensions().catch(()=>[]),
-          instance.listSchedules(),
-        ]);
+        const [nextWorkspaces, nextSessions, providerResp, nextExtensions, nextSchedules] = await Promise.all(
+          [
+            instance.listWorkspaces(),
+            instance.listSessions(),
+            instance.listProviders(),
+            instance.listExtensions().catch(() => []),
+            instance.listSchedules(),
+          ],
+        );
         if (cancelled) return;
         setWorkspaces(nextWorkspaces);
         setSessions(nextSessions);
@@ -364,66 +392,117 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [pushToast]);
 
-  const modelRequests=useRef(new Map<string, {model?:string;level?:ThinkingLevel}>());
-  const drafts=useRef(new Map<string,{text:string;files:PendingAttachment[]}>());
-  const previousId=useRef<string|null>(null);
+  const queued = useRef(new Map<string, { sessionId: string; text: string; files: PendingAttachment[] }>());
+  const modelRequests = useRef(new Map<string, { model?: string; level?: ThinkingLevel }>());
+  const drafts = useRef(new Map<string, { text: string; files: PendingAttachment[] }>());
+  const previousId = useRef<string | null>(null);
   const revision = useRef(0);
-  const pending = useRef(new Map<string,{sessionId:string; bubble:Extract<ChatMessage,{role:"user"}>; baseline:number}>());
-  const refreshActiveHistory = useCallback(async (id:string) => {
-    if (!transport) return;
-    const version = ++revision.current;
-    try {
-      const h = await transport.getSessionHistory(id);
-      if (revision.current !== version || activeSessionRef.current?.id !== id) return;
-      const restored = [...h.messages];
-      for (const [key,item] of pending.current) {
-        if (item.sessionId !== id) continue;
-        if (h.messages.slice(item.baseline).some(m=>m.role==="user" && m.text===item.bubble.text)) pending.current.delete(key);
-        else restored.push(item.bubble);
+  const pending = useRef(
+    new Map<
+      string,
+      { sessionId: string; bubble: Extract<ChatMessage, { role: "user" }>; baseline: number }
+    >(),
+  );
+  const refreshActiveHistory = useCallback(
+    async (id: string) => {
+      if (!transport) return;
+      const version = ++revision.current;
+      try {
+        const h = await transport.getSessionHistory(id);
+        if (revision.current !== version || activeSessionRef.current?.id !== id) return;
+        const restored = [...h.messages];
+        for (const [key, item] of pending.current) {
+          if (item.sessionId !== id) continue;
+          if (h.messages.slice(item.baseline).some((m) => m.role === "user" && m.text === item.bubble.text))
+            pending.current.delete(key);
+          else restored.push(item.bubble);
+        }
+        setMessagesState((ms) => {
+          const partial = ms.filter((m) => m.role === "assistant" && m.isStreaming);
+          if (!partial.length) return restored;
+          return [
+            ...restored,
+            ...partial.filter(
+              (p) =>
+                p.role === "assistant" &&
+                !p.tools.some((t) =>
+                  restored.some(
+                    (m) => m.role === "assistant" && m.tools.some((u) => u.toolCallId === t.toolCallId),
+                  ),
+                ),
+            ),
+          ];
+        });
+        if (h.thinkingLevel) setActiveThinkingLevel(h.thinkingLevel);
+        if (h.model) setActiveModelId(h.model);
+        setPendingUi((h as typeof h & { pendingUiRequests?: ExtensionUiRequest[] }).pendingUiRequests ?? []);
+      } catch {
+        if (activeSessionRef.current?.id === id) pushToast("历史加载失败，可重新连接", "err");
       }
-      setMessagesState(restored);
-      if(h.thinkingLevel) setActiveThinkingLevel(h.thinkingLevel);
-      if(h.model) setActiveModelId(h.model);
-      setPendingUi((h as typeof h & {pendingUiRequests?:ExtensionUiRequest[]}).pendingUiRequests ?? []);
-    } catch { if(activeSessionRef.current?.id===id) pushToast("历史加载失败，可重新连接","err"); }
-  },[transport,pushToast]);
+    },
+    [transport, pushToast],
+  );
 
-  useEffect(()=>{
-    setMessagesState([]); setQueue([]); setPendingUi([]);
-    if(previousId.current) drafts.current.set(previousId.current,{text:composerText,files:composerAttachments});
-    previousId.current=activeSessionId;
-    const draft=activeSessionId?drafts.current.get(activeSessionId):null;
-    setComposerText(draft?.text??"");setComposerAttachments(draft?.files??[]);
-    setActiveModelId(activeSessionRef.current?.lastModel??null);
+  useEffect(() => {
+    setMessagesState([]);
+    setQueue([]);
+    setPendingUi([]);
+    setWidgets({});
+    setStatusItems({});
+    if (previousId.current)
+      drafts.current.set(previousId.current, { text: composerText, files: composerAttachments });
+    previousId.current = activeSessionId;
+    const draft = activeSessionId ? drafts.current.get(activeSessionId) : null;
+    setComposerText(draft?.text ?? "");
+    setComposerAttachments(draft?.files ?? []);
+    setActiveModelId(activeSessionRef.current?.lastModel ?? null);
     setStreamingStatus(activeSessionRef.current?.workerStatus ?? null);
-    if(!transport || !activeSessionId) return;
+    if (!transport || !activeSessionId) return;
     transport.subscribe(activeSessionId);
     void refreshActiveHistory(activeSessionId);
-    return ()=> {revision.current++; transport.unsubscribe(activeSessionId)};
-  },[transport,activeSessionId,refreshActiveHistory]);
+    return () => {
+      revision.current++;
+      transport.unsubscribe(activeSessionId);
+    };
+  }, [transport, activeSessionId, refreshActiveHistory]);
 
-  useEffect(()=>{
-    if (connectionState==="connected") {
-      if(activeSessionId) void refreshActiveHistory(activeSessionId);
+  useEffect(() => {
+    if (connectionState === "connected") {
+      if (activeSessionId) void refreshActiveHistory(activeSessionId);
     } else {
-      for(const item of pending.current.values()) if(item.bubble.delivery==="pending") item.bubble={...item.bubble,delivery:"unknown"};
-      setMessagesState(ms=>ms.map(m=>m.role==="user" && m.delivery==="pending"?{...m,delivery:"unknown"}:m));
+      for (const [key, value] of queued.current) {
+        if (value.sessionId === activeSessionId) {
+          setComposerText((prev) => [prev, value.text].filter(Boolean).join("\n"));
+          setComposerAttachments((p) => [...p, ...value.files]);
+          pushToast("队列结果未知，已保留输入，请核对后再发送", "warn");
+        }
+        queued.current.delete(key);
+      }
+      for (const item of pending.current.values())
+        if (item.bubble.delivery === "pending") item.bubble = { ...item.bubble, delivery: "unknown" };
+      setMessagesState((ms) =>
+        ms.map((m) => (m.role === "user" && m.delivery === "pending" ? { ...m, delivery: "unknown" } : m)),
+      );
     }
-  },[connectionState,activeSessionId,refreshActiveHistory]);
+  }, [connectionState, activeSessionId, refreshActiveHistory]);
 
   /* ------------------------------ 实时事件订阅 ------------------------------ */
 
   useEffect(() => {
     if (!transport) return;
     return transport.onMessage((message: ServerWsMessage) => {
-      if(message.type==="subscribed"&&message.sessionId===activeSessionId)setSubscribedId(activeSessionId);
+      if (message.type === "subscribed" && message.sessionId === activeSessionId)
+        setSubscribedId(activeSessionId);
       if (message.type === "systemMetrics") {
         setMetrics(message.metrics);
         return;
       }
-      if(message.type==="sessionUpdated"){
-        setSessions(prev=>[message.session,...prev.filter(s=>s.id!==message.session.id)]);
-        void transport.listWorkspaces().then(setWorkspaces).catch(()=>{});
+      if (message.type === "sessionUpdated") {
+        setSessions((prev) => [message.session, ...prev.filter((s) => s.id !== message.session.id)]);
+        void transport
+          .listWorkspaces()
+          .then(setWorkspaces)
+          .catch(() => {});
         return;
       }
       if (message.type === "workerStateChanged") {
@@ -438,23 +517,53 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (message.type === "commandResult") {
-        const change=modelRequests.current.get(message.requestId);
+        const q = queued.current.get(message.requestId);
+        queued.current.delete(message.requestId);
+        if (q && !message.success) {
+          if (q.sessionId === activeSessionId) {
+            setComposerText((prev) => [prev, q.text].filter(Boolean).join("\n"));
+            setComposerAttachments((prev) => [...prev, ...q.files]);
+          } else {
+            const old = drafts.current.get(q.sessionId);
+            drafts.current.set(q.sessionId, {
+              text: [old?.text, q.text].filter(Boolean).join("\n"),
+              files: [...(old?.files ?? []), ...q.files],
+            });
+          }
+        }
+        if (message.error?.code === "WORKER_LIMIT_REACHED") window.dispatchEvent(new Event("workerLimit"));
+        const change = modelRequests.current.get(message.requestId);
         modelRequests.current.delete(message.requestId);
-        if(change && message.success && message.sessionId===activeSessionId){
-          if(change.model){setActiveModelId(change.model);pushToast("已切换模型")}
-          if(change.level)setActiveThinkingLevel(change.level);
+        if (change && message.success && message.sessionId === activeSessionId) {
+          if (change.model) {
+            setActiveModelId(change.model);
+            pushToast("已切换模型");
+          }
+          if (change.level) setActiveThinkingLevel(change.level);
         }
-        const item=pending.current.get(message.requestId);
-        if(item){
-          if(message.success) pending.current.delete(message.requestId);
-          else item.bubble={...item.bubble,delivery:"failed"};
+        const item = pending.current.get(message.requestId);
+        if (item) {
+          if (message.success) pending.current.delete(message.requestId);
+          else item.bubble = { ...item.bubble, delivery: "failed" };
         }
-        if(message.sessionId!==activeSessionId) return;
-        if(!message.success){
-          pushToast(message.error?.message?.includes("Nothing to compact")?"当前会话太短，无需压缩":"操作失败，请检查连接和模型设置","err");
-          if(item) setStreamingStatus("idle");
+        if (message.sessionId !== activeSessionId) return;
+        if (!message.success) {
+          pushToast(
+            message.error?.message?.includes("Nothing to compact")
+              ? "当前会话太短，无需压缩"
+              : "操作失败，请检查连接和模型设置",
+            "err",
+          );
+          if (item) setStreamingStatus("idle");
         }
-        if(item) setMessagesState(ms=>ms.map(m=>m.role==="user" && m.id===message.requestId?{...m,delivery:message.success?undefined:"failed"}:m));
+        if (item)
+          setMessagesState((ms) =>
+            ms.map((m) =>
+              m.role === "user" && m.id === message.requestId
+                ? { ...m, delivery: message.success ? undefined : "failed" }
+                : m,
+            ),
+          );
         const data = message.data as { steering?: string[]; followUp?: string[] } | undefined;
         if (data && Array.isArray(data.steering) && Array.isArray(data.followUp)) {
           const restored = [...data.steering, ...data.followUp];
@@ -466,13 +575,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       if (message.type === "threadSnapshot") {
         if (message.sessionId !== activeSessionId) return;
-        if(message.isStreaming && message.partialAssistant){
-          const partial=message.partialAssistant as {text?:string;thinking?:string};
-          revision.current++;
-          setMessagesState(ms=>[...ms.filter(m=>m.role!=="assistant"||!m.isStreaming),{
-            ...emptyReply(),text:partial.text??"",thinking:partial.thinking??""
-          }]);
-        } else if(!message.isStreaming) void refreshActiveHistory(message.sessionId);
+        setWidgets(message.widgets);
+        setStatusItems(message.statusMap);
+        if (message.isStreaming && message.partialAssistant) {
+          const partial = message.partialAssistant as {
+            text?: string;
+            thinking?: string;
+            content?: Array<{ type: string; text?: string; thinking?: string }>;
+          };
+          const tools = Object.values(message.activeTools).filter(
+            (v): v is ReturnType<typeof emptyReply>["tools"][number] =>
+              !!v && typeof v === "object" && "toolCallId" in v,
+          );
+          const reply = emptyReply();
+          reply.text = partial.text ?? partial.content?.map((c) => c.text ?? "").join("") ?? "";
+          reply.thinking = partial.thinking ?? partial.content?.map((c) => c.thinking ?? "").join("") ?? "";
+          reply.tools = tools;
+          reply.phase = tools.length ? "tools" : reply.text ? "answering" : "thinking";
+          setMessagesState((ms) => [...ms.filter((m) => m.role !== "assistant" || !m.isStreaming), reply]);
+        }
+        if (message.model && typeof message.model === "object" && "id" in message.model)
+          setActiveModelId(String(message.model.id));
+        void refreshActiveHistory(message.sessionId);
         setQueue(mergeQueueState(message.queue.steering, message.queue.followUp));
         setStreamingStatus(message.isStreaming ? "running" : message.status);
         if (message.thinkingLevel) setActiveThinkingLevel(message.thinkingLevel);
@@ -481,42 +605,102 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (message.type === "rpcEvent") {
         if (message.sessionId !== activeSessionId) return;
         const event = message.event as Record<string, unknown>;
+        if (event.type === "compaction_end") void refreshActiveHistory(message.sessionId);
         if (event.type === "queue_update") {
           const steering = (event.steering as string[] | undefined) ?? [];
           const followUp = (event.followUp as string[] | undefined) ?? [];
           setQueue(mergeQueueState(steering, followUp));
           return;
         }
-        if(event.type==="message_start"){
-          const m=event.message as {role?:string;model?:string;provider?:string;content?:unknown};
-          if(m?.role==="assistant"){
-            revision.current++;
-            const reply=emptyReply();
-            reply.model=m.model??null;reply.provider=m.provider??null;
-            setMessagesState(ms=>[...ms,reply]);
+        if (event.type === "message_start") {
+          const m = event.message as { role?: string; model?: string; provider?: string; content?: unknown };
+          if (m?.role === "assistant") {
+            const reply = emptyReply();
+            reply.model = m.model ?? null;
+            reply.provider = m.provider ?? null;
+            setMessagesState((ms) => [...ms, reply]);
           }
-          if(m?.role==="user"){
-            const text=typeof m.content==="string"?m.content:Array.isArray(m.content)?m.content.map(c=>c.text??"").join(""):"";
-            const id=crypto.randomUUID();
-            setMessagesState(ms=>ms.at(-1)?.role==="user" && !ms.at(-1)?.id.startsWith("queued:") ? ms :
-              [...ms,{role:"user",id,entryId:null,timestamp:new Date().toISOString(),text,images:[]}]);
+          if (m?.role === "user") {
+            const text =
+              typeof m.content === "string"
+                ? m.content
+                : Array.isArray(m.content)
+                  ? m.content.map((c) => c.text ?? "").join("")
+                  : "";
+            const id = crypto.randomUUID();
+            setMessagesState((ms) =>
+              ms.at(-1)?.role === "user" && (ms.at(-1) as { text?: string }).text === text
+                ? ms
+                : [
+                    ...ms,
+                    {
+                      role: "user",
+                      id,
+                      entryId: null,
+                      timestamp: new Date().toISOString(),
+                      text,
+                      images: [],
+                    },
+                  ],
+            );
           }
           return;
         }
-        if(event.type==="message_end" && (event.message as {role?:string})?.role==="assistant"){
-          setMessagesState(ms=>ms.map(m=>m.role==="assistant" && m.isStreaming?{...m,phase:"done",isStreaming:false}:m));
+        if (event.type === "message_end" && (event.message as { role?: string })?.role === "assistant") {
+          setMessagesState((ms) =>
+            ms.map((m) =>
+              m.role === "assistant" && m.isStreaming ? { ...m, phase: "done", isStreaming: false } : m,
+            ),
+          );
           return;
         }
-        if(event.type==="extension_ui_request"){
-          void transport.getPendingUiRequests(message.sessionId).then(ui=>{if(activeSessionRef.current?.id===message.sessionId)setPendingUi(ui)}).catch(()=>{});
+        if (event.type === "extension_ui_request") {
+          if (event.method === "notify" && typeof event.message === "string") {
+            pushToast(
+              event.message,
+              event.notifyType === "error" ? "err" : event.notifyType === "warning" ? "warn" : undefined,
+            );
+            return;
+          }
+          if (event.method === "setWidget" && typeof event.widgetKey === "string") {
+            const key = event.widgetKey,
+              lines = Array.isArray(event.widgetLines) ? event.widgetLines.map(String) : null;
+            setWidgets((previous) => {
+              const next = { ...previous };
+              if (lines)
+                next[key] = {
+                  lines,
+                  placement: event.widgetPlacement === "belowEditor" ? "belowEditor" : "aboveEditor",
+                };
+              else delete next[key];
+              return next;
+            });
+            return;
+          }
+          if (event.method === "setStatus" && typeof event.statusKey === "string") {
+            const key = event.statusKey,
+              text = event.statusText;
+            setStatusItems((previous) => {
+              const next = { ...previous };
+              if (typeof text === "string" && text) next[key] = text;
+              else delete next[key];
+              return next;
+            });
+            return;
+          }
+          void transport
+            .getPendingUiRequests(message.sessionId)
+            .then((ui) => {
+              if (activeSessionRef.current?.id === message.sessionId) setPendingUi(ui);
+            })
+            .catch(() => {});
         }
         if (event.type === "message_update") {
-          const update=(event.assistantMessageEvent ?? event) as Record<string,unknown>;
+          const update = (event.assistantMessageEvent ?? event) as Record<string, unknown>;
           const targetId = typeof event.messageId === "string" ? event.messageId : null;
           const field = update.field ?? update.type;
           const delta = typeof update.delta === "string" ? update.delta : "";
           if (!delta) return;
-          revision.current++;
           setMessagesState((prev) => {
             const idx = targetId
               ? prev.findIndex((item) => item.id === targetId && item.role === "assistant")
@@ -531,7 +715,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
             if (current.role !== "assistant") return prev;
             const next =
               field === "thinking_delta"
-                ? { ...current, thinking: current.thinking + delta, phase: "thinking" as const, isStreaming: true }
+                ? {
+                    ...current,
+                    thinking: current.thinking + delta,
+                    phase: "thinking" as const,
+                    isStreaming: true,
+                  }
                 : field === "text_delta"
                   ? { ...current, text: current.text + delta, phase: "answering" as const, isStreaming: true }
                   : current;
@@ -586,7 +775,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         if (event.type === "tool_execution_update") {
           const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : "";
-          const partial = typeof event.partial === "string" ? event.partial : "";
+          const partial = typeof event.partial === "string" ? event.partial : resultText(event.partialResult);
           if (!toolCallId) return;
           setMessagesState((prev) => {
             let idx = -1;
@@ -630,6 +819,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             const nextTools = current.tools.slice();
             nextTools[toolIdx] = {
               ...nextTools[toolIdx],
+              output: resultText(event.result) || nextTools[toolIdx].output,
               status: isError ? "error" : "done",
               isError,
               durationMs,
@@ -674,7 +864,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const created = await transport.createSession({ cwd });
         setSessions((prev) => [created, ...prev]);
         setActiveSessionId(created.id);
-        void transport.listWorkspaces().then(setWorkspaces).catch(()=>{});
+        void transport
+          .listWorkspaces()
+          .then(setWorkspaces)
+          .catch(() => {});
         setMessagesState([]);
         pushToast("已创建会话草稿");
       } catch (error) {
@@ -740,7 +933,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const next = sessions.find((session) => session.id !== sessionId);
           setActiveSessionId(next?.id ?? null);
         }
-        pushToast("已删除会话","warn");
+        pushToast("已删除会话", "warn");
       } catch (error) {
         pushToast(error instanceof Error ? error.message : "删除失败", "err");
       }
@@ -750,16 +943,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const addWorkspace = useCallback(
     async (path: string) => {
-      if(!transport)throw Error("未连接");
+      if (!transport) throw Error("未连接");
       try {
-        const created = await transport.createWorkspace({path}).catch(e=>{
-          if(!/Directory does not exist/.test(e.message)||!confirm("目录不存在，是否创建 "+path+"？"))throw e;
-          return transport.createWorkspace({path,create:true});
+        const created = await transport.createWorkspace({ path }).catch((e) => {
+          if (!/Directory does not exist/.test(e.message) || !confirm("目录不存在，是否创建 " + path + "？"))
+            throw e;
+          return transport.createWorkspace({ path, create: true });
         });
         setWorkspaces((prev) => (prev.some((ws) => ws.path === created.path) ? prev : [...prev, created]));
-        pushToast("已添加工作区");return created.path;
+        pushToast("已添加工作区");
+        return created.path;
       } catch (error) {
-        pushToast(error instanceof Error ? error.message : "添加工作区失败", "err");throw error;
+        pushToast(error instanceof Error ? error.message : "添加工作区失败", "err");
+        throw error;
       }
     },
     [transport, pushToast],
@@ -809,12 +1005,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const sendPrompt = useCallback(
     async (text: string, images: ImageAttachment[], behavior?: "steer" | "followUp") => {
-      if (!transport || !activeSession) return;
+      if (!transport || !activeSession) {
+        pushToast("请先新建或选择会话", "warn");
+        return;
+      }
       const sessionId = activeSession.id;
       const cwd = activeSession.cwd;
       const requestId = nextRequestId();
 
-      if(connectionState!=="connected"){pushToast("连接中断，已保留输入","warn");return;}
+      if (connectionState !== "connected") {
+        pushToast("连接中断，已保留输入", "warn");
+        return;
+      }
       if (text.trim() === "/compact") {
         transport.send({ type: "compact", requestId, sessionId });
         setComposerText("");
@@ -823,25 +1025,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
 
       if (streamingStatus === "running") {
+        queued.current.set(requestId, { sessionId, text, files: composerAttachments });
         const kind = behavior === "followUp" ? "followUp" : "steer";
+        setComposerText("");
+        setComposerAttachments([]);
         if (kind === "steer") {
           transport.send({ type: "steer", requestId, sessionId, message: text, images });
         } else {
           transport.send({ type: "followUp", requestId, sessionId, message: text, images });
         }
-        setComposerText("");
-        setComposerAttachments([]);
-        pushToast(kind === "steer" ? "已加入插话引导队列" : "已加入排队下条");
+
         return;
       }
 
       setComposerText("");
       setComposerAttachments([]);
       revision.current++;
-      const bubble = {role:"user" as const,id:requestId,text,images,timestamp:new Date().toISOString(),entryId:null,delivery:"pending" as const};
-      for(const [key,v] of pending.current)if(v.sessionId===sessionId && v.bubble.text===text && v.bubble.delivery!=="pending")pending.current.delete(key);
-      pending.current.set(requestId,{sessionId,bubble,baseline:messages.length});
-      setMessagesState(ms=>[...ms.filter(m=>m.role!=="user" || !m.delivery || m.text!==text),bubble]);
+      const bubble = {
+        role: "user" as const,
+        id: requestId,
+        text,
+        images,
+        timestamp: new Date().toISOString(),
+        entryId: null,
+        delivery: "pending" as const,
+      };
+      for (const [key, v] of pending.current)
+        if (v.sessionId === sessionId && v.bubble.text === text && v.bubble.delivery !== "pending")
+          pending.current.delete(key);
+      pending.current.set(requestId, { sessionId, bubble, baseline: messages.length });
+      setMessagesState((ms) => [
+        ...ms.filter((m) => m.role !== "user" || !m.delivery || m.text !== text),
+        bubble,
+      ]);
       setStreamingStatus("running");
       transport.send({
         type: "prompt",
@@ -852,32 +1068,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
         images,
         ...(behavior ? { streamingBehavior: behavior } : {}),
       });
-
     },
-    [transport, activeSession, streamingStatus, pushToast, connectionState,messages],
+    [transport, activeSession, streamingStatus, pushToast, connectionState, messages, composerAttachments],
   );
 
   const stopGeneration = useCallback(async () => {
     if (!transport || !activeSession) return;
     const sessionId = activeSession.id;
-    transport.send({ type: "clearQueue", requestId: nextRequestId(), sessionId });
     transport.send({ type: "abort", requestId: nextRequestId(), sessionId });
-    setStreamingStatus("idle");
-    setQueue([]);
-    setMessagesState((prev) =>
-      prev.map((message) => {
-        if (message.role !== "assistant" || !message.isStreaming) return message;
-        return {
-          ...message,
-          isStreaming: false,
-          phase: "aborted",
-          tools: message.tools.map((tool) =>
-            tool.status === "running" ? { ...tool, status: "aborted" as const } : tool,
-          ),
-        };
-      }),
-    );
-    pushToast("已停止生成");
+    pushToast("已请求停止");
   }, [transport, activeSession, pushToast]);
 
   const clearQueue = useCallback(async () => {
@@ -896,15 +1095,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setModel = useCallback(
     async (providerId: string, modelId: string) => {
       if (!transport || !activeSession) return;
-      const requestId=nextRequestId();
-      modelRequests.current.set(requestId,{model:modelId});
+      const requestId = nextRequestId();
+      modelRequests.current.set(requestId, { model: modelId });
       transport.send({
-        type:"setModel", requestId,
+        type: "setModel",
+        requestId,
         sessionId: activeSession.id,
         provider: providerId,
         modelId,
       });
-
     },
     [transport, activeSession, pushToast],
   );
@@ -912,14 +1111,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setThinkingLevel = useCallback(
     async (level: ThinkingLevel) => {
       if (!transport || !activeSession) return;
-      const requestId=nextRequestId();
-      modelRequests.current.set(requestId,{level});
+      const requestId = nextRequestId();
+      modelRequests.current.set(requestId, { level });
       transport.send({
-        type:"setThinkingLevel", requestId,
+        type: "setThinkingLevel",
+        requestId,
         sessionId: activeSession.id,
         level,
       });
-
     },
     [transport, activeSession],
   );
@@ -1044,7 +1243,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!transport) return;
       const next = await transport.setMemoryTier(tier);
       setMetrics(next);
-      const label = next.memoryTier === "low" ? "1GB 低配" : next.memoryTier === "standard" ? "4GB 标准" : "16GB 高配";
+      const label =
+        next.memoryTier === "low" ? "1GB 低配" : next.memoryTier === "standard" ? "4GB 标准" : "16GB 高配";
       pushToast(`已切换档位：${label}`);
     },
     [transport, pushToast],
@@ -1094,7 +1294,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       diffMode,
       setDiffMode,
 
-      connectionState,subscribedId,
+      connectionState,
+      subscribedId,
       reconnectBanner,
       health,
 
@@ -1123,6 +1324,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       activeThinkingLevel,
       activeModelId,
 
+      widgets,
+      statusItems,
       composerText,
       setComposerText,
       composerAttachments,
@@ -1178,7 +1381,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setDrawerWidth,
       drawerTab,
       diffMode,
-      connectionState,subscribedId,
+      connectionState,
+      subscribedId,
       reconnectBanner,
       health,
       metrics,
@@ -1203,6 +1407,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       streamingStatus,
       activeThinkingLevel,
       activeModelId,
+      widgets,
+      statusItems,
       composerText,
       composerAttachments,
       draftBySession,

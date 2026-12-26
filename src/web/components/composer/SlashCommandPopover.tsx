@@ -1,7 +1,7 @@
 "use client";
 
-import {useApp} from "../../state/AppProvider";
-import { useEffect, useMemo,useState } from "react";
+import { useApp } from "../../state/AppProvider";
+import { useEffect, useMemo, useState } from "react";
 
 import type { SlashCommandItem } from "@shared/index";
 
@@ -37,27 +37,34 @@ export function SlashCommandPopover({
   onItemsChange,
   onSelect,
 }: SlashCommandPopoverProps) {
-  const {transport,activeSessionId}=useApp();
-  const [commands,setCommands]=useState(BUILTIN_SLASH_COMMANDS);
-  useEffect(()=>{
+  const { transport, activeSessionId } = useApp();
+  const [commands, setCommands] = useState(BUILTIN_SLASH_COMMANDS);
+  useEffect(() => {
     setCommands(BUILTIN_SLASH_COMMANDS);
-    if(!activeSessionId||!transport)return;
-    const requestId=crypto.randomUUID();
-    const off=transport.onMessage(m=>{
-      if(m.type!=="commandResult"||m.requestId!==requestId||!m.success)return;
-      const items=(m.data as {commands?:SlashCommandItem[]})?.commands??[];
-      setCommands([...BUILTIN_SLASH_COMMANDS,...items.map(item=>({...item,name:item.name.replace(/^\//,""),description:item.description??""}))]);
+    if (!activeSessionId || !transport) return;
+    const requestId = crypto.randomUUID();
+    const off = transport.onMessage((m) => {
+      if (m.type !== "commandResult" || m.requestId !== requestId || !m.success) return;
+      const items = (m.data as { commands?: SlashCommandItem[] })?.commands ?? [];
+      setCommands([
+        ...BUILTIN_SLASH_COMMANDS,
+        ...items.map((item) => ({
+          ...item,
+          name: item.name.replace(/^\//, ""),
+          description: item.description ?? "",
+        })),
+      ]);
     });
-    transport.send({type:"getCommands",sessionId:activeSessionId,requestId});
-    return off
-  },[transport,activeSessionId]);
+    transport.send({ type: "getCommands", sessionId: activeSessionId, requestId });
+    return off;
+  }, [transport, activeSessionId]);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return commands;
     return commands.filter(
       (item) => item.name.toLowerCase().includes(q) || item.description.toLowerCase().includes(q),
     );
-  }, [query,commands]);
+  }, [query, commands]);
 
   useEffect(() => {
     onItemsChange?.(filtered);

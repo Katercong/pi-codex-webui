@@ -38,8 +38,6 @@ import type { ConnectionState, SystemMetrics } from "@shared/index";
 /* -------------------------------------------------------------------------- */
 
 export interface CodexTransport {
-
-
   /* ------------------------------ 生命周期 ------------------------------ */
 
   /** 建立连接。 */
@@ -74,7 +72,12 @@ export interface CodexTransport {
 
   /* ------------------------------ 会话 ------------------------------ */
 
-  listSessions(params?: { cwd?: string; q?: string; limit?: number; offset?: number }): Promise<SessionSummary[]>;
+  listSessions(params?: {
+    cwd?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<SessionSummary[]>;
   createSession(body: CreateSessionRequest): Promise<SessionSummary>;
   getSessionHistory(sessionId: string): Promise<SessionHistoryResponse>;
   forkSession(sessionId: string, body: ForkSessionRequest): Promise<SessionMutationResponse>;
@@ -96,7 +99,7 @@ export interface CodexTransport {
 
   /* ------------------------------ 文件系统 ------------------------------ */
 
-  listFsTree(cwd: string, rel?: string, offset?:number): Promise<FsTreeResponse>;
+  listFsTree(cwd: string, rel?: string, offset?: number): Promise<FsTreeResponse>;
   searchFs(cwd: string, q: string): Promise<FsSearchResponse>;
   readFsFile(cwd: string, rel: string): Promise<FsFilePreviewResponse>;
   /** 构造可直接用于 <img src> 的原始文件地址。 */
@@ -122,9 +125,8 @@ export interface CodexTransport {
   ): Promise<{ handled: boolean }>;
 
   /** 扩展 / MCP / 技能 条目列表。 */
-  listExtensions(cwd?:string): Promise<ExtensionItem[]>;
-  manage<T>(path:string,data:unknown):Promise<T>;
-
+  listExtensions(cwd?: string): Promise<ExtensionItem[]>;
+  manage<T>(path: string, data: unknown): Promise<T>;
 
   /** 定时任务列表。 */
   listSchedules(): Promise<ScheduledTask[]>;

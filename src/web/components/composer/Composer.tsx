@@ -129,12 +129,7 @@ function detectTrigger(text: string, caret: number): TriggerMatch | null {
   return null;
 }
 
-export function Composer({
-  onOpenModelManager,
-  aboveWidgets,
-  belowWidgets,
-  statusItems,
-}: ComposerProps) {
+export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statusItems }: ComposerProps) {
   const {
     activeSession,
     streamingStatus,
@@ -180,10 +175,7 @@ export function Composer({
   const thinkingLevel = normalizeThinkingLevel(activeThinkingLevel);
   const hasPayload = composerText.trim().length > 0 || composerAttachments.length > 0;
 
-  const trigger = useMemo(
-    () => detectTrigger(composerText, caretPos),
-    [composerText, caretPos],
-  );
+  const trigger = useMemo(() => detectTrigger(composerText, caretPos), [composerText, caretPos]);
 
   useEffect(() => {
     setPopoverIndex(0);
@@ -246,7 +238,10 @@ export function Composer({
 
   const processFiles = useCallback(
     async (files: FileList | File[]) => {
-      if(!activeModel?.input.includes("image")){pushToast("当前模型未声明图片输入能力","warn");return;}
+      if (!activeModel?.input.includes("image")) {
+        pushToast("当前模型未声明图片输入能力", "warn");
+        return;
+      }
       const list = Array.from(files);
       for (const file of list) {
         if (!file.type.startsWith("image/")) continue;
@@ -262,7 +257,7 @@ export function Composer({
         }
       }
     },
-    [addAttachment, pushToast,activeModel],
+    [addAttachment, pushToast, activeModel],
   );
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -363,11 +358,14 @@ export function Composer({
   const dispatchSend = useCallback(
     (behavior?: "steer" | "followUp") => {
       if (!hasPayload) return;
-      if(composerAttachments.length&&!activeModel?.input.includes("image")){pushToast("请换用支持图片的模型","warn");return;}
+      if (composerAttachments.length && !activeModel?.input.includes("image")) {
+        pushToast("请换用支持图片的模型", "warn");
+        return;
+      }
       const images: ImageAttachment[] = composerAttachments.map((item) => item.attachment);
       void sendPrompt(composerText, images, behavior);
     },
-    [hasPayload, composerAttachments, composerText, sendPrompt,activeModel,pushToast],
+    [hasPayload, composerAttachments, composerText, sendPrompt, activeModel, pushToast],
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -439,8 +437,7 @@ export function Composer({
   };
 
   const hasBelowStrip =
-    (belowWidgets && belowWidgets.length > 0) ||
-    (statusItems && Object.keys(statusItems).length > 0);
+    (belowWidgets && belowWidgets.length > 0) || (statusItems && Object.keys(statusItems).length > 0);
 
   return (
     <div className="composer-area" ref={rootRef}>
@@ -497,7 +494,9 @@ export function Composer({
           ref={textareaRef}
           className="composer-textarea scroll-thin"
           value={composerText}
-          placeholder={isStreaming ? "输入插话引导或排队下一条消息…" : "输入消息，使用 @ 引用文件或 / 调用命令"}
+          placeholder={
+            isStreaming ? "输入插话引导或排队下一条消息…" : "输入消息，使用 @ 引用文件或 / 调用命令"
+          }
           rows={1}
           aria-label="消息输入框"
           onChange={(event) => {
@@ -512,14 +511,7 @@ export function Composer({
           onCompositionEnd={() => setIsComposing(false)}
         />
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          multiple
-          hidden
-          onChange={handleFileChange}
-        />
+        <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={handleFileChange} />
 
         <div className="composer-bar">
           <div className="composer-bar-left">
@@ -606,7 +598,9 @@ export function Composer({
                 <span className="mt-pill-model">{activeModel?.name ?? effectiveModelId ?? "Model"}</span>
                 {(!activeModel || activeModel.reasoning) && (
                   <>
-                    <span className="mt-pill-sep" aria-hidden="true">·</span>
+                    <span className="mt-pill-sep" aria-hidden="true">
+                      ·
+                    </span>
                     <span className="mt-pill-thinking">{THINKING_LABEL[thinkingLevel]}</span>
                   </>
                 )}

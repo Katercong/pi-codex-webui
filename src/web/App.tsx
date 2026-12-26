@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 
-
-
 import { AppProvider, useApp } from "./state/AppProvider";
 import { AppShell } from "./components/AppShell";
 import { Sidebar } from "./components/sidebar";
@@ -24,6 +22,8 @@ function Workbench() {
     sidebarOpen,
     setSidebarOpen,
     activeSessionId,
+    widgets,
+    statusItems,
     pendingUi,
     lightbox,
     refreshProviders,
@@ -38,8 +38,12 @@ function Workbench() {
   const [schedulesOpen, setSchedulesOpen] = useState(false);
   const [modelManagerOpen, setModelManagerOpen] = useState(false);
   const [workerLimitOpen, setWorkerLimitOpen] = useState(false);
+  useEffect(() => {
+    const show = () => setWorkerLimitOpen(true);
+    window.addEventListener("workerLimit", show);
+    return () => window.removeEventListener("workerLimit", show);
+  }, []);
   const [extUiOpen, setExtUiOpen] = useState(false);
-
 
   const activeExtUiRequest = pendingUi[0] ?? null;
 
@@ -48,9 +52,11 @@ function Workbench() {
     setModelManagerOpen(true);
   }, [refreshProviders]);
 
-  const openExtUi=useCallback(()=>setExtUiOpen(true),[]);
-  const closeExtUi=useCallback(()=>setExtUiOpen(false),[]);
-  useEffect(()=>{setExtUiOpen(pendingUi.length>0)},[activeSessionId,pendingUi.length]);
+  const openExtUi = useCallback(() => setExtUiOpen(true), []);
+  const closeExtUi = useCallback(() => setExtUiOpen(false), []);
+  useEffect(() => {
+    setExtUiOpen(pendingUi.length > 0);
+  }, [activeSessionId, pendingUi.length]);
 
   /* 全局快捷键：Alt+N 新建会话、Ctrl/Cmd+K 搜索、Escape 分层收起。 */
   useEffect(() => {
@@ -148,7 +154,18 @@ function Workbench() {
           onOpenModelManager={openModelManager}
           onOpenExtUi={openExtUi}
           bannerSlot={<ReconnectBanner />}
-          composerSlot={<Composer onOpenModelManager={openModelManager} />}
+          composerSlot={
+            <Composer
+              onOpenModelManager={openModelManager}
+              statusItems={statusItems}
+              aboveWidgets={Object.values(widgets)
+                .filter((w) => w.placement === "aboveEditor")
+                .map((w) => w.lines)}
+              belowWidgets={Object.values(widgets)
+                .filter((w) => w.placement === "belowEditor")
+                .map((w) => w.lines)}
+            />
+          }
         />
       </AppShell>
 

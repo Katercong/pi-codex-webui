@@ -51,12 +51,17 @@ export function AppShell({ sidebar, drawer, children, showTopbar = true }: AppSh
     metrics,
   } = useApp();
 
-  useEffect(()=>{
-    const mobile=matchMedia("(max-width: 960px)");
-    const close=()=>{if(mobile.matches){setDrawerOpen(false);setSidebarOpen(false)}};
-    mobile.addEventListener("change",close);
-    return ()=>mobile.removeEventListener("change",close)
-  },[setDrawerOpen,setSidebarOpen]);
+  useEffect(() => {
+    const mobile = matchMedia("(max-width: 960px)");
+    const close = () => {
+      if (mobile.matches) {
+        setDrawerOpen(false);
+        setSidebarOpen(false);
+      }
+    };
+    mobile.addEventListener("change", close);
+    return () => mobile.removeEventListener("change", close);
+  }, [setDrawerOpen, setSidebarOpen]);
   const [resizing, setResizing] = useState(false);
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
@@ -165,7 +170,6 @@ export function AppShell({ sidebar, drawer, children, showTopbar = true }: AppSh
               {activeSession && <span className="shell-topbar-cwd">{activeSession.cwd}</span>}
             </div>
             <div className="shell-topbar-right">
-
               <span className="text-btn" title="连接状态">
                 <span className={`status-dot${connectionState === "reconnecting" ? " running" : ""}`} />
                 <span className="tnum">{connectionLabel}</span>

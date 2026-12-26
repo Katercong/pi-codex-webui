@@ -138,19 +138,35 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
     setFormError(null);
   }, []);
 
-  const [checks,setChecks]=useState<Record<string,string>>({});
-  const [testing,setTesting]=useState(false);
-  async function infer(provider:MaskedProviderConfig,ids:string[]){
-    if(!window.confirm("将调用 "+ids.length+" 个模型进行短对话，可能产生费用。继续吗？"))return;
+  const [checks, setChecks] = useState<Record<string, string>>({});
+  const [testing, setTesting] = useState(false);
+  async function infer(provider: MaskedProviderConfig, ids: string[]) {
+    if (!window.confirm("将调用 " + ids.length + " 个模型进行短对话，可能产生费用。继续吗？")) return;
     setTesting(true);
-    try{
-      for(const id of ids){
-        const key=provider.id+"/"+id;
-        setChecks(p=>({...p,[key]:"测试中…"}));
-        const result=await transport.probeProvider({providerId:provider.id,baseUrl:provider.baseUrl,protocol:provider.protocol,modelId:id}).catch(()=>null);
-        setChecks(p=>({...p,[key]:result?(result.ok?"✓ "+result.latencyMs+" ms":(result.statusCode??"")+" "+result.message):"测试失败"}));
+    try {
+      for (const id of ids) {
+        const key = provider.id + "/" + id;
+        setChecks((p) => ({ ...p, [key]: "测试中…" }));
+        const result = await transport
+          .probeProvider({
+            providerId: provider.id,
+            baseUrl: provider.baseUrl,
+            protocol: provider.protocol,
+            modelId: id,
+          })
+          .catch(() => null);
+        setChecks((p) => ({
+          ...p,
+          [key]: result
+            ? result.ok
+              ? "✓ " + result.latencyMs + " ms"
+              : (result.statusCode ?? "") + " " + result.message
+            : "测试失败",
+        }));
       }
-    } finally {setTesting(false)}
+    } finally {
+      setTesting(false);
+    }
   }
   const handleProbe = useCallback(
     async (provider: MaskedProviderConfig) => {
@@ -496,11 +512,28 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
 
                     {provider.models.length > 0 && (
                       <div className="ov-chips">
-                        <button className="text-btn bordered" disabled={testing} onClick={()=>void infer(provider,provider.models.map(m=>m.id))}>测试全部模型</button>
+                        <button
+                          className="text-btn bordered"
+                          disabled={testing}
+                          onClick={() =>
+                            void infer(
+                              provider,
+                              provider.models.map((m) => m.id),
+                            )
+                          }
+                        >
+                          测试全部模型
+                        </button>
                         {provider.models.map((m) => (
                           <span className="ov-badge tnum" key={m.id}>
                             <span>{m.name}</span>
-                            <button className="text-btn" disabled={testing} onClick={()=>void infer(provider,[m.id])}>{checks[provider.id+"/"+m.id]??"测试推理"}</button>
+                            <button
+                              className="text-btn"
+                              disabled={testing}
+                              onClick={() => void infer(provider, [m.id])}
+                            >
+                              {checks[provider.id + "/" + m.id] ?? "测试推理"}
+                            </button>
                             {m.contextWindow ? <span>{Math.round(m.contextWindow / 1000)}K</span> : null}
                           </span>
                         ))}
@@ -515,7 +548,8 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
                           <>
                             <div className="ov-section-head">
                               <span className="ov-label">
-                                发现模型（<span className="tnum">{discoverState.response.models.length}</span>）
+                                发现模型（<span className="tnum">{discoverState.response.models.length}</span>
+                                ）
                               </span>
                               <button
                                 className="text-btn primary"
@@ -558,9 +592,7 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
                             ))}
                           </>
                         ) : (
-                          <p className="ov-hint">
-                            {discoverState.response?.message ?? "暂无可导入的新模型"}
-                          </p>
+                          <p className="ov-hint">{discoverState.response?.message ?? "暂无可导入的新模型"}</p>
                         )}
                       </div>
                     )}
@@ -658,9 +690,7 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
                     value={clearApiKey ? "" : apiKey}
                     disabled={clearApiKey}
                     autoComplete="new-password"
-                    placeholder={
-                      editorMode === "edit" ? "留空保留当前密钥" : "输入密钥（本地服务可留空）"
-                    }
+                    placeholder={editorMode === "edit" ? "留空保留当前密钥" : "输入密钥（本地服务可留空）"}
                     onChange={(event) => {
                       setApiKey(event.target.value);
                       if (formError) setFormError(null);
@@ -744,9 +774,7 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
                         value={modelDraft.id}
                         placeholder="例如 gpt-5.4"
                         spellCheck={false}
-                        onChange={(event) =>
-                          setModelDraft((prev) => ({ ...prev, id: event.target.value }))
-                        }
+                        onChange={(event) => setModelDraft((prev) => ({ ...prev, id: event.target.value }))}
                       />
                     </div>
                     <div className="ov-field">
@@ -759,9 +787,7 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
                         type="text"
                         value={modelDraft.name}
                         placeholder="例如 GPT-5.4"
-                        onChange={(event) =>
-                          setModelDraft((prev) => ({ ...prev, name: event.target.value }))
-                        }
+                        onChange={(event) => setModelDraft((prev) => ({ ...prev, name: event.target.value }))}
                       />
                     </div>
                   </div>
@@ -804,36 +830,26 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
                       <button
                         type="button"
                         className={`ov-chip${modelDraft.reasoning ? " is-active" : ""}`}
-                        onClick={() =>
-                          setModelDraft((prev) => ({ ...prev, reasoning: !prev.reasoning }))
-                        }
+                        onClick={() => setModelDraft((prev) => ({ ...prev, reasoning: !prev.reasoning }))}
                       >
                         支持推理
                       </button>
                       <button
                         type="button"
                         className={`ov-chip${modelDraft.textInput ? " is-active" : ""}`}
-                        onClick={() =>
-                          setModelDraft((prev) => ({ ...prev, textInput: !prev.textInput }))
-                        }
+                        onClick={() => setModelDraft((prev) => ({ ...prev, textInput: !prev.textInput }))}
                       >
                         文本输入
                       </button>
                       <button
                         type="button"
                         className={`ov-chip${modelDraft.imageInput ? " is-active" : ""}`}
-                        onClick={() =>
-                          setModelDraft((prev) => ({ ...prev, imageInput: !prev.imageInput }))
-                        }
+                        onClick={() => setModelDraft((prev) => ({ ...prev, imageInput: !prev.imageInput }))}
                       >
                         图像输入
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      className="text-btn bordered"
-                      onClick={handleSaveModelDraft}
-                    >
+                    <button type="button" className="text-btn bordered" onClick={handleSaveModelDraft}>
                       <IconPlus />
                       <span>{editingModelIndex !== null ? "更新模型" : "添加模型"}</span>
                     </button>

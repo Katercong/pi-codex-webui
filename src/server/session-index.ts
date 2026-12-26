@@ -10,7 +10,6 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
   CreateSessionRequest,
-
   ScheduledTask,
   ScheduleFrequency,
   SessionSummary,
@@ -55,7 +54,7 @@ interface DirSignatureRow {
 }
 
 interface ScheduleRow {
-  writable:number;
+  writable: number;
   id: string;
   name: string;
   prompt: string;
@@ -111,17 +110,14 @@ function toScheduledTask(row: ScheduleRow): ScheduledTask {
     intervalMinutes: row.interval_minutes,
     runAt: row.run_at,
     enabled: row.enabled !== 0,
-    writable:!!row.writable,
+    writable: !!row.writable,
     nextRunAt: row.next_run_at,
     lastRunAt: row.last_run_at,
   };
 }
 
 export function computeNextRunAt(
-  task: Pick<
-    ScheduledTask,
-    "frequency" | "timeOfDay" | "weekday" | "intervalMinutes" | "runAt" | "enabled"
-  >,
+  task: Pick<ScheduledTask, "frequency" | "timeOfDay" | "weekday" | "intervalMinutes" | "runAt" | "enabled">,
   now: Date = new Date(),
 ): string | null {
   if (!task.enabled) {
@@ -138,9 +134,7 @@ export function computeNextRunAt(
 
   if (task.frequency === "interval") {
     const mins =
-      typeof task.intervalMinutes === "number" && task.intervalMinutes > 0
-        ? task.intervalMinutes
-        : 60;
+      typeof task.intervalMinutes === "number" && task.intervalMinutes > 0 ? task.intervalMinutes : 60;
     return new Date(now.getTime() + mins * 60_000).toISOString();
   }
 
@@ -148,10 +142,10 @@ export function computeNextRunAt(
   const hour = Math.min(23, Math.max(0, Number.parseInt(hhRaw ?? "9", 10) || 0));
   const minute = Math.min(59, Math.max(0, Number.parseInt(mmRaw ?? "0", 10) || 0));
 
-  const candidate = new Date(now.getTime()+8*3600000);
-  candidate.setUTCHours(hour,minute,0,0);
-  const weekday=candidate.getUTCDay();
-  candidate.setTime(candidate.getTime()-8*3600000);
+  const candidate = new Date(now.getTime() + 8 * 3600000);
+  candidate.setUTCHours(hour, minute, 0, 0);
+  const weekday = candidate.getUTCDay();
+  candidate.setTime(candidate.getTime() - 8 * 3600000);
 
   if (task.frequency === "daily") {
     if (candidate.getTime() <= now.getTime()) {
@@ -162,9 +156,7 @@ export function computeNextRunAt(
 
   if (task.frequency === "weekly") {
     const targetWeekday =
-      typeof task.weekday === "number" && task.weekday >= 0 && task.weekday <= 6
-        ? task.weekday
-        : 1;
+      typeof task.weekday === "number" && task.weekday >= 0 && task.weekday <= 6 ? task.weekday : 1;
     const currentWeekday = weekday;
     let deltaDays = (targetWeekday - currentWeekday + 7) % 7;
     if (deltaDays === 0 && candidate.getTime() <= now.getTime()) {
@@ -184,12 +176,15 @@ export class SessionIndex {
     fsSync.mkdirSync(this.agentDir, { recursive: true });
     const dbPath = path.join(this.agentDir, "pi-codex-webui.sqlite");
     this.db = new DatabaseSync(dbPath);
+    if (process.platform !== "win32") fsSync.chmodSync(dbPath, 0o600);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     this.initSchema();
     if (!this.db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='search_text'").get()) {
-      this.db.exec("BEGIN; ALTER TABLE sessions ADD COLUMN search_text TEXT NOT NULL DEFAULT ''; DELETE FROM dir_signatures; UPDATE sessions SET mtime_ms=-1; PRAGMA user_version=1; COMMIT");
+      this.db.exec(
+        "BEGIN; ALTER TABLE sessions ADD COLUMN search_text TEXT NOT NULL DEFAULT ''; DELETE FROM dir_signatures; UPDATE sessions SET mtime_ms=-1; PRAGMA user_version=1; COMMIT",
+      );
     }
-    if(!this.db.prepare("SELECT 1 FROM pragma_table_info('schedules') WHERE name='writable'").get()){
+    if (!this.db.prepare("SELECT 1 FROM pragma_table_info('schedules') WHERE name='writable'").get()) {
       this.db.exec(`BEGIN;
         ALTER TABLE schedules ADD COLUMN writable INTEGER NOT NULL DEFAULT 0;
         DELETE FROM schedules WHERE id='sched-daily-check' AND workspace_path='' AND name='每日变更巡检' AND prompt='汇总当前工作区未提交的 Git 变更并给出整理建议' AND frequency='daily' AND time_of_day='09:30' AND enabled=0 AND last_run_at IS NULL;
@@ -197,7 +192,7 @@ export class SessionIndex {
         CREATE TABLE runs (task TEXT, slot TEXT, started TEXT, status TEXT, sessionId TEXT, PRIMARY KEY(task,slot));
         PRAGMA user_version=2; COMMIT`);
     }
-    if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='extensions_state'").get()){
+    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='extensions_state'").get()) {
       this.db.exec(`DELETE FROM extensions_state WHERE enabled=1 AND (id,group_name,name,description) IN (
         ('ext-git-guard','ext','Git 变更追踪','自动记录工作区改动与 Diff 状态'),
         ('mcp-workspace-fs','mcp','工作区文件服务','提供目录浏览与快速检索能力'),
@@ -264,7 +259,8 @@ export class SessionIndex {
     if (entry.cwd.trim()) {
       const normalizedCwd = path.resolve(entry.cwd);
       this.db
-        .prepare(`
+        .prepare(
+          `
           INSERT INTO workspaces (path, name, last_updated_at, created_at)
           VALUES (?, ?, ?, ?)
           ON CONFLICT(path) DO UPDATE SET
@@ -273,18 +269,15 @@ export class SessionIndex {
               THEN excluded.last_updated_at
               ELSE workspaces.last_updated_at
             END
-        `)
-        .run(
-          normalizedCwd,
-          deriveWorkspaceName(normalizedCwd),
-          entry.updatedAt,
-          entry.createdAt,
-        );
+        `,
+        )
+        .run(normalizedCwd, deriveWorkspaceName(normalizedCwd), entry.updatedAt, entry.createdAt);
     }
 
     const storedCwd = entry.cwd.trim() ? path.resolve(entry.cwd) : "";
     this.db
-      .prepare(`
+      .prepare(
+        `
         INSERT INTO sessions (
           id, file_path, cwd, title, parent_session, created_at, updated_at,
           mtime_ms, file_size, message_count, last_model, last_thinking_level, search_text
@@ -301,7 +294,8 @@ export class SessionIndex {
           message_count = excluded.message_count,
           last_model = excluded.last_model,
           last_thinking_level = excluded.last_thinking_level, search_text = excluded.search_text
-      `)
+      `,
+      )
       .run(
         entry.id,
         entry.filePath,
@@ -314,7 +308,8 @@ export class SessionIndex {
         entry.fileSize,
         entry.messageCount,
         entry.lastModel,
-        entry.lastThinkingLevel,entry.searchText,
+        entry.lastThinkingLevel,
+        entry.searchText,
       );
   }
 
@@ -354,10 +349,7 @@ export class SessionIndex {
       }
     }
 
-    const existingSessionsByPath = new Map<
-      string,
-      { id: string; mtime_ms: number; file_size: number }
-    >();
+    const existingSessionsByPath = new Map<string, { id: string; mtime_ms: number; file_size: number }>();
     const allExistingRows = this.db
       .prepare("SELECT id, file_path, mtime_ms, file_size FROM sessions")
       .all() as unknown as { id: string; file_path: string; mtime_ms: number; file_size: number }[];
@@ -402,11 +394,7 @@ export class SessionIndex {
 
       const fileCount = jsonlFiles.length;
       const prevSig = existingSigs.get(dirPath);
-      if (
-        prevSig &&
-        prevSig.file_count === fileCount &&
-        prevSig.max_mtime_ms === maxMtimeMs
-      ) {
+      if (prevSig && prevSig.file_count === fileCount && prevSig.max_mtime_ms === maxMtimeMs) {
         continue;
       }
 
@@ -414,11 +402,7 @@ export class SessionIndex {
 
       for (const fileInfo of jsonlFiles) {
         const cached = existingSessionsByPath.get(fileInfo.filePath);
-        if (
-          cached &&
-          cached.mtime_ms === fileInfo.mtimeMs &&
-          cached.file_size === fileInfo.fileSize
-        ) {
+        if (cached && cached.mtime_ms === fileInfo.mtimeMs && cached.file_size === fileInfo.fileSize) {
           continue;
         }
         const entry = await readSessionIndexEntry(fileInfo.filePath);
@@ -454,7 +438,8 @@ export class SessionIndex {
   listWorkspaces(q?: string): WorkspaceSummary[] {
     const query = q?.trim().toLowerCase() ?? "";
     const rows = this.db
-      .prepare(`
+      .prepare(
+        `
         SELECT
           w.path AS path,
           w.name AS name,
@@ -465,16 +450,13 @@ export class SessionIndex {
         WHERE w.path NOT IN (SELECT path FROM hidden_workspaces)
         GROUP BY w.path
         ORDER BY COALESCE(MAX(s.updated_at), w.last_updated_at, w.created_at) DESC
-      `)
+      `,
+      )
       .all() as unknown as WorkspaceRow[];
 
     const result: WorkspaceSummary[] = [];
     for (const row of rows) {
-      if (
-        query &&
-        !row.path.toLowerCase().includes(query) &&
-        !row.name.toLowerCase().includes(query)
-      ) {
+      if (query && !row.path.toLowerCase().includes(query) && !row.name.toLowerCase().includes(query)) {
         continue;
       }
       result.push({
@@ -487,7 +469,7 @@ export class SessionIndex {
     return result;
   }
 
-  hideWorkspace(root:string){
+  hideWorkspace(root: string) {
     this.db.prepare("INSERT OR IGNORE INTO hidden_workspaces VALUES(?)").run(root);
   }
 
@@ -498,15 +480,18 @@ export class SessionIndex {
     const nowIso = new Date().toISOString();
 
     this.db
-      .prepare(`
+      .prepare(
+        `
         INSERT INTO workspaces (path, name, last_updated_at, created_at)
         VALUES (?, ?, NULL, ?)
         ON CONFLICT(path) DO UPDATE SET name = excluded.name
-      `)
+      `,
+      )
       .run(normalized, name, nowIso);
 
     const row = this.db
-      .prepare(`
+      .prepare(
+        `
         SELECT
           w.path AS path,
           w.name AS name,
@@ -516,7 +501,8 @@ export class SessionIndex {
         LEFT JOIN sessions s ON s.cwd = w.path
         WHERE w.path = ?
         GROUP BY w.path
-      `)
+      `,
+      )
       .get(normalized) as WorkspaceRow | undefined;
 
     return {
@@ -527,12 +513,7 @@ export class SessionIndex {
     };
   }
 
-  listSessions(params?: {
-    cwd?: string;
-    q?: string;
-    limit?: number;
-    offset?: number;
-  }): SessionSummary[] {
+  listSessions(params?: { cwd?: string; q?: string; limit?: number; offset?: number }): SessionSummary[] {
     const conditions: string[] = ["cwd NOT IN (SELECT path FROM hidden_workspaces)"];
     const bindings: (string | number)[] = [];
 
@@ -543,18 +524,19 @@ export class SessionIndex {
 
     if (params?.q?.trim()) {
       const pattern = `%${params.q.trim().toLowerCase()}%`;
-      conditions.push("(LOWER(title) LIKE ? OR LOWER(cwd) LIKE ? OR LOWER(id) LIKE ? OR instr(search_text, ?) > 0)");
-      bindings.push(pattern, pattern, pattern,params.q.trim().toLowerCase());
+      conditions.push(
+        "(LOWER(title) LIKE ? OR LOWER(cwd) LIKE ? OR LOWER(id) LIKE ? OR instr(search_text, ?) > 0)",
+      );
+      bindings.push(pattern, pattern, pattern, params.q.trim().toLowerCase());
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
-    const limit =
-      typeof params?.limit === "number" && params.limit > 0 ? Math.floor(params.limit) : 200;
-    const offset =
-      typeof params?.offset === "number" && params.offset >= 0 ? Math.floor(params.offset) : 0;
+    const limit = typeof params?.limit === "number" && params.limit > 0 ? Math.floor(params.limit) : 200;
+    const offset = typeof params?.offset === "number" && params.offset >= 0 ? Math.floor(params.offset) : 0;
 
     const rows = this.db
-      .prepare(`
+      .prepare(
+        `
         SELECT
           id, file_path, cwd, title, parent_session, created_at, updated_at,
           mtime_ms, file_size, message_count, last_model, last_thinking_level
@@ -562,7 +544,8 @@ export class SessionIndex {
         ${whereClause}
         ORDER BY updated_at DESC, mtime_ms DESC
         LIMIT ? OFFSET ?
-      `)
+      `,
+      )
       .all(...bindings, limit, offset) as unknown as SessionRow[];
 
     return rows.map(toSessionSummary);
@@ -570,13 +553,15 @@ export class SessionIndex {
 
   getSession(id: string): SessionSummary | null {
     const row = this.db
-      .prepare(`
+      .prepare(
+        `
         SELECT
           id, file_path, cwd, title, parent_session, created_at, updated_at,
           mtime_ms, file_size, message_count, last_model, last_thinking_level
         FROM sessions
         WHERE id = ?
-      `)
+      `,
+      )
       .get(id) as SessionRow | undefined;
 
     return row ? toSessionSummary(row) : null;
@@ -595,11 +580,11 @@ export class SessionIndex {
     return this.getSession(entry.id)!;
   }
 
-  async refreshSession(id:string) {
-    const old=this.getSession(id);
+  async refreshSession(id: string) {
+    const old = this.getSession(id);
     if (!old) return null;
-    const entry=await readSessionIndexEntry(old.filePath);
-    if(!entry || !this.getSession(id)) return null;
+    const entry = await readSessionIndexEntry(old.filePath);
+    if (!entry || !this.getSession(id)) return null;
     this.upsertSessionEntry(entry);
     return this.getSession(id);
   }
@@ -688,61 +673,93 @@ export class SessionIndex {
       }
     }
     this.db
-      .prepare(`
+      .prepare(
+        `
         INSERT INTO dir_signatures (dir_path, file_count, max_mtime_ms, updated_at)
         VALUES (?, ?, ?, ?)
         ON CONFLICT(dir_path) DO UPDATE SET
           file_count = excluded.file_count,
           max_mtime_ms = excluded.max_mtime_ms,
           updated_at = excluded.updated_at
-      `)
+      `,
+      )
       .run(dirPath, fileCount, maxMtimeMs, new Date().toISOString());
+  }
+
+  dueSchedules(): ScheduledTask[] {
+    return (
+      this.db
+        .prepare("SELECT * FROM schedules WHERE enabled=1 AND next_run_at<=? ORDER BY next_run_at")
+        .all(new Date().toISOString()) as unknown as ScheduleRow[]
+    ).map(toScheduledTask);
   }
 
   listSchedules(): ScheduledTask[] {
     const rows = this.db
-      .prepare(`
+      .prepare(
+        `
         SELECT
           id, name, prompt, workspace_path, frequency, time_of_day,
           weekday, interval_minutes, run_at, enabled, next_run_at, last_run_at,writable
         FROM schedules
         ORDER BY created_at DESC
-      `)
+      `,
+      )
       .all() as unknown as ScheduleRow[];
-    const history=this.db.prepare("SELECT started,status,sessionId FROM runs WHERE task=? ORDER BY started DESC LIMIT 20");
-    return rows.map(r=>({...toScheduledTask(r),runs:history.all(r.id) as unknown as ScheduledTask["runs"]}));
+    const history = this.db.prepare(
+      "SELECT started,status,sessionId FROM runs WHERE task=? ORDER BY started DESC LIMIT 20",
+    );
+    return rows.map((r) => ({
+      ...toScheduledTask(r),
+      runs: history.all(r.id) as unknown as ScheduledTask["runs"],
+    }));
   }
 
-  claim(task:ScheduledTask,manual=false){
-    const now=new Date(), started=now.toISOString(),slot=manual?randomUUID():task.nextRunAt;
-    if(!slot || !manual && slot>started)return null;
+  claim(task: ScheduledTask, manual = false) {
+    const now = new Date(),
+      started = now.toISOString(),
+      slot = manual ? randomUUID() : task.nextRunAt;
+    if (!slot || (!manual && slot > started)) return null;
     this.db.exec("BEGIN IMMEDIATE");
-    try{
-      if(this.db.prepare("SELECT 1 FROM runs WHERE task=? AND (slot=? OR status='执行中')").get(task.id,slot)){
-        this.db.exec("ROLLBACK");return null;
+    try {
+      if (
+        this.db.prepare("SELECT 1 FROM runs WHERE task=? AND (slot=? OR status='执行中')").get(task.id, slot)
+      ) {
+        this.db.exec("ROLLBACK");
+        return null;
       }
-      const missed=!manual&&task.frequency==="once"&&now.getTime()-Date.parse(slot)>30000;
-      const next=manual?task.nextRunAt:task.frequency==="once"?null:computeNextRunAt(task,now);
-      const info=this.db.prepare("UPDATE schedules SET last_run_at=?,next_run_at=?,enabled=? WHERE id=? AND next_run_at IS ?").run(started,next,manual?Number(task.enabled):Number(!!next),task.id,task.nextRunAt);
-      if(!info.changes){this.db.exec("ROLLBACK");return null}
-      this.db.prepare("INSERT INTO runs VALUES(?,?,?,?,NULL)").run(task.id,slot,started,missed?"已错过":"执行中");
+      const missed = !manual && task.frequency === "once" && now.getTime() - Date.parse(slot) > 30000;
+      const next = manual ? task.nextRunAt : task.frequency === "once" ? null : computeNextRunAt(task, now);
+      const info = this.db
+        .prepare("UPDATE schedules SET last_run_at=?,next_run_at=?,enabled=? WHERE id=? AND next_run_at IS ?")
+        .run(started, next, manual ? Number(task.enabled) : Number(!!next), task.id, task.nextRunAt);
+      if (!info.changes) {
+        this.db.exec("ROLLBACK");
+        return null;
+      }
+      this.db
+        .prepare("INSERT INTO runs VALUES(?,?,?,?,NULL)")
+        .run(task.id, slot, started, missed ? "已错过" : "执行中");
       this.db.exec("COMMIT");
-      return missed?null:slot;
-    }catch(e){this.db.exec("ROLLBACK");throw e}
+      return missed ? null : slot;
+    } catch (e) {
+      this.db.exec("ROLLBACK");
+      throw e;
+    }
   }
 
-  recordRun(task:string,slot:string,status:string,sessionId?:string){
-    this.db.prepare("UPDATE runs SET status=?,sessionId=COALESCE(?,sessionId) WHERE task=? AND slot=?").run(status,sessionId??null,task,slot);
-
+  recordRun(task: string, slot: string, status: string, sessionId?: string) {
+    this.db
+      .prepare("UPDATE runs SET status=?,sessionId=COALESCE(?,sessionId) WHERE task=? AND slot=?")
+      .run(status, sessionId ?? null, task, slot);
   }
 
-  createSchedule(
-    task: Omit<ScheduledTask, "id" | "nextRunAt" | "lastRunAt">,
-  ): ScheduledTask[] {
-    const id=(task as Partial<ScheduledTask>).id||randomUUID();
+  createSchedule(task: Omit<ScheduledTask, "id" | "nextRunAt" | "lastRunAt">): ScheduledTask[] {
+    const id = (task as Partial<ScheduledTask>).id || randomUUID();
     const nextRunAt = computeNextRunAt(task);
     this.db
-      .prepare(`
+      .prepare(
+        `
         INSERT INTO schedules (
           id, name, prompt, workspace_path, frequency, time_of_day,
           weekday, interval_minutes, run_at, enabled, next_run_at, last_run_at, created_at,writable
@@ -750,7 +767,8 @@ export class SessionIndex {
         ON CONFLICT(id) DO UPDATE SET name=excluded.name,prompt=excluded.prompt,workspace_path=excluded.workspace_path,
         frequency=excluded.frequency,time_of_day=excluded.time_of_day,weekday=excluded.weekday,interval_minutes=excluded.interval_minutes,
         run_at=excluded.run_at,enabled=excluded.enabled,next_run_at=excluded.next_run_at,writable=excluded.writable
-      `)
+      `,
+      )
       .run(
         id,
         task.name.trim(),
@@ -763,20 +781,23 @@ export class SessionIndex {
         task.runAt,
         task.enabled ? 1 : 0,
         nextRunAt,
-        new Date().toISOString(),task.writable===true?1:0,
+        new Date().toISOString(),
+        task.writable === true ? 1 : 0,
       );
     return this.listSchedules();
   }
 
   setScheduleEnabled(id: string, enabled: boolean): ScheduledTask[] {
     const existing = this.db
-      .prepare(`
+      .prepare(
+        `
         SELECT
           id, name, prompt, workspace_path, frequency, time_of_day,
           weekday, interval_minutes, run_at, enabled, next_run_at, last_run_at,writable
         FROM schedules
         WHERE id = ?
-      `)
+      `,
+      )
       .get(id) as ScheduleRow | undefined;
 
     if (existing) {
