@@ -5,9 +5,9 @@ import { useEffect, useCallback, useMemo, useState } from "react";
 import type { SessionSummary } from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
-import { Modal } from "../ui/Modal";
+
 import {
-  IconClose,
+
   IconMoon,
   IconPlus,
   IconSettings,
@@ -25,7 +25,6 @@ export interface SidebarProps {
   onOpenPlugins?: () => void;
   onOpenSchedules?: () => void;
   onOpenModelManager?: () => void;
-  onOpenExtUi?: () => void;
 }
 
 /**
@@ -38,19 +37,8 @@ export function Sidebar({
   onOpenPlugins,
   onOpenSchedules,
   onOpenModelManager,
-  onOpenExtUi,
 }: SidebarProps = {}) {
-  const {
-    setSidebarOpen,
-    toggleTheme,
-    theme, transport,
-    workspaces,
-    sessions,
-    addWorkspace,
-    refreshProviders,
-    extensions,
-    scheduleItems,
-  } = useApp();
+ const {setSidebarOpen,toggleTheme,theme,transport,workspaces,sessions,refreshProviders,extensions,scheduleItems}=useApp();
   const [internalSearchOpen, setInternalSearchOpen] = useState(false);
   const searchOpen = controlledSearchOpen ?? internalSearchOpen;
   const setSearchOpen = useCallback(
@@ -63,8 +51,6 @@ export function Sidebar({
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
-  const [modal, setModal] = useState<SidebarModalKind | null>(null);
-  const [workspaceDraft, setWorkspaceDraft] = useState("");
 
   const query = searchQuery.trim().toLowerCase();
 
@@ -116,22 +102,10 @@ export function Sidebar({
         onOpenModelManager();
         return;
       }
-      setModal(kind);
+
     },
     [onOpenModelManager, onOpenNewSession, onOpenPlugins, onOpenSchedules, refreshProviders],
   );
-  const closeModal = useCallback(() => {
-    setModal(null);
-    setWorkspaceDraft("");
-  }, []);
-
-  const submitWorkspace = useCallback(() => {
-    const path = workspaceDraft.trim();
-    if (!path) return;
-    void addWorkspace(path).catch(()=>{});
-    setWorkspaceDraft("");
-  }, [addWorkspace, workspaceDraft]);
-
   return (
     <>
       <header className="sidebar-head">
@@ -170,7 +144,7 @@ export function Sidebar({
           aria-label="添加工作区目录"
           onClick={() => {
             if (onOpenNewSession) onOpenNewSession();
-            else setModal("new");
+
           }}
         >
           <IconPlus />
@@ -199,7 +173,7 @@ export function Sidebar({
       </div>
 
       <footer className="sidebar-foot">
-        <SystemCapsule onOpenExtUi={onOpenExtUi} />
+        <SystemCapsule />
         <div className="foot-actions">
           <button
             className="text-btn"
@@ -217,7 +191,7 @@ export function Sidebar({
             onClick={() => {
               void refreshProviders();
               if (onOpenModelManager) onOpenModelManager();
-              else setModal("models");
+
             }}
           >
             <IconSettings />
@@ -226,107 +200,7 @@ export function Sidebar({
         </div>
       </footer>
 
-      <Modal
-        open={modal !== null}
-        onClose={closeModal}
-        size="sm"
-        title={
-          modal === "schedules"
-            ? "定时任务"
-            : modal === "extensions"
-              ? "插件与扩展"
-              : modal === "models"
-                ? "模型管理"
-                : "添加工作区"
-        }
-      >
-        <div className="sidebar-modal-body">
-          {modal === "extensions" &&
-            (extensions.length === 0 ? (
-              <p className="sidebar-modal-hint">暂无插件与扩展。</p>
-            ) : (
-              <ul className="mgmt-list">
-                {extensions.map((item) => (
-                  <li className="mgmt-row" key={item.id}>
-                    <div className="mgmt-info">
-                      <div className="mgmt-name">{item.name}</div>
-                      <div className="mgmt-desc">{item.description}</div>
-                    </div>
-                    <span className={`mgmt-state${item.enabled ? " on" : ""}`}>
-                      {item.enabled ? "已启用" : "已停用"}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ))}
-          {modal === "schedules" &&
-            (scheduleItems.length === 0 ? (
-              <p className="sidebar-modal-hint">暂无定时任务。</p>
-            ) : (
-              <ul className="mgmt-list">
-                {scheduleItems.map((item) => (
-                  <li className="mgmt-row" key={item.id}>
-                    <div className="mgmt-info">
-                      <div className="mgmt-name">{item.name}</div>
-                      <div className="mgmt-desc">
-                        {item.workspacePath}
-                        {item.nextRunAt ? `，下次 ${item.nextRunAt.slice(11, 16)}` : ""}
-                      </div>
-                    </div>
-                    <span className={`mgmt-state${item.enabled ? " on" : ""}`}>
-                      {item.enabled ? "已启用" : "已停用"}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ))}
-          {modal === "models" && (
-            <p className="sidebar-modal-hint">模型与 Provider 管理面板将在此展开。</p>
-          )}
-          {modal === "new" && (
-            <>
-              <p className="sidebar-modal-hint">输入工作区目录路径以添加并开始新会话。</p>
-              <div className="search-box">
-                <input
-                  type="text"
-                  value={workspaceDraft}
-                  placeholder="例如 /home/pi/projects/demo"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-label="工作区目录路径"
-                  onChange={(event) => setWorkspaceDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key !== "Enter") return;
-                    event.preventDefault();
-                    submitWorkspace();
-                  }}
-                />
-              </div>
-            </>
-          )}
-        </div>
-        <div className="sidebar-modal-foot">
-          {modal === "new" && (
-            <button
-              className="text-btn primary"
-              type="button"
-              disabled={!workspaceDraft.trim()}
-              onClick={() => {
-                submitWorkspace();
-                closeModal();
-              }}
-            >
-              添加工作区
-            </button>
-          )}
-          {modal !== "new" && (
-            <button className="text-btn bordered" type="button" onClick={closeModal}>
-              <IconClose />
-              <span>关闭</span>
-            </button>
-          )}
-        </div>
-      </Modal>
+
     </>
   );
 }

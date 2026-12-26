@@ -63,8 +63,6 @@ export interface HealthResponse {
   hasConfiguredProvider: boolean;
 }
 
-/** 数据来源模式：可切换的 Mock 契约层或真实服务端。 */
-export type DataMode = "mock" | "live";
 
 /** WebSocket / SSH 隧道连接状态。 */
 export type ConnectionState = "connected" | "reconnecting" | "disconnected";

@@ -117,10 +117,7 @@
   min-width: 0;
 }
 
-.mode-toggle-btn {
-  height: 28px;
-  font-size: var(--text-ui);
-}
+
 
 .ssh-pill {
   display: inline-flex;

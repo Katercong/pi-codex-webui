@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
-import type { ExtensionUiRequest } from "@shared/index";
+
 
 import { AppProvider, useApp } from "./state/AppProvider";
 import { AppShell } from "./components/AppShell";
@@ -18,22 +18,6 @@ import {
   ToastContainer,
   WorkerLimitModal,
 } from "./components/overlays";
-
-const DEMO_EXT_UI_REQUEST: ExtensionUiRequest = {
-  id: "demo-ext-ui-select",
-  method: "select",
-  title: "扩展请求选择索引重建策略",
-  message: "检测到现有会话索引结构需要更新，请选择处理方式。",
-  options: [
-    "重建缓存索引（保留全部原始会话）",
-    "保留旧表并追加迁移列",
-    "取消本次同步",
-  ],
-  placeholder: null,
-  prefill: null,
-  timeoutMs: 30_000,
-  receivedAt: new Date().toISOString(),
-};
 
 function Workbench() {
   const {
@@ -55,35 +39,18 @@ function Workbench() {
   const [modelManagerOpen, setModelManagerOpen] = useState(false);
   const [workerLimitOpen, setWorkerLimitOpen] = useState(false);
   const [extUiOpen, setExtUiOpen] = useState(false);
-  const [demoExtUi, setDemoExtUi] = useState<ExtensionUiRequest | null>(null);
 
-  const activeExtUiRequest = pendingUi[0] ?? demoExtUi;
+
+  const activeExtUiRequest = pendingUi[0] ?? null;
 
   const openModelManager = useCallback(() => {
     void refreshProviders();
     setModelManagerOpen(true);
   }, [refreshProviders]);
 
-  const openExtUi = useCallback(() => {
-    if (pendingUi.length === 0) {
-      setDemoExtUi({ ...DEMO_EXT_UI_REQUEST, id: `demo-ui-${Date.now()}` });
-      pushToast("已触发扩展弹窗演示");
-    } else {
-      setDemoExtUi(null);
-    }
-    setExtUiOpen(true);
-  }, [pendingUi.length, pushToast]);
-
-  const closeExtUi = useCallback(() => {
-    setExtUiOpen(false);
-    setDemoExtUi(null);
-  }, []);
-
-  /* 当切换会话后若没有待处理请求，自动清理旧的演示弹窗。 */
-  useEffect(() => {
-    setDemoExtUi(null);
-    if (pendingUi.length === 0) setExtUiOpen(false);
-  }, [activeSessionId, pendingUi.length]);
+  const openExtUi=useCallback(()=>setExtUiOpen(true),[]);
+  const closeExtUi=useCallback(()=>setExtUiOpen(false),[]);
+  useEffect(()=>{setExtUiOpen(pendingUi.length>0)},[activeSessionId,pendingUi.length]);
 
   /* 全局快捷键：Alt+N 新建会话、Ctrl/Cmd+K 搜索、Escape 分层收起。 */
   useEffect(() => {
@@ -173,7 +140,6 @@ function Workbench() {
             onOpenPlugins={() => setPluginsOpen(true)}
             onOpenSchedules={() => setSchedulesOpen(true)}
             onOpenModelManager={openModelManager}
-            onOpenExtUi={openExtUi}
           />
         }
         drawer={<ReviewDrawer />}

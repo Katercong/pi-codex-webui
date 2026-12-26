@@ -511,3 +511,6 @@ SQLite 版本 2 保存每次执行、权限与独立会话。POST /api/schedules
 
 ### 工作区
 POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确认后递归创建。POST /api/workspaces/browse 返回目录，POST /api/workspaces/remove 只解除注册并隐藏会话，重新注册可恢复。GET /api/fs/tree 支持 offset 分页。
+
+### v0.2.0 前端
+浏览器只使用真实服务，状态栏按 WebSocket 和会话订阅确认显示连接状态。由真实进程驱动工具、命令与交互弹窗。迁移只清理匹配旧预置值的示例记录，不删除用户会话。

@@ -43,12 +43,8 @@ export function formatMemory(bytes: number): string {
 /* 系统胶囊                                                                     */
 /* -------------------------------------------------------------------------- */
 
-export interface SystemCapsuleProps {
-  onOpenExtUi?: () => void;
-}
-
-export function SystemCapsule({ onOpenExtUi }: SystemCapsuleProps = {}) {
-  const { metrics, setTier, simulateReconnect, transport, pushToast, activeSessionId, selectSession } = useApp();
+export function SystemCapsule(){
+  const { metrics, setTier, transport, pushToast, activeSessionId, selectSession } = useApp();
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement | null>(null);
 
@@ -191,32 +187,6 @@ export function SystemCapsule({ onOpenExtUi }: SystemCapsuleProps = {}) {
           )}
         </div>
 
-        <div className="vps-foot-actions">
-          <button
-            className="text-btn bordered"
-            type="button"
-            onClick={() => {
-              simulateReconnect();
-              close();
-            }}
-          >
-            模拟 SSH 重连
-          </button>
-          <button
-            className="text-btn bordered"
-            type="button"
-            onClick={() => {
-              if (onOpenExtUi) {
-                onOpenExtUi();
-              } else {
-                pushToast("扩展弹窗演示已触发");
-              }
-              close();
-            }}
-          >
-            演示扩展弹窗
-          </button>
-        </div>
       </Popover>
     </div>
   );

@@ -14,7 +14,6 @@ import {
 import type {
   ChatMessage,
   ConnectionState,
-  DataMode,
   ExtensionItem,
   ExtensionUiRequest,
   FsFilePreviewResponse,
@@ -32,14 +31,7 @@ import type {
 } from "@shared/index";
 
 import { createLiveTransport } from "../api/liveTransport";
-import { createMockTransport } from "../api/mockTransport";
-import {
-  createTransport,
-  registerTransportFactory,
-  resolveTransportMode,
-  setTransportMode as persistTransportMode,
-  type CodexTransport,
-} from "../api/transport";
+import type {CodexTransport} from "../api/transport";
 import { useTheme, type ResolvedTheme, type ThemePreference } from "./useTheme";
 
 /* -------------------------------------------------------------------------- */
@@ -118,11 +110,9 @@ export interface AppState {
   setDiffMode: (mode: DiffMode) => void;
 
   /* 传输与连接 */
-  mode: DataMode;
+  subscribedId:string|null;
   connectionState: ConnectionState;
   reconnectBanner: string | null;
-  switchMode: (mode: DataMode) => void;
-  simulateReconnect: () => void;
   health: { piAvailable: boolean; version: string } | null;
 
   /* 系统 */
@@ -187,7 +177,6 @@ export interface AppState {
   providers: MaskedProviderConfig[];
   selectedModelId: string | null;
   extensions: ExtensionItem[];
-  toggleExtension: (id: string, enabled: boolean) => Promise<void>;
   scheduleItems: ScheduledTask[];
   refreshProviders: () => Promise<void>;
   refreshExtensions: () => Promise<void>;
@@ -235,11 +224,7 @@ function mergeQueueState(steering: string[], followUp: string[]): QueueEntry[] {
 }
 
 /* -------------------------------------------------------------------------- */
-/* 工厂注册                                                                    */
-/* -------------------------------------------------------------------------- */
 
-registerTransportFactory("mock", () => createMockTransport());
-registerTransportFactory("live", () => createLiveTransport());
 
 /* -------------------------------------------------------------------------- */
 /* Provider                                                                   */
@@ -266,9 +251,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /* ------------------------------ 传输与系统 ------------------------------ */
 
-  const [mode, setMode] = useState<DataMode>(() => resolveTransportMode());
   const [transport, setTransport] = useState<CodexTransport | null>(null);
-  const transportRef = useRef<CodexTransport | null>(null);
+  const [subscribedId,setSubscribedId]=useState<string|null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected");
   const [reconnectBanner, setReconnectBanner] = useState<string | null>(null);
   const [health, setHealth] = useState<{ piAvailable: boolean; version: string } | null>(null);
@@ -333,16 +317,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   /* ------------------------------ 连接初始化 ------------------------------ */
 
   useEffect(() => {
-    const instance = createTransport(mode);
-    transportRef.current = instance;
+    const instance = createLiveTransport();
     setTransport(instance);
 
     const disposeConnection = instance.onConnectionChange((state) => {
-      setConnectionState(state);
+      setConnectionState(state);if(state!=="connected")setSubscribedId(null);
       if (state === "reconnecting") {
         setReconnectBanner("连接中断，正在重连并补发增量事件");
       } else if (state === "connected") {
-        setReconnectBanner((prev) => (prev ? "已恢复连接，状态快照已校准" : prev));
+        setReconnectBanner((prev) => (prev ? "已恢复连接，正在同步" : prev));
         const timer = setTimeout(() => setReconnectBanner(null), 1700);
         return () => clearTimeout(timer);
       }
@@ -358,7 +341,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           instance.listWorkspaces(),
           instance.listSessions(),
           instance.listProviders(),
-          instance.listExtensions(),
+          instance.listExtensions().catch(()=>[]),
           instance.listSchedules(),
         ]);
         if (cancelled) return;
@@ -379,7 +362,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       disposeConnection();
       instance.disconnect();
     };
-  }, [mode, pushToast]);
+  }, [pushToast]);
 
   const modelRequests=useRef(new Map<string, {model?:string;level?:ThinkingLevel}>());
   const drafts=useRef(new Map<string,{text:string;files:PendingAttachment[]}>());
@@ -433,6 +416,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!transport) return;
     return transport.onMessage((message: ServerWsMessage) => {
+      if(message.type==="subscribed"&&message.sessionId===activeSessionId)setSubscribedId(activeSessionId);
       if (message.type === "systemMetrics") {
         setMetrics(message.metrics);
         return;
@@ -1041,16 +1025,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setScheduleItems(await transport.listSchedules());
   }, [transport]);
 
-  const toggleExtension = useCallback(
-    async (id: string, enabled: boolean) => {
-      if (!transport) return;
-      setExtensions(await transport.setExtensionEnabled(id, enabled));
-    },
-    [transport],
-  );
-
-  /* ------------------------------ 扩展 UI 弹窗 ------------------------------ */
-
   const respondUi = useCallback(
     async (
       request: ExtensionUiRequest,
@@ -1100,21 +1074,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [transport]);
 
-  /* ------------------------------ 模式切换 ------------------------------ */
-
-  const switchMode = useCallback(
-    (next: DataMode) => {
-      persistTransportMode(next);
-      setMode(next);
-      pushToast(next === "mock" ? "已切换到演示模式" : "已切换到实时服务", "warn");
-    },
-    [pushToast],
-  );
-
-  const simulateReconnect = useCallback(() => {
-    transportRef.current?.reconnect();
-  }, []);
-
   const value = useMemo<AppState>(
     () => ({
       theme,
@@ -1135,11 +1094,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       diffMode,
       setDiffMode,
 
-      mode,
-      connectionState,
+      connectionState,subscribedId,
       reconnectBanner,
-      switchMode,
-      simulateReconnect,
       health,
 
       metrics,
@@ -1197,7 +1153,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       providers,
       selectedModelId,
       extensions,
-      toggleExtension,
       scheduleItems,
       refreshProviders,
       refreshExtensions,
@@ -1223,11 +1178,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setDrawerWidth,
       drawerTab,
       diffMode,
-      mode,
-      connectionState,
+      connectionState,subscribedId,
       reconnectBanner,
-      switchMode,
-      simulateReconnect,
       health,
       metrics,
       setTier,
@@ -1274,7 +1226,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       providers,
       selectedModelId,
       extensions,
-      toggleExtension,
       scheduleItems,
       refreshProviders,
       refreshExtensions,

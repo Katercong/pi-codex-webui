@@ -1,6 +1,6 @@
 /**
  * 真实传输层：基于 fetch REST 与 WebSocket /ws。
- * 接口签名与 mockTransport 完全一致，支持 Bearer Token、
+ * 支持 Bearer Token、
  * 指数退避重连、lastSeq 断线续接与 (sessionId, seq) 去重。
  */
 
@@ -71,9 +71,7 @@ export class LiveTransport implements CodexTransport {
     this.fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   }
 
-  getMode(): "live" {
-    return "live";
-  }
+
 
   /* ------------------------------ 连接管理 ------------------------------ */
 
@@ -457,12 +455,7 @@ export class LiveTransport implements CodexTransport {
     return this.request<ExtensionItem[]>("/api/extensions"+this.qs({cwd}));
   }
 
-  setExtensionEnabled(id: string, enabled: boolean): Promise<ExtensionItem[]> {
-    return this.request<ExtensionItem[]>(`/api/extensions/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      body: JSON.stringify({ enabled }),
-    });
-  }
+
 
   listSchedules(): Promise<ScheduledTask[]> {
     return this.request<ScheduledTask[]>("/api/schedules");

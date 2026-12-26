@@ -44,14 +44,19 @@ export function AppShell({ sidebar, drawer, children, showTopbar = true }: AppSh
     toggleDrawer,
     theme,
     toggleTheme,
-    mode,
-    switchMode,
+
     connectionState,
     activeSession,
     changes,
     metrics,
   } = useApp();
 
+  useEffect(()=>{
+    const mobile=matchMedia("(max-width: 960px)");
+    const close=()=>{if(mobile.matches){setDrawerOpen(false);setSidebarOpen(false)}};
+    mobile.addEventListener("change",close);
+    return ()=>mobile.removeEventListener("change",close)
+  },[setDrawerOpen,setSidebarOpen]);
   const [resizing, setResizing] = useState(false);
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
@@ -138,12 +143,7 @@ export function AppShell({ sidebar, drawer, children, showTopbar = true }: AppSh
       <div className="mobile-scrim" aria-hidden="true" onClick={closeOverlays} />
 
       <aside className="sidebar" aria-label="工作区与会话导航">
-        {sidebar ?? (
-          <div className="shell-placeholder">
-            <span className="placeholder-title">侧栏插槽</span>
-            <span>Workspace 与 Session 导航将在此挂载。</span>
-          </div>
-        )}
+        {sidebar}
       </aside>
 
       <main className="main-pane">
@@ -165,14 +165,7 @@ export function AppShell({ sidebar, drawer, children, showTopbar = true }: AppSh
               {activeSession && <span className="shell-topbar-cwd">{activeSession.cwd}</span>}
             </div>
             <div className="shell-topbar-right">
-              <button
-                className="text-btn bordered"
-                type="button"
-                title="切换数据源"
-                onClick={() => switchMode(mode === "mock" ? "live" : "mock")}
-              >
-                {mode === "mock" ? "演示数据" : "实时服务"}
-              </button>
+
               <span className="text-btn" title="连接状态">
                 <span className={`status-dot${connectionState === "reconnecting" ? " running" : ""}`} />
                 <span className="tnum">{connectionLabel}</span>
@@ -205,12 +198,7 @@ export function AppShell({ sidebar, drawer, children, showTopbar = true }: AppSh
             </div>
           </header>
         )}
-        {children ?? (
-          <div className="shell-placeholder">
-            <span className="placeholder-title">主对话区插槽</span>
-            <span>消息流与 Composer 将在此挂载。</span>
-          </div>
-        )}
+        {children}
       </main>
 
       <aside className="drawer" aria-label="变更审查与文件预览">
@@ -226,12 +214,7 @@ export function AppShell({ sidebar, drawer, children, showTopbar = true }: AppSh
           onPointerDown={handleResizePointerDown}
           onKeyDown={handleResizeKeyDown}
         />
-        {drawer ?? (
-          <div className="shell-placeholder">
-            <span className="placeholder-title">右侧抽屉插槽</span>
-            <span>变更审查与文件预览将在此挂载。</span>
-          </div>
-        )}
+        {drawer}
       </aside>
     </div>
   );

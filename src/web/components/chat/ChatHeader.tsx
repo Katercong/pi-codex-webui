@@ -13,10 +13,10 @@ import { IconDrawerRight, IconNewSession, IconSidebarLeft } from "../ui/Icons";
 
 export interface ChatHeaderProps {
   onOpenNewSession?: () => void;
-  onSimulateReconnect?: () => void;
+
 }
 
-export function ChatHeader({ onOpenNewSession, onSimulateReconnect }: ChatHeaderProps) {
+export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
   const {
     sidebarOpen,
     setSidebarOpen,
@@ -24,10 +24,9 @@ export function ChatHeader({ onOpenNewSession, onSimulateReconnect }: ChatHeader
     toggleDrawer,
     activeSession,
     renameSession,
-    mode,
-    switchMode,
+    subscribedId,
     connectionState,
-    simulateReconnect,
+
     changes,
   } = useApp();
 
@@ -112,17 +111,12 @@ export function ChatHeader({ onOpenNewSession, onSimulateReconnect }: ChatHeader
     commitTitle();
   }, [commitTitle]);
 
-  const handleReconnectClick = useCallback(() => {
-    if (onSimulateReconnect) onSimulateReconnect();
-    else simulateReconnect();
-  }, [onSimulateReconnect, simulateReconnect]);
-
   const sshLabel =
     connectionState === "connected"
-      ? "SSH 已连接"
+      ? activeSession ? (activeSession.id===subscribedId ? "会话已连接" : "同步中") : "服务已连接"
       : connectionState === "reconnecting"
-        ? "SSH 重连中"
-        : "SSH 已断开";
+        ? "重连中"
+        : "服务已断开";
 
   return (
     <header className="chat-header">
@@ -185,26 +179,10 @@ export function ChatHeader({ onOpenNewSession, onSimulateReconnect }: ChatHeader
       </div>
 
       <div className="chat-header-right">
-        <button
-          type="button"
-          className="text-btn bordered mode-toggle-btn"
-          data-mode={mode}
-          title="切换数据源"
-          onClick={() => switchMode(mode === "mock" ? "live" : "mock")}
-        >
-          {mode === "mock" ? "演示数据" : "实时服务"}
-        </button>
-
-        <button
-          type="button"
-          className="ssh-pill"
-          data-state={connectionState}
-          title="点击模拟断线重连"
-          onClick={handleReconnectClick}
-        >
+        <span className="ssh-pill" data-state={connectionState}>
           <span className={`ssh-dot ${connectionState}`} aria-hidden="true" />
           <span className="ssh-label">{sshLabel}</span>
-        </button>
+        </span>
 
         <button
           type="button"

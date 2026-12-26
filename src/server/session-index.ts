@@ -10,8 +10,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
   CreateSessionRequest,
-  ExtensionItem,
-  ExtensionItemGroup,
+
   ScheduledTask,
   ScheduleFrequency,
   SessionSummary,
@@ -53,14 +52,6 @@ interface DirSignatureRow {
   dir_path: string;
   file_count: number;
   max_mtime_ms: number;
-}
-
-interface ExtensionRow {
-  id: string;
-  group_name: string;
-  name: string;
-  description: string;
-  enabled: number;
 }
 
 interface ScheduleRow {
@@ -105,16 +96,6 @@ function toSessionSummary(row: SessionRow): SessionSummary {
     lastModel: row.last_model,
     lastThinkingLevel: row.last_thinking_level,
     workerStatus: null,
-  };
-}
-
-function toExtensionItem(row: ExtensionRow): ExtensionItem {
-  return {
-    id: row.id,
-    group: row.group_name as ExtensionItemGroup,
-    name: row.name,
-    description: row.description,
-    enabled: row.enabled !== 0,
   };
 }
 
@@ -216,6 +197,13 @@ export class SessionIndex {
         CREATE TABLE runs (task TEXT, slot TEXT, started TEXT, status TEXT, sessionId TEXT, PRIMARY KEY(task,slot));
         PRAGMA user_version=2; COMMIT`);
     }
+    if(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='extensions_state'").get()){
+      this.db.exec(`DELETE FROM extensions_state WHERE enabled=1 AND (id,group_name,name,description) IN (
+        ('ext-git-guard','ext','Git 变更追踪','自动记录工作区改动与 Diff 状态'),
+        ('mcp-workspace-fs','mcp','工作区文件服务','提供目录浏览与快速检索能力'),
+        ('skill-code-review','skill','代码质量审查','辅助核查接口契约与边界条件')
+      )`);
+    }
     this.db.exec("UPDATE runs SET status='已中断' WHERE status='执行中'");
   }
 
@@ -252,14 +240,6 @@ export class SessionIndex {
         file_count INTEGER NOT NULL,
         max_mtime_ms REAL NOT NULL,
         updated_at TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS extensions_state (
-        id TEXT PRIMARY KEY,
-        group_name TEXT NOT NULL,
-        name TEXT NOT NULL,
-        description TEXT NOT NULL,
-        enabled INTEGER NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS schedules (
@@ -717,24 +697,6 @@ export class SessionIndex {
           updated_at = excluded.updated_at
       `)
       .run(dirPath, fileCount, maxMtimeMs, new Date().toISOString());
-  }
-
-  listExtensions(): ExtensionItem[] {
-    const rows = this.db
-      .prepare(`
-        SELECT id, group_name, name, description, enabled
-        FROM extensions_state
-        ORDER BY group_name ASC, name ASC
-      `)
-      .all() as unknown as ExtensionRow[];
-    return rows.map(toExtensionItem);
-  }
-
-  setExtensionEnabled(id: string, enabled: boolean): ExtensionItem[] {
-    this.db
-      .prepare("UPDATE extensions_state SET enabled = ? WHERE id = ?")
-      .run(enabled ? 1 : 0, id);
-    return this.listExtensions();
   }
 
   listSchedules(): ScheduledTask[] {

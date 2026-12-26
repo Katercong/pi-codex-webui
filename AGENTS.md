@@ -1,6 +1,6 @@
 # 协作规范（AGENTS）
 
-本文件约束 `pi-codex-webui` 仓库内所有开发协作行为。架构与接口契约以 [SPEC.md](./SPEC.md) 为唯一真值源，原型基准为 [prototype/index.html](./prototype/index.html)。
+本文件约束 `pi-codex-webui` 仓库内所有开发协作行为。架构与接口契约以 [SPEC.md](./SPEC.md) 为唯一真值源，视觉验收使用真实服务。
 
 ## 1. 阶段性自动推送规范（强制协作规则）
 
@@ -34,7 +34,7 @@
 
 | 命令 | 用途 |
 | --- | --- |
-| `pnpm dev` | 启动本地前端开发服务（`127.0.0.1:5174`，默认 Mock 契约层） |
+| `pnpm dev` | 启动本地前端开发服务（`127.0.0.1:5173`，代理 5174 的真实服务） |
 | `pnpm typecheck` | 前后端全量 TypeScript 类型检查 |
 | `pnpm build:web` | 构建前端产物至 `dist/web/` |
 | `pnpm build:server` | 编译纯 Node.js ESM 服务端与扩展入口至 `dist/` |

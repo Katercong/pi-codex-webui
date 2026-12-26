@@ -85,12 +85,7 @@ export function ChatPane({
 
       {bannerSlot}
 
-      {reconnectBanner && (
-        <div className="chat-banner" role="status" aria-live="polite">
-          <span className="chat-banner-dot" aria-hidden="true" />
-          <span>{reconnectBanner}</span>
-        </div>
-      )}
+
 
       {firstUi && (
         <div className="ext-ui-banner" role="region" aria-label="待处理扩展请求">
