@@ -283,7 +283,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [processUi, setProcessUi] = useState<ProcessUiMap>({});
   const [streamingStatus, setStreamingStatus] = useState<WorkerStatus | null>(null);
   const [activeThinkingLevel, setActiveThinkingLevel] = useState<string | null>("medium");
-  const [activeModelId, setActiveModelId] = useState<string | null>("claude-sonnet-4-5");
+  const [activeModelId, setActiveModelId] = useState<string | null>(null);
 
   const [composerText, setComposerText] = useState("");
   const [composerAttachments, setComposerAttachments] = useState<PendingAttachment[]>([]);
@@ -297,7 +297,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [lightbox, setLightbox] = useState<LightboxState>({ open: false, items: [], index: 0 });
 
   const [providers, setProviders] = useState<MaskedProviderConfig[]>([]);
-  const [selectedModelId, setSelectedModelId] = useState<string | null>("claude-sonnet-4-5");
+  const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [extensions, setExtensions] = useState<ExtensionItem[]>([]);
   const [scheduleItems, setScheduleItems] = useState<ScheduledTask[]>([]);
   const [pendingUi, setPendingUi] = useState<ExtensionUiRequest[]>([]);
@@ -381,12 +381,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [mode, pushToast]);
 
-  const fileDrafts=useRef(new Map<string,PendingAttachment[]>());
-  useEffect(()=>{
-    if(!activeSessionId)return;
-    return ()=>{fileDrafts.current.set(activeSessionId,composerAttachments);
-       setDraftBySession(d=>d[activeSessionId]===composerText?d:{...d,[activeSessionId]:composerText})};
-  },[activeSessionId,composerAttachments,composerText]);
+  const modelRequests=useRef(new Map<string, {model?:string;level?:ThinkingLevel}>());
+  const drafts=useRef(new Map<string,{text:string;files:PendingAttachment[]}>());
+  const previousId=useRef<string|null>(null);
   const revision = useRef(0);
   const pending = useRef(new Map<string,{sessionId:string; bubble:Extract<ChatMessage,{role:"user"}>; baseline:number}>());
   const refreshActiveHistory = useCallback(async (id:string) => {
@@ -410,8 +407,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(()=>{
     setMessagesState([]); setQueue([]); setPendingUi([]);
-    setComposerText(activeSessionId?draftBySession[activeSessionId]??"":"");
-    setComposerAttachments(activeSessionId?fileDrafts.current.get(activeSessionId)??[]:[]);
+    if(previousId.current) drafts.current.set(previousId.current,{text:composerText,files:composerAttachments});
+    previousId.current=activeSessionId;
+    const draft=activeSessionId?drafts.current.get(activeSessionId):null;
+    setComposerText(draft?.text??"");setComposerAttachments(draft?.files??[]);
+    setActiveModelId(activeSessionRef.current?.lastModel??null);
     setStreamingStatus(activeSessionRef.current?.workerStatus ?? null);
     if(!transport || !activeSessionId) return;
     transport.subscribe(activeSessionId);
@@ -454,6 +454,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (message.type === "commandResult") {
+        const change=modelRequests.current.get(message.requestId);
+        modelRequests.current.delete(message.requestId);
+        if(change && message.success && message.sessionId===activeSessionId){
+          if(change.model){setActiveModelId(change.model);pushToast("已切换模型")}
+          if(change.level)setActiveThinkingLevel(change.level);
+        }
         const item=pending.current.get(message.requestId);
         if(item){
           if(message.success) pending.current.delete(message.requestId);
@@ -846,6 +852,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setComposerAttachments([]);
       revision.current++;
       const bubble = {role:"user" as const,id:requestId,text,images,timestamp:new Date().toISOString(),entryId:null,delivery:"pending" as const};
+      for(const [key,v] of pending.current)if(v.sessionId===sessionId && v.bubble.text===text && v.bubble.delivery!=="pending")pending.current.delete(key);
       pending.current.set(requestId,{sessionId,bubble,baseline:messages.length});
       setMessagesState(ms=>[...ms.filter(m=>m.role!=="user" || !m.delivery || m.text!==text),bubble]);
       setStreamingStatus("running");
@@ -902,16 +909,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setModel = useCallback(
     async (providerId: string, modelId: string) => {
       if (!transport || !activeSession) return;
+      const requestId=nextRequestId();
+      modelRequests.current.set(requestId,{model:modelId});
       transport.send({
-        type: "setModel",
-        requestId: nextRequestId(),
+        type:"setModel", requestId,
         sessionId: activeSession.id,
         provider: providerId,
         modelId,
       });
-      setActiveModelId(modelId);
-      setSelectedModelId(modelId);
-      pushToast("已切换模型");
+
     },
     [transport, activeSession, pushToast],
   );
@@ -919,13 +925,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setThinkingLevel = useCallback(
     async (level: ThinkingLevel) => {
       if (!transport || !activeSession) return;
+      const requestId=nextRequestId();
+      modelRequests.current.set(requestId,{level});
       transport.send({
-        type: "setThinkingLevel",
-        requestId: nextRequestId(),
+        type:"setThinkingLevel", requestId,
         sessionId: activeSession.id,
         level,
       });
-      setActiveThinkingLevel(level);
+
     },
     [transport, activeSession],
   );

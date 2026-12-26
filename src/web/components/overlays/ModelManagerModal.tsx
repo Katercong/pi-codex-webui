@@ -72,7 +72,7 @@ const EMPTY_MODEL_DRAFT: ModelDraft = {
 };
 
 /**
- * 模型与 Provider 管理弹窗：列表展示、连通性探测、模型拉取导入与增删改。
+ * 模型与 Provider 管理弹窗：列表展示、检测目录、模型拉取导入与增删改。
  */
 export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
   const { providers, refreshProviders, transport, pushToast } = useApp();
@@ -138,6 +138,20 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
     setFormError(null);
   }, []);
 
+  const [checks,setChecks]=useState<Record<string,string>>({});
+  const [testing,setTesting]=useState(false);
+  async function infer(provider:MaskedProviderConfig,ids:string[]){
+    if(!window.confirm("将调用 "+ids.length+" 个模型进行短对话，可能产生费用。继续吗？"))return;
+    setTesting(true);
+    try{
+      for(const id of ids){
+        const key=provider.id+"/"+id;
+        setChecks(p=>({...p,[key]:"测试中…"}));
+        const result=await transport.probeProvider({providerId:provider.id,baseUrl:provider.baseUrl,protocol:provider.protocol,modelId:id}).catch(()=>null);
+        setChecks(p=>({...p,[key]:result?(result.ok?"✓ "+result.latencyMs+" ms":(result.statusCode??"")+" "+result.message):"测试失败"}));
+      }
+    } finally {setTesting(false)}
+  }
   const handleProbe = useCallback(
     async (provider: MaskedProviderConfig) => {
       setProbeMap((prev) => ({ ...prev, [provider.id]: "loading" }));
@@ -448,7 +462,7 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
                           disabled={probe === "loading"}
                           onClick={() => void handleProbe(provider)}
                         >
-                          连通性探测
+                          检测目录
                         </button>
                         <button
                           className="text-btn bordered"
@@ -482,9 +496,11 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
 
                     {provider.models.length > 0 && (
                       <div className="ov-chips">
+                        <button className="text-btn bordered" disabled={testing} onClick={()=>void infer(provider,provider.models.map(m=>m.id))}>测试全部模型</button>
                         {provider.models.map((m) => (
                           <span className="ov-badge tnum" key={m.id}>
                             <span>{m.name}</span>
+                            <button className="text-btn" disabled={testing} onClick={()=>void infer(provider,[m.id])}>{checks[provider.id+"/"+m.id]??"测试推理"}</button>
                             {m.contextWindow ? <span>{Math.round(m.contextWindow / 1000)}K</span> : null}
                           </span>
                         ))}
@@ -499,7 +515,7 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
                           <>
                             <div className="ov-section-head">
                               <span className="ov-label">
-                                发现可用模型（<span className="tnum">{discoverState.response.models.length}</span>）
+                                发现模型（<span className="tnum">{discoverState.response.models.length}</span>）
                               </span>
                               <button
                                 className="text-btn primary"

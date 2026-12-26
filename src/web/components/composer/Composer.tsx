@@ -230,7 +230,7 @@ export function Composer({
     for (let i = lastCompactIndex + 1; i < messages.length; i += 1) {
       const msg = messages[i];
       if (msg.role === "assistant" && msg.usageTokens != null) {
-        tokens += msg.usageTokens;
+        tokens = msg.usageTokens;
       }
     }
     const win = activeModel?.contextWindow ?? 200_000;
@@ -246,6 +246,7 @@ export function Composer({
 
   const processFiles = useCallback(
     async (files: FileList | File[]) => {
+      if(!activeModel?.input.includes("image")){pushToast("当前模型未声明图片输入能力","warn");return;}
       const list = Array.from(files);
       for (const file of list) {
         if (!file.type.startsWith("image/")) continue;
@@ -261,7 +262,7 @@ export function Composer({
         }
       }
     },
-    [addAttachment, pushToast],
+    [addAttachment, pushToast,activeModel],
   );
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -362,10 +363,11 @@ export function Composer({
   const dispatchSend = useCallback(
     (behavior?: "steer" | "followUp") => {
       if (!hasPayload) return;
+      if(composerAttachments.length&&!activeModel?.input.includes("image")){pushToast("请换用支持图片的模型","warn");return;}
       const images: ImageAttachment[] = composerAttachments.map((item) => item.attachment);
       void sendPrompt(composerText, images, behavior);
     },
-    [hasPayload, composerAttachments, composerText, sendPrompt],
+    [hasPayload, composerAttachments, composerText, sendPrompt,activeModel,pushToast],
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {

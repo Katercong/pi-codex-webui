@@ -499,3 +499,6 @@ export type ServerWsMessage =
 
 ### 索引更新
 每轮结束后通过 sessionUpdated 推送最新 session 摘要。GET /api/sessions 的 q 兼查活动分支的用户及助手正文，不索引思考、工具输出或图片。SQLite 版本 1 增加 search_text，旧库启动时从 JSONL 重建。
+
+### 模型探测
+POST /api/models/probe 无 modelId 时只检查目录。带 modelId 时发送可能收费的短对话，必须收到非空模型文本才视为推理成功。服务端只向已保存的对应地址附加已存密钥。配置变化后回收空闲进程，繁忙进程完成后再回收。

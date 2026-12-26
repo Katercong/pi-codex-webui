@@ -306,6 +306,7 @@ export class ModelsService {
       });
     }
 
+    const settings=await fs.readFile(path.join(path.dirname(this.modelsFilePath),"settings.json"),"utf8").then(s=>JSON.parse(s)).catch(()=>({}));
     const defaultProviderId =
       typeof data.defaultProviderId === "string"
         ? data.defaultProviderId
@@ -321,8 +322,8 @@ export class ModelsService {
 
     return {
       providers,
-      defaultProviderId,
-      defaultModelId,
+      defaultProviderId:settings.defaultProvider??defaultProviderId,
+      defaultModelId:settings.defaultModel??defaultModelId,
     };
   }
 
@@ -443,19 +444,39 @@ export class ModelsService {
       resolvedKey = body.apiKey.trim();
     } else if (body.providerId) {
       const { data } = await this.readRawModelsFile();
+      if(data.providers?.[body.providerId]?.baseUrl!==body.baseUrl) throw new Error("请先保存服务地址");
       resolvedKey = this.resolveStoredApiKey(data, body.providerId);
     }
 
     const endpoint = buildModelsEndpoint(body.baseUrl);
     const headers = buildAuthHeaders(body.protocol, resolvedKey);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(() => controller.abort(), body.modelId ? 30000 : this.timeoutMs);
     const start = Date.now();
 
     try {
+      if(body.modelId){
+        const model=body.modelId, prompt="Reply only OK";
+        const google=body.protocol==="google", anthropic=body.protocol==="anthropic";
+        const route=google ? "/models/"+encodeURIComponent(model)+":generateContent":anthropic?"/messages":"/chat/completions";
+        const payload=google?{contents:[{parts:[{text:prompt}]}],generationConfig:{maxOutputTokens:128}}:
+          {model,max_tokens:128,stream:!anthropic,messages:[{role:"user",content:prompt}]};
+        const response=await this.fetchImpl(endpoint.slice(0,-7)+route,{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify(payload),redirect:"error",signal:controller.signal});
+        const raw=await response.text();
+        const extract=(line:string)=>{
+          try{
+            const x=JSON.parse(line);
+            return x.choices?.[0]?.delta?.content??x.choices?.[0]?.message?.content??x.content?.[0]?.text??x.candidates?.[0]?.content?.parts?.[0]?.text??"";
+          }catch{return ""}
+        };
+        const output=extract(raw)||raw.split("\n").filter(l=>l.startsWith("data:")).map(l=>extract(l.slice(5))).join("");
+        const ok=response.ok&&Boolean(output.trim());
+        const errors:Record<number,string>={401:"密钥无效",403:"无权限",404:"模型或接口不存在",429:"请求限流"};
+        return {ok,statusCode:response.status,latencyMs:Date.now()-start,message:ok?"推理成功":errors[response.status]??"未获得文本回复"};
+      }
       const response = await this.fetchImpl(endpoint, {
         method: "GET",
-        headers,
+        headers,redirect:"error",
         signal: controller.signal,
       });
       const latencyMs = Date.now() - start;
@@ -504,6 +525,7 @@ export class ModelsService {
       resolvedKey = body.apiKey.trim();
     } else if (body.providerId) {
       const { data } = await this.readRawModelsFile();
+      if(data.providers?.[body.providerId]?.baseUrl!==body.baseUrl) throw new Error("请先保存服务地址");
       resolvedKey = this.resolveStoredApiKey(data, body.providerId);
     }
 
@@ -514,7 +536,7 @@ export class ModelsService {
 
     try {
       const response = await this.fetchImpl(endpoint, {
-        method: "GET",
+        method: "GET",redirect:"error",
         headers,
         signal: controller.signal,
       });

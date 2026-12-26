@@ -472,11 +472,22 @@ export async function createWebUiServer(
     });
   };
 
+  const outdated=new Set<string>();
+  const reloadIdle=async()=>{
+    for(const w of workerPool.getSystemMetrics().workers){
+      if(w.status==="idle") await workerPool.stopWorker(w.sessionId,"configuration");
+      else outdated.add(w.sessionId);
+    }
+  };
   const onWorkerStateChanged = (payload: {
     sessionId: string;
     status: WorkerStatus | null;
     reason?: string;
   }) => {
+    if(payload.status===null)outdated.delete(payload.sessionId);
+    if(payload.status==="idle" && outdated.delete(payload.sessionId)){
+      setImmediate(()=>{if(workerPool.getWorkerStatus(payload.sessionId)==="idle") void workerPool.stopWorker(payload.sessionId,"configuration")});
+    }
     wsHub.broadcastAll({
       type: "workerStateChanged",
       sessionId: payload.sessionId,
@@ -1122,6 +1133,7 @@ export async function createWebUiServer(
         const body = await readJsonBody<ProviderUpsertRequest & Record<string, unknown>>(req);
         try {
           const updated = await modelsService.upsertProvider(providerId, body);
+          await reloadIdle();
           sendJson(res, 200, updated);
         } catch (err) {
           if (err instanceof ServerApiError) throw err;
@@ -1133,7 +1145,7 @@ export async function createWebUiServer(
         return;
       }
       if (method === "DELETE") {
-        sendJson(res, 200, await modelsService.deleteProvider(providerId));
+        const updated=await modelsService.deleteProvider(providerId); await reloadIdle();sendJson(res,200,updated);
         return;
       }
     }
