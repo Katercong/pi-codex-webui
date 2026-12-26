@@ -5,7 +5,9 @@ import { memo, useCallback, useMemo, type ReactNode } from "react";
 import type { AssistantMessage, ChatMessage, ImageAttachment, UserMessage } from "@shared/index";
 
 import { useApp, type LightboxImage } from "../../state/AppProvider";
-import { IconFork } from "../ui/Icons";
+import { ActionMenu } from "../ui/ActionMenu";
+import { copyText } from "./MarkdownRenderer";
+import { IconCopy, IconFork } from "../ui/Icons";
 import { AgentImageCard } from "./AgentImageCard";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ProcessPanel } from "./ProcessPanel";
@@ -17,6 +19,43 @@ export interface MessageBubbleProps {
   onOpenDiff?: (path: string) => void;
 }
 
+function MessageActions({
+  message,
+  onFork,
+  retry,
+}: {
+  message: UserMessage | AssistantMessage;
+  onFork: () => void;
+  retry?: () => void;
+}) {
+  const { pushToast, streamingStatus } = useApp();
+  const busy = streamingStatus === "running" || streamingStatus === "compacting";
+  if (!message.entryId || (message.role === "assistant" && message.isStreaming)) return null;
+  return (
+    <ActionMenu label="消息操作">
+      {message.text && (
+        <button
+          onClick={async () => {
+            const ok = await copyText(message.text).catch(() => false);
+            pushToast(ok ? "已复制全文" : "复制失败", ok ? "ok" : "err");
+          }}
+        >
+          <IconCopy />
+          复制全文
+        </button>
+      )}
+      <button disabled={busy} onClick={onFork}>
+        <IconFork />
+        从此处分叉
+      </button>
+      {retry && (
+        <button disabled={busy} onClick={retry}>
+          重试
+        </button>
+      )}
+    </ActionMenu>
+  );
+}
 const MENTION_RE = /@([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.\-/]+|\.[A-Za-z0-9]+))/g;
 
 function toImageSrc(image: ImageAttachment): string {
@@ -114,7 +153,7 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
   }, [forkSessionAt, message.entryId]);
 
   return (
-    <article className="msg-row is-user">
+    <article data-message-id={message.entryId ?? message.id} className="msg-row is-user">
       <div className="user-msg-wrap">
         <div className="user-bubble">
           {message.images.length > 0 && (
@@ -152,14 +191,7 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
           )}
         </div>
 
-        {message.entryId && (
-          <div className="msg-hover-actions">
-            <button type="button" className="msg-fork-btn" onClick={handleFork}>
-              <IconFork />
-              <span>从此处分叉</span>
-            </button>
-          </div>
-        )}
+        <MessageActions message={message} onFork={handleFork} />
       </div>
     </article>
   );
@@ -199,7 +231,7 @@ const AssistantBubble = memo(function AssistantBubble({
     (Boolean(message.model) || Boolean(tokenLabel) || Boolean(durLabel) || Boolean(message.entryId));
 
   return (
-    <article className="msg-row is-assistant">
+    <article data-message-id={message.entryId ?? message.id} className="msg-row is-assistant">
       <div className="assistant-col">
         <ProcessPanel sessionId={sessionId} message={message} onOpenDiff={onOpenDiff} />
 
@@ -234,12 +266,15 @@ const AssistantBubble = memo(function AssistantBubble({
               {durLabel && <span>{durLabel}</span>}
               {costLabel && <span>{costLabel}</span>}
             </div>
-            {message.entryId && (
-              <button type="button" className="msg-fork-btn" onClick={handleFork}>
-                <IconFork />
-                <span>从此处分叉</span>
-              </button>
-            )}
+            <MessageActions
+              message={message}
+              onFork={handleFork}
+              retry={
+                failedPrompt?.role === "user"
+                  ? () => void sendPrompt(failedPrompt.text, failedPrompt.images, "retry")
+                  : undefined
+              }
+            />
           </div>
         )}
       </div>

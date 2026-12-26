@@ -1,5 +1,6 @@
 "use client";
 
+import { recall, remember } from "./tabMemory";
 import type { WidgetPayload } from "@shared/index";
 import {
   createContext,
@@ -154,7 +155,7 @@ export interface AppState {
   createSession: (cwd: string) => Promise<void>;
   forkSessionAt: (entryId: string | null) => Promise<void>;
   cloneSession: (sessionId: string) => Promise<void>;
-  renameSession: (sessionId: string, title: string) => Promise<void>;
+  renameSession: (sessionId: string, title: string) => Promise<boolean>;
   deleteSession: (sessionId: string) => Promise<void>;
   removeWorkspace: (path: string) => Promise<void>;
   addWorkspace: (path: string) => Promise<string>;
@@ -379,9 +380,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
           ],
         );
         if (cancelled) return;
+        const last = recall("active");
+        if (last && !nextSessions.some((s) => s.id === last)) {
+          const older = await instance.listSessions({ id: last }).catch(() => []);
+          if (cancelled) return;
+          const target = older.find((row) => row.id === last);
+          if (target) nextSessions.unshift(target);
+        }
         setWorkspaces(nextWorkspaces);
         setSessions(nextSessions);
-        setActiveSessionId((prev) => prev ?? nextSessions[0]?.id ?? null);
+        setActiveSessionId(
+          (prev) => prev ?? nextSessions.find((s) => s.id === last)?.id ?? nextSessions[0]?.id ?? null,
+        );
         setProviders(providerResp.providers);
         setSelectedModelId(providerResp.defaultModelId ?? providerResp.providers[0]?.models[0]?.id ?? null);
         setExtensions(nextExtensions);
@@ -402,6 +412,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const latestLevel = useRef(new Map<string, string>());
   const modelRequests = useRef(new Map<string, { model?: string; level?: ThinkingLevel }>());
   const drafts = useRef(new Map<string, { text: string; files: PendingAttachment[] }>());
+  const removed = useRef(new Set<string>());
   const previousId = useRef<string | null>(null);
   const revision = useRef(0);
   const pending = useRef(
@@ -410,6 +421,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
       { sessionId: string; bubble: Extract<ChatMessage, { role: "user" }>; baseline: number }
     >(),
   );
+  function clearPending(id: string, key: string) {
+    try {
+      if (JSON.parse(recall("pending." + id) || "null")?.key === key) remember("pending." + id, "");
+    } catch {
+      remember("pending." + id, "");
+    }
+  }
+  function restoreQueued(item: { sessionId: string; text: string; files: PendingAttachment[] }) {
+    const id = item.sessionId;
+    if (activeSessionRef.current?.id === id) {
+      setComposerText((prev) => [prev, item.text].filter(Boolean).join("\n"));
+      setComposerAttachments((prev) => [...prev, ...item.files]);
+    } else if (!removed.current.has(id)) {
+      const old = drafts.current.get(id);
+      const text = [old?.text, item.text].filter(Boolean).join("\n");
+      drafts.current.set(id, { text, files: [...(old?.files ?? []), ...item.files] });
+      remember("draft." + id, text);
+      setDraftBySession((prev) => ({ ...prev, [id]: text || "图片" }));
+    }
+  }
   const refreshActiveHistory = useCallback(
     async (id: string) => {
       if (!transport) return;
@@ -418,11 +449,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const h = await transport.getSessionHistory(id);
         if (revision.current !== version || activeSessionRef.current?.id !== id) return;
         const restored = [...h.messages];
+        // A reload can interrupt the command acknowledgement. Recover text only, never send it.
+        const uncertain = recall("pending." + id);
+        if (uncertain) {
+          try {
+            const { key, text, baseline, files } = JSON.parse(uncertain);
+            if (!pending.current.has(key) && typeof text === "string") {
+              if (!h.messages.slice(baseline).some((m) => m.role === "user" && m.text === text)) {
+                setComposerText((prev) => [prev, text].filter(Boolean).join("\n"));
+                pushToast(
+                  files ? "发送结果未知，请核对历史并重新添加附件" : "发送结果未知，已恢复文字，请先核对历史",
+                  "warn",
+                );
+              }
+              remember("pending." + id, "");
+            }
+          } catch {
+            remember("pending." + id, "");
+          }
+        }
         for (const [key, item] of pending.current) {
           if (item.sessionId !== id) continue;
-          if (h.messages.slice(item.baseline).some((m) => m.role === "user" && m.text === item.bubble.text))
+          if (h.messages.slice(item.baseline).some((m) => m.role === "user" && m.text === item.bubble.text)) {
             pending.current.delete(key);
-          else restored.push(item.bubble);
+            clearPending(id, key);
+          } else restored.push(item.bubble);
         }
         setMessagesState((ms) => {
           const partial = ms.filter((m) => m.role === "assistant" && m.isStreaming);
@@ -451,16 +502,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
+    if (!activeSessionId || activeSessionId !== previousId.current || removed.current.has(activeSessionId))
+      return;
+    remember("draft." + activeSessionId, composerText);
+    drafts.current.set(activeSessionId, { text: composerText, files: composerAttachments });
+    setDraftBySession((prev) => {
+      const mark = composerText || (composerAttachments.length ? "图片" : "");
+      if (prev[activeSessionId] === mark) return prev;
+      return { ...prev, [activeSessionId]: mark };
+    });
+  }, [activeSessionId, composerText, composerAttachments]);
+  useEffect(() => {
+    function warn(e: BeforeUnloadEvent) {
+      if (
+        [...drafts.current.values(), ...queued.current.values()].some((d) => d.files.length > 0) ||
+        [...pending.current.values()].some((p) => p.bubble.images.length)
+      ) {
+        e.preventDefault();
+        e.returnValue = true;
+      }
+    }
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, []);
+  useEffect(() => {
     setMessagesState([]);
     setQueue([]);
     setPendingUi([]);
     setWidgets({});
     setStatusItems({});
-    if (previousId.current)
-      drafts.current.set(previousId.current, { text: composerText, files: composerAttachments });
+    if (activeSessionId) remember("active", activeSessionId);
     previousId.current = activeSessionId;
     const draft = activeSessionId ? drafts.current.get(activeSessionId) : null;
-    setComposerText(draft?.text ?? "");
+    setComposerText(draft?.text ?? (activeSessionId ? recall("draft." + activeSessionId) : ""));
     setComposerAttachments(draft?.files ?? []);
     setActiveThinkingLevel(activeSessionRef.current?.lastThinkingLevel ?? "medium");
     setActiveModelId(activeSessionRef.current?.lastModel ?? null);
@@ -479,11 +553,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (activeSessionId) void refreshActiveHistory(activeSessionId);
     } else {
       for (const [key, value] of queued.current) {
-        if (value.sessionId === activeSessionId) {
-          setComposerText((prev) => [prev, value.text].filter(Boolean).join("\n"));
-          setComposerAttachments((p) => [...p, ...value.files]);
-          pushToast("队列结果未知，已保留输入，请核对后再发送", "warn");
-        }
+        restoreQueued(value);
+        pushToast("队列结果未知，已保留输入，请核对后再发送", "warn");
         queued.current.delete(key);
       }
       latestLevel.current.clear();
@@ -529,18 +600,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (message.type === "commandResult") {
         const q = queued.current.get(message.requestId);
         queued.current.delete(message.requestId);
-        if (q && !message.success) {
-          if (q.sessionId === activeSessionId) {
-            setComposerText((prev) => [prev, q.text].filter(Boolean).join("\n"));
-            setComposerAttachments((prev) => [...prev, ...q.files]);
-          } else {
-            const old = drafts.current.get(q.sessionId);
-            drafts.current.set(q.sessionId, {
-              text: [old?.text, q.text].filter(Boolean).join("\n"),
-              files: [...(old?.files ?? []), ...q.files],
-            });
-          }
-        }
+        if (q && !message.success) restoreQueued(q);
         if (message.error?.code === "WORKER_LIMIT_REACHED") window.dispatchEvent(new Event("workerLimit"));
         const change = modelRequests.current.get(message.requestId);
         modelRequests.current.delete(message.requestId);
@@ -565,8 +625,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         const item = pending.current.get(message.requestId);
         if (item) {
-          if (message.success) pending.current.delete(message.requestId);
-          else item.bubble = { ...item.bubble, delivery: "failed" };
+          if (message.success) {
+            pending.current.delete(message.requestId);
+            clearPending(message.sessionId, message.requestId);
+          } else item.bubble = { ...item.bubble, delivery: "failed" };
         }
         if (message.sessionId !== activeSessionId) return;
         if (!message.success) {
@@ -970,13 +1032,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const renameSession = useCallback(
     async (sessionId: string, title: string) => {
-      if (!transport) return;
+      if (!transport) return false;
       try {
         const updated = await transport.renameSession(sessionId, { title });
         setSessions((prev) => prev.map((session) => (session.id === sessionId ? updated : session)));
         pushToast("会话标题已更新");
+        return true;
       } catch (error) {
         pushToast(error instanceof Error ? error.message : "重命名失败", "err");
+        return false;
       }
     },
     [transport, pushToast],
@@ -989,6 +1053,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!snapshot || !window.confirm("确定永久删除此会话及全部消息？")) return;
       try {
         await transport.deleteSession(sessionId);
+        removed.current.add(sessionId);
+        drafts.current.delete(sessionId);
+        remember("draft." + sessionId, "");
+        remember("pending." + sessionId, "");
+        remember("reading." + sessionId, "");
+        if (recall("active") === sessionId) remember("active", "");
+        setDraftBySession((prev) => {
+          const copy = { ...prev };
+          delete copy[sessionId];
+          return copy;
+        });
         setSessions((prev) => prev.filter((session) => session.id !== sessionId));
         if (activeSessionId === sessionId) {
           const next = sessions.find((session) => session.id !== sessionId);
@@ -1101,6 +1176,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         pushToast("连接中断，已保留输入", "warn");
         return;
       }
+      window.dispatchEvent(new CustomEvent("pi:outgoing", { detail: sessionId }));
       if (!retry && text.trim() === "/compact") {
         transport.send({ type: "compact", requestId, sessionId });
         setComposerText("");
@@ -1139,6 +1215,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       for (const [key, v] of pending.current)
         if (v.sessionId === sessionId && v.bubble.text === text && v.bubble.delivery !== "pending")
           pending.current.delete(key);
+      remember(
+        "pending." + sessionId,
+        JSON.stringify({ key: requestId, text, baseline: messages.length, files: !!images.length }),
+      );
       pending.current.set(requestId, { sessionId, bubble, baseline: messages.length });
       setMessagesState((ms) => [
         ...ms.filter((m) => m.role !== "user" || !m.delivery || m.text !== text),
@@ -1408,7 +1488,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       addWorkspace,
       removeWorkspace,
 
-      messages,
+      messages: previousId.current === activeSessionId ? messages : [],
       setMessages,
       patchStreamingMessage,
       processUi,

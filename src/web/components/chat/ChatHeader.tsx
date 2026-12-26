@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
+import { SessionTitleInput } from "../ui/SessionTitleInput";
 import { useApp } from "../../state/AppProvider";
 import { IconDrawerRight, IconNewSession, IconSidebarLeft } from "../ui/Icons";
 
@@ -16,7 +17,7 @@ export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
     drawerOpen,
     toggleDrawer,
     activeSession,
-    renameSession,
+
     subscribedId,
     connectionState,
 
@@ -24,16 +25,13 @@ export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
   } = useApp();
 
   const [editing, setEditing] = useState(false);
-  const [draftTitle, setDraftTitle] = useState("");
   const [savedFlash, setSavedFlash] = useState(false);
 
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const skipBlurRef = useRef(false);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     setEditing(false);
-    setDraftTitle("");
+    setSavedFlash(false);
   }, [activeSession?.id]);
 
   useEffect(() => {
@@ -42,67 +40,11 @@ export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
     };
   }, []);
 
-  useEffect(() => {
-    if (!editing) return;
-    const input = inputRef.current;
-    if (!input) return;
-    input.focus();
-    input.select();
-  }, [editing]);
-
-  const beginEdit = useCallback(() => {
-    if (!activeSession) return;
-    skipBlurRef.current = false;
-    setDraftTitle(activeSession.title);
-    setEditing(true);
-  }, [activeSession]);
-
   const triggerSavedFlash = useCallback(() => {
     setSavedFlash(true);
     if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
     flashTimerRef.current = setTimeout(() => setSavedFlash(false), 900);
   }, []);
-
-  const commitTitle = useCallback(() => {
-    if (!activeSession) {
-      setEditing(false);
-      return;
-    }
-    const trimmed = draftTitle.trim();
-    setEditing(false);
-    if (!trimmed || trimmed === activeSession.title) return;
-    void renameSession(activeSession.id, trimmed).then(() => {
-      triggerSavedFlash();
-    });
-  }, [activeSession, draftTitle, renameSession, triggerSavedFlash]);
-
-  const cancelEdit = useCallback(() => {
-    skipBlurRef.current = true;
-    setEditing(false);
-    setDraftTitle("");
-  }, []);
-
-  const handleTitleKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLInputElement>) => {
-      if (event.key === "Enter") {
-        event.preventDefault();
-        skipBlurRef.current = true;
-        commitTitle();
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        cancelEdit();
-      }
-    },
-    [commitTitle, cancelEdit],
-  );
-
-  const handleTitleBlur = useCallback(() => {
-    if (skipBlurRef.current) {
-      skipBlurRef.current = false;
-      return;
-    }
-    commitTitle();
-  }, [commitTitle]);
 
   const sshLabel =
     connectionState === "connected"
@@ -144,22 +86,22 @@ export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
 
         {activeSession ? (
           editing ? (
-            <input
-              ref={inputRef}
-              type="text"
-              className="session-title-input"
-              value={draftTitle}
-              aria-label="编辑会话标题"
-              onChange={(event) => setDraftTitle(event.target.value)}
-              onKeyDown={handleTitleKeyDown}
-              onBlur={handleTitleBlur}
+            <SessionTitleInput
+              key={activeSession.id}
+              id={activeSession.id}
+              title={activeSession.title}
+              header
+              onFinish={(saved) => {
+                setEditing(false);
+                if (saved) triggerSavedFlash();
+              }}
             />
           ) : (
             <button
               type="button"
               className={`session-title-btn${savedFlash ? " is-saved" : ""}`}
               title="点击重命名会话"
-              onClick={beginEdit}
+              onClick={() => setEditing(true)}
             >
               <span className="session-title-text">{activeSession.title}</span>
             </button>

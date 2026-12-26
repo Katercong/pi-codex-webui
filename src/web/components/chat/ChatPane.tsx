@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { recall, remember } from "../../state/tabMemory";
+import { useLayoutEffect, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useApp } from "../../state/AppProvider";
 import { IconChevronDown } from "../ui/Icons";
@@ -15,7 +16,7 @@ export interface ChatPaneProps {
   bannerSlot?: ReactNode;
 }
 
-const NEAR_BOTTOM_PX = 120;
+const NEAR_BOTTOM_PX = 24;
 
 export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, bannerSlot }: ChatPaneProps) {
   const {
@@ -29,39 +30,101 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
   } = useApp();
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const isNearBottomRef = useRef(true);
+  const following = useRef(true);
+  const restored = useRef(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
-
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
-    const el = scrollRef.current;
-    if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
-    isNearBottomRef.current = true;
+  const [unread, setUnread] = useState(false);
+  const lastReply = useRef("");
+  const key = "reading." + activeSessionId;
+  const scrollToBottom = useCallback(() => {
+    const node = scrollRef.current;
+    if (!node) return;
+    following.current = true;
+    restored.current = true;
+    node.scrollTop = node.scrollHeight;
     setShowScrollBottom(false);
-  }, []);
-
-  const handleScroll = useCallback(() => {
+    setUnread(false);
+    remember(key, "");
+  }, [key]);
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el || !restored.current || !messages.length) return;
+    const near = el.scrollHeight - el.clientHeight - el.scrollTop <= NEAR_BOTTOM_PX;
+    following.current = near;
+    setShowScrollBottom(!near);
+    if (near) {
+      setUnread(false);
+      remember(key, "");
+      return;
+    }
+    const y = el.getBoundingClientRect().top;
+    const anchor = Array.from(el.querySelectorAll<HTMLElement>("[data-message-id]")).find(
+      (node) => node.getBoundingClientRect().bottom > y,
+    );
+    remember(
+      key,
+      JSON.stringify({
+        id: anchor?.dataset.messageId,
+        offset: anchor ? anchor.getBoundingClientRect().top - y : 0,
+        scroll: el.scrollTop,
+      }),
+    );
+  };
+  useLayoutEffect(() => {
+    restored.current = false;
+    following.current = true;
+    lastReply.current = "";
+    setShowScrollBottom(false);
+    setUnread(false);
+    const outgoing = (e: Event) => {
+      if ((e as CustomEvent).detail === activeSessionId) scrollToBottom();
+    };
+    window.addEventListener("pi:outgoing", outgoing);
+    return () => window.removeEventListener("pi:outgoing", outgoing);
+  }, [activeSessionId, scrollToBottom]);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const last = messages.at(-1);
+    if (!el || !last) return;
+    const signature = last.role === "assistant" ? messages.length + ":" + last.text.length : "";
+    const changed = signature && signature !== lastReply.current;
+    lastReply.current = signature;
+    if (!restored.current) {
+      restored.current = true;
+      try {
+        const position = JSON.parse(recall(key) || "null");
+        if (position && Number.isFinite(position.scroll)) {
+          const anchor = Array.from(el.querySelectorAll<HTMLElement>("[data-message-id]")).find(
+            (node) => node.dataset.messageId === position.id,
+          );
+          el.scrollTop = anchor
+            ? el.scrollTop +
+              anchor.getBoundingClientRect().top -
+              el.getBoundingClientRect().top -
+              position.offset
+            : position.scroll;
+          following.current = false;
+          setShowScrollBottom(true);
+          return;
+        }
+      } catch {
+        /* A missing or stale anchor falls back to the latest turn. */
+      }
+    }
+    if (following.current) el.scrollTop = el.scrollHeight;
+    else if (changed) setUnread(true);
+  }, [messages, key]);
+  useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = distance <= NEAR_BOTTOM_PX;
-    isNearBottomRef.current = nearBottom;
-    setShowScrollBottom(!nearBottom && el.scrollHeight > el.clientHeight + 80);
-  }, []);
-
-  // 切换会话时重置贴底状态并滚至底部
-  useEffect(() => {
-    isNearBottomRef.current = true;
-    const raf = requestAnimationFrame(() => scrollToBottom("auto"));
-    return () => cancelAnimationFrame(raf);
-  }, [activeSessionId, scrollToBottom]);
-
-  // 消息或流式增量更新时，仅在贴底状态自动跟随
-  useEffect(() => {
-    if (!isNearBottomRef.current) return;
-    const raf = requestAnimationFrame(() => scrollToBottom("auto"));
-    return () => cancelAnimationFrame(raf);
-  }, [messages, scrollToBottom]);
+    const resize = new ResizeObserver(() => {
+      if (restored.current && following.current) el.scrollTop = el.scrollHeight;
+    });
+    resize.observe(el);
+    const thread = el.querySelector(".chat-thread");
+    if (thread) resize.observe(thread);
+    return () => resize.disconnect();
+  }, [activeSessionId, !!messages.length]);
 
   const handleOpenDiff = useCallback(
     (path: string) => {
@@ -119,11 +182,11 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
           <button
             type="button"
             className="scroll-bottom-btn"
-            aria-label="回到底部"
-            onClick={() => scrollToBottom("smooth")}
+            aria-label={unread ? "有新回复" : "回到底部"}
+            onClick={scrollToBottom}
           >
             <IconChevronDown />
-            <span>回到底部</span>
+            <span>{unread ? "有新回复" : "回到底部"}</span>
           </button>
         )}
       </div>

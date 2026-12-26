@@ -164,7 +164,7 @@ export interface CodeCardProps {
   filename?: string;
 }
 
-async function copyText(text: string): Promise<boolean> {
+export async function copyText(text: string): Promise<boolean> {
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
@@ -406,7 +406,9 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   const extraCodeBlocks = useMemo(() => {
     if (!codeBlocks || codeBlocks.length === 0) return [];
     const embeddedCodes = new Set(
-      blocks.filter((b): b is Extract<MdBlock, { kind: "code" }> => b.kind === "code").map((b) => b.code.trim()),
+      blocks
+        .filter((b): b is Extract<MdBlock, { kind: "code" }> => b.kind === "code")
+        .map((b) => b.code.trim()),
     );
     return codeBlocks.filter((cb) => !embeddedCodes.has(cb.code.trim()));
   }, [blocks, codeBlocks]);
@@ -425,12 +427,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
 
         if (block.kind === "code") {
           return (
-            <CodeCard
-              key={index}
-              language={block.language}
-              filename={block.filename}
-              code={block.code}
-            />
+            <CodeCard key={index} language={block.language} filename={block.filename} code={block.code} />
           );
         }
 

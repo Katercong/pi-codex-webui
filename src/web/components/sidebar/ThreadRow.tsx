@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { SessionTitleInput } from "../ui/SessionTitleInput";
+import { ActionMenu } from "../ui/ActionMenu";
+import { recall } from "../../state/tabMemory";
 import { useApp } from "../../state/AppProvider";
 import { IconChevronDown, IconCopy, IconFork, IconPencil, IconPlus, IconTrash } from "../ui/Icons";
 import type { SessionSummary, WorkspaceSummary } from "@shared/index";
@@ -63,43 +66,23 @@ export interface ThreadRowProps {
 }
 
 export function ThreadRow({ session, onSelected }: ThreadRowProps) {
-  const { activeSessionId, selectSession, renameSession, cloneSession, deleteSession } = useApp();
+  const {
+    activeSessionId,
+    selectSession,
+    cloneSession,
+    deleteSession,
+    draftBySession,
+    composerText,
+    composerAttachments,
+  } = useApp();
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(session.title);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const committedRef = useRef(false);
-
   const active = session.id === activeSessionId;
   const indicator = indicatorForSession(session);
   const statusMeta = STATUS_META[indicator];
 
-  useEffect(() => {
-    if (!editing) return;
-    const input = inputRef.current;
-    if (!input) return;
-    input.focus();
-    input.select();
-  }, [editing]);
-
-  const startRename = useCallback(() => {
-    setDraft(session.title);
-    committedRef.current = false;
-    setEditing(true);
-  }, [session.title]);
-
-  const commitRename = useCallback(() => {
-    if (committedRef.current) return;
-    committedRef.current = true;
-    setEditing(false);
-    const next = draft.trim();
-    if (next && next !== session.title) void renameSession(session.id, next);
-  }, [draft, session.id, session.title, renameSession]);
-
-  const cancelRename = useCallback(() => {
-    committedRef.current = true;
-    setEditing(false);
-  }, []);
-
+  const hasDraft = active
+    ? !!(composerText || composerAttachments.length)
+    : !!(draftBySession[session.id] ?? recall("draft." + session.id));
   const handleSelect = useCallback(() => {
     if (editing) return;
     selectSession(session.id, session);
@@ -107,148 +90,50 @@ export function ThreadRow({ session, onSelected }: ThreadRowProps) {
   }, [editing, selectSession, session, onSelected]);
 
   return (
-    <div
-      className="thread-row"
-      data-active={String(active)}
-      role="button"
-      tabIndex={0}
-      aria-current={active ? "true" : undefined}
-      title={session.title}
-      onClick={handleSelect}
-      onKeyDown={(event) => {
-        if (editing) return;
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          handleSelect();
-        }
-      }}
-    >
-      <span
-        className={`status-dot ${statusMeta.className}`.trim()}
-        title={statusMeta.label}
-        aria-label={statusMeta.label}
-      />
-
+    <div className="thread-row" data-active={String(active)}>
       {editing ? (
-        <input
-          ref={inputRef}
-          className="thread-rename-input"
-          type="text"
-          value={draft}
-          aria-label="重命名会话"
-          onChange={(event) => setDraft(event.target.value)}
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => {
-            event.stopPropagation();
-            if (event.key === "Enter") {
-              event.preventDefault();
-              commitRename();
-            } else if (event.key === "Escape") {
-              event.preventDefault();
-              cancelRename();
-            }
-          }}
-          onBlur={commitRename}
-        />
+        <SessionTitleInput id={session.id} title={session.title} onFinish={() => setEditing(false)} />
       ) : (
         <>
-          <span className="thread-title">{session.title}</span>
-          {session.parentSession && <IconFork className="thread-fork-icon" aria-label="分叉会话" />}
-          <span className="thread-time tnum">{formatRelativeTime(session.updatedAt)}</span>
-          <span className="thread-actions">
-            <button
-              className="thread-mini-btn"
-              type="button"
-              title="重命名"
-              aria-label="重命名"
-              onClick={(event) => {
-                event.stopPropagation();
-                startRename();
-              }}
-            >
+          <button
+            className="thread-select"
+            aria-current={active ? "true" : undefined}
+            title={session.title}
+            onClick={handleSelect}
+          >
+            <span
+              className={`status-dot ${statusMeta.className}`}
+              title={statusMeta.label}
+              aria-label={statusMeta.label}
+            />
+            <span className="thread-title">{session.title}</span>
+            {session.parentSession && <IconFork className="thread-fork-icon" aria-label="分叉会话" />}
+            {hasDraft ? (
+              <small className="thread-draft">草稿</small>
+            ) : (
+              <span className="thread-time tnum">{formatRelativeTime(session.updatedAt)}</span>
+            )}
+          </button>
+          <ActionMenu label="会话操作">
+            <div className="action-caption">
+              {session.title}
+              <small>{session.cwd}</small>
+            </div>
+            <button onClick={() => setEditing(true)}>
               <IconPencil />
+              重命名
             </button>
-            <button
-              className="thread-mini-btn"
-              type="button"
-              title="克隆会话"
-              aria-label="克隆会话"
-              onClick={(event) => {
-                event.stopPropagation();
-                void cloneSession(session.id);
-              }}
-            >
+            <button onClick={() => void cloneSession(session.id)}>
               <IconCopy />
+              克隆会话
             </button>
-            <button
-              className="thread-mini-btn danger"
-              type="button"
-              title="删除会话"
-              aria-label="删除会话"
-              onClick={(event) => {
-                event.stopPropagation();
-                void deleteSession(session.id);
-              }}
-            >
+            <button className="danger" onClick={() => void deleteSession(session.id)}>
               <IconTrash />
+              删除会话
             </button>
-          </span>
+          </ActionMenu>
         </>
       )}
-    </div>
-  );
-}
-
-/* -------------------------------------------------------------------------- */
-/* 工作区分组                                                                   */
-/* -------------------------------------------------------------------------- */
-
-export interface WorkspaceGroupProps {
-  workspace: WorkspaceSummary;
-  sessions: SessionSummary[];
-  collapsed: boolean;
-  onToggleCollapsed: (path: string) => void;
-}
-
-export function WorkspaceGroup({ workspace, sessions, collapsed, onToggleCollapsed }: WorkspaceGroupProps) {
-  const { createSession } = useApp();
-
-  return (
-    <div className="ws-group" data-collapsed={String(collapsed)}>
-      <div className="ws-header">
-        <button
-          className="ws-toggle"
-          type="button"
-          title={workspace.path}
-          aria-expanded={!collapsed}
-          onClick={() => onToggleCollapsed(workspace.path)}
-        >
-          <IconChevronDown className="ws-caret" />
-          <span className="ws-name">{workspace.name}</span>
-          <span className="ws-count tnum">{sessions.length}</span>
-        </button>
-        <button
-          className="ws-add"
-          type="button"
-          title="在此目录新建会话"
-          aria-label="新建会话"
-          onClick={() => {
-            void createSession(workspace.path);
-          }}
-        >
-          <IconPlus />
-        </button>
-      </div>
-
-      <div className="ws-threads">
-        <div className="ws-threads-inner">
-          {sessions.length === 0 ? (
-            <div className="ws-empty">暂无会话</div>
-          ) : (
-            sessions.map((session) => <ThreadRow key={session.id} session={session} />)
-          )}
-        </div>
-      </div>
     </div>
   );
 }

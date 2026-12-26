@@ -1656,48 +1656,50 @@
   flex-shrink: 0;
 }
 
-.thread-actions {
-  display: none;
+.thread-select {
+  display: flex;
+  flex: 1;
+  min-width: 0;
   align-items: center;
-  gap: 2px;
+  gap: 7px;
+  height: 100%;
+  text-align: left;
+}
+.thread-draft { color: var(--ink-2); font-size: var(--text-num); }
+.action-trigger {
+  color: var(--ink-3);
+  min-width: 30px;
+  height: 28px;
+  font-size: 11px;
+  letter-spacing: 1px;
+  border-radius: 8px;
   flex-shrink: 0;
 }
-
-.thread-row:hover .thread-time,
-.thread-row:focus-within .thread-time {
-  display: none;
+.action-trigger:hover, .action-trigger[aria-expanded="true"] {background:var(--bg-hover);color:var(--ink-1)}
+.action-list {
+  position:fixed;
+  inset:auto;
+  margin:0;
+  padding:5px;
+  width:max-content;
+  max-width:min(300px,calc(100vw - 16px));
+  max-height:70dvh;
+  border-radius:var(--radius-md);
+  border:1px solid var(--line);
+  color:var(--ink-1);
+  font:inherit;
+  font-size:var(--text-ui);
+  box-shadow:var(--shadow-float);
+  background:var(--bg-surface);
 }
-
-.thread-row:hover .thread-actions,
-.thread-row:focus-within .thread-actions {
-  display: inline-flex;
-}
-
-.thread-mini-btn {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  display: inline-grid;
-  place-items: center;
-  color: var(--ink-2);
-  transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
-}
-
-.thread-mini-btn:hover {
-  background: var(--bg-active);
-  color: var(--ink-1);
-}
-
-.thread-mini-btn.danger:hover {
-  background: var(--status-err-soft);
-  color: var(--status-err);
-}
-
-.thread-mini-btn svg {
-  width: 13px;
-  height: 13px;
-}
-
+.action-list:popover-open { display:flex; flex-direction:column; }
+.action-list button { display:flex; align-items:center; gap:8px; border-radius:6px; padding:8px 12px; min-width:140px; }
+.action-list button:hover, .action-list button:focus-visible { background:var(--bg-hover); }
+.action-list button:disabled {opacity:.45}
+.action-list svg {width:15px;height:15px}
+.action-list .danger { color:var(--status-err); }
+.action-caption { padding:8px 12px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; white-space:normal; }
+.action-caption small {display:block;color:var(--ink-3);margin-top:4px}
 .thread-rename-input {
   flex: 1;
   min-width: 0;
