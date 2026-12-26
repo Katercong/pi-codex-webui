@@ -1,6 +1,24 @@
 {
   "name": "pi-codex-webui",
   "version": "0.1.0",
+  "description": "Lightweight Codex-style WebUI for pi (@earendil-works/pi-coding-agent), optimized for 1GB VPS over SSH tunnels.",
+  "license": "MIT",
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-coding-agent",
+    "codex",
+    "webui",
+    "ai-agent"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Katercong/pi-codex-webui.git"
+  },
+  "homepage": "https://github.com/Katercong/pi-codex-webui#readme",
+  "bugs": {
+    "url": "https://github.com/Katercong/pi-codex-webui/issues"
+  },
   "private": false,
   "type": "module",
   "packageManager": "pnpm@12.10.1",
@@ -8,10 +26,16 @@
   "bin": {
     "pi-codex-webui": "./bin/pi-codex-webui.mjs"
   },
+  "pi": {
+    "extensions": [
+      "./dist/index.js"
+    ]
+  },
   "files": [
     "bin",
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=22.5.0"
@@ -23,11 +47,8 @@
     "build": "pnpm run build:web && pnpm run build:server",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
-    "test": "tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js"
-  },
-  "dependencies": {
-    "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/test/*.test.js",
+    "prepublishOnly": "pnpm run typecheck && pnpm run build && pnpm run test"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",
@@ -35,6 +56,8 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.4.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
     "tailwindcss": "^4.1.0",
     "typescript": "^5.8.0",
     "vite": "^6.2.0"

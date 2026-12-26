@@ -2,6 +2,7 @@
  * pi 扩展入口（支持 `pi install npm:pi-codex-webui` 后通过 `pi --web` 或 `/web` 启动）。
  */
 
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -33,7 +34,9 @@ interface PiExtensionApi {
 }
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
-const defaultStaticDir = path.join(currentDir, "dist", "web");
+const defaultStaticDir = existsSync(path.join(currentDir, "web"))
+  ? path.join(currentDir, "web")
+  : path.join(currentDir, "dist", "web");
 
 let activeServer: StartedWebUiServer | null = null;
 
