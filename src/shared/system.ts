@@ -1,0 +1,70 @@
+/**
+ * 系统契约：通用错误、内存档位、Worker 指标、健康检查与连接状态。
+ * 字段统一 camelCase，与 SPEC.md §8.1 / §8.2 逐字对齐。
+ */
+
+/** 统一错误码（SPEC §8.1）。 */
+export type ApiErrorCode =
+  | "UNAUTHORIZED"
+  | "BAD_REQUEST"
+  | "NOT_FOUND"
+  | "FORBIDDEN_PATH"
+  | "WORKER_LIMIT_REACHED"
+  | "PI_NOT_AVAILABLE"
+  | "GIT_NOT_REPO"
+  | "CONFLICT"
+  | "INTERNAL_ERROR";
+
+/** 统一错误返回体（SPEC §8.1）。 */
+export interface ApiError {
+  code: ApiErrorCode;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+/** 内存档位（SPEC §3.2 / §8.2）。 */
+export type MemoryTier = "low" | "standard" | "high";
+
+/** Worker 运行状态（SPEC §8.2）。 */
+export type WorkerStatus = "starting" | "idle" | "running" | "compacting" | "waitingUi" | "error";
+
+/** 宿主机与服务端内存指标、档位与活跃 Worker 列表（SPEC §3.3 / §8.2）。 */
+export interface SystemMetrics {
+  memoryTier: MemoryTier;
+  hostTotalBytes: number;
+  hostAvailableBytes: number;
+  serverRssBytes: number;
+  serverHeapUsedBytes: number;
+  maxWorkers: number;
+  idleTtlSec: number;
+  activeWorkerCount: number;
+  workers: WorkerSummary[];
+  updatedAt: string;
+}
+
+/** 单个活跃 Worker 摘要（SPEC §8.2）。 */
+export interface WorkerSummary {
+  sessionId: string;
+  cwd: string;
+  title: string;
+  status: WorkerStatus;
+  lastActiveAt: string;
+  idleSec: number;
+  rssBytes: number | null;
+  pendingUiCount: number;
+}
+
+/** 健康检查返回（SPEC §8.3 GET /api/health）。 */
+export interface HealthResponse {
+  version: string;
+  piAvailable: boolean;
+  piVersion: string | null;
+  authRequired: boolean;
+  hasConfiguredProvider: boolean;
+}
+
+/** 数据来源模式：可切换的 Mock 契约层或真实服务端。 */
+export type DataMode = "mock" | "live";
+
+/** WebSocket / SSH 隧道连接状态。 */
+export type ConnectionState = "connected" | "reconnecting" | "disconnected";

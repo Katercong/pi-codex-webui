@@ -1,0 +1,369 @@
+/**
+ * 通信契约：WebSocket 双向消息（SPEC §8.4）与 HTTP REST 请求/响应类型（SPEC §8.3）。
+ * 字段统一 camelCase。
+ */
+
+import type { ContextUsage, ImageAttachment, SessionSummary, ThinkingLevel } from "./session";
+import type { ApiError, SystemMetrics, WorkerStatus } from "./system";
+
+/* -------------------------------------------------------------------------- */
+/* 客户端 -> 服务端（SPEC §8.4）                                                */
+/* -------------------------------------------------------------------------- */
+
+export type ClientWsMessage =
+  | { type: "ping"; ts: number }
+  | { type: "subscribe"; sessionId: string; lastSeq?: number }
+  | { type: "unsubscribe"; sessionId: string }
+  | {
+      type: "prompt";
+      requestId: string;
+      sessionId: string;
+      cwd: string;
+      message: string;
+      images?: ImageAttachment[];
+      streamingBehavior?: "steer" | "followUp";
+    }
+  | {
+      type: "steer";
+      requestId: string;
+      sessionId: string;
+      message: string;
+      images?: ImageAttachment[];
+    }
+  | {
+      type: "followUp";
+      requestId: string;
+      sessionId: string;
+      message: string;
+      images?: ImageAttachment[];
+    }
+  | { type: "abort"; requestId: string; sessionId: string }
+  | { type: "clearQueue"; requestId: string; sessionId: string }
+  | {
+      type: "setModel";
+      requestId: string;
+      sessionId: string;
+      provider: string;
+      modelId: string;
+    }
+  | { type: "setThinkingLevel"; requestId: string; sessionId: string; level: string }
+  | {
+      type: "compact";
+      requestId: string;
+      sessionId: string;
+      customInstructions?: string;
+    }
+  | { type: "getCommands"; requestId: string; sessionId: string }
+  | { type: "getModels"; requestId: string; sessionId: string }
+  | {
+      type: "extensionUiResponse";
+      sessionId: string;
+      id: string;
+      value?: string;
+      confirmed?: boolean;
+      cancelled?: boolean;
+    };
+
+/* -------------------------------------------------------------------------- */
+/* 服务端 -> 客户端（SPEC §8.4）                                                */
+/* -------------------------------------------------------------------------- */
+
+/** `setWidget` 提示条位置。 */
+export type WidgetPlacement = "aboveEditor" | "belowEditor";
+
+/** Composer 上/下方轻量提示条（SPEC §4.4 setWidget）。 */
+export interface WidgetPayload {
+  lines: string[];
+  placement: WidgetPlacement;
+}
+
+/** 待发队列全量列表（SPEC §4.4 queue_update）。 */
+export interface QueueState {
+  steering: string[];
+  followUp: string[];
+}
+
+/** 流式快照中的模型描述（`unknown` 契约字段的前端收敛类型）。 */
+export interface ModelRef {
+  provider: string;
+  id: string;
+  name: string;
+  contextWindow: number | null;
+  reasoning: boolean;
+}
+
+/** 订阅活跃会话下发的运行态全量快照（SPEC §3.4 / §8.4）。 */
+export interface ThreadSnapshot {
+  sessionId: string;
+  seq: number;
+  status: WorkerStatus;
+  isStreaming: boolean;
+  isCompacting: boolean;
+  model: unknown | null;
+  thinkingLevel: string | null;
+  availableThinkingLevels: string[];
+  contextUsage: ContextUsage | null;
+  partialAssistant: unknown | null;
+  activeTools: Record<string, unknown>;
+  queue: QueueState;
+  pendingUiRequests: Record<string, unknown>[];
+  statusMap: Record<string, string>;
+  widgets: Record<string, WidgetPayload>;
+}
+
+export type ServerWsMessage =
+  | { type: "pong"; ts: number }
+  | { type: "systemMetrics"; metrics: SystemMetrics }
+  | {
+      type: "commandResult";
+      requestId: string;
+      sessionId: string;
+      success: boolean;
+      data?: unknown;
+      error?: ApiError;
+    }
+  | ({ type: "threadSnapshot" } & ThreadSnapshot)
+  | {
+      type: "rpcEvent";
+      sessionId: string;
+      seq: number;
+      event: Record<string, unknown>;
+    }
+  | {
+      type: "workerStateChanged";
+      sessionId: string;
+      status: WorkerStatus | null;
+      reason?: string;
+    }
+  | {
+      type: "error";
+      error: ApiError;
+    };
+
+/* -------------------------------------------------------------------------- */
+/* REST：Git（SPEC §8.3 / §8.5）                                                */
+/* -------------------------------------------------------------------------- */
+
+/** Git 变更状态标记。 */
+export type GitFileStatus = "M" | "A" | "D" | "U" | "R";
+
+/** 单文件 Git 变更条目。 */
+export interface GitChangedFile {
+  path: string;
+  status: GitFileStatus;
+  additions: number;
+  deletions: number;
+  staged: boolean;
+  touchedByAgent: boolean;
+}
+
+/** `GET /api/git/status?cwd=...` 返回。 */
+export interface GitStatusResponse {
+  cwd: string;
+  isRepo: boolean;
+  branch: string | null;
+  files: GitChangedFile[];
+  additions: number;
+  deletions: number;
+  updatedAt: string;
+}
+
+/** Diff 行类型：hunk 头、上下文、新增、删除。 */
+export type GitDiffLineKind = "hunk" | "ctx" | "add" | "del";
+
+/** 单行 Diff 数据（Unified / Split 共用）。 */
+export interface GitDiffLine {
+  kind: GitDiffLineKind;
+  text: string;
+  oldLine: number | null;
+  newLine: number | null;
+}
+
+/** `GET /api/git/diff?cwd=...&path=...` 返回。 */
+export interface GitDiffResponse {
+  cwd: string;
+  path: string;
+  status: GitFileStatus;
+  unified: string;
+  lines: GitDiffLine[];
+  additions: number;
+  deletions: number;
+  isBinary: boolean;
+  truncated: boolean;
+}
+
+/** `POST /api/git/discard` 请求体。 */
+export interface GitDiscardRequest {
+  cwd: string;
+  path: string;
+  /** 移除未追踪文件时必须显式置为 true。 */
+  untracked?: boolean;
+}
+
+/** 回滚后可撤销快照。 */
+export interface DiscardUndoSnapshot {
+  cwd: string;
+  path: string;
+  backupId: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+/* -------------------------------------------------------------------------- */
+/* REST：文件系统（SPEC §8.3）                                                  */
+/* -------------------------------------------------------------------------- */
+
+/** 目录树节点。 */
+export interface FsTreeNode {
+  name: string;
+  rel: string;
+  isDirectory: boolean;
+  sizeBytes: number | null;
+  mtimeMs: number | null;
+  hasChildren: boolean;
+}
+
+/** `GET /api/fs/tree?cwd=...&rel=...` 返回（懒加载单层）。 */
+export interface FsTreeResponse {
+  cwd: string;
+  rel: string;
+  entries: FsTreeNode[];
+  truncated: boolean;
+}
+
+/** `GET /api/fs/search?cwd=...&q=...` 返回。 */
+export interface FsSearchResponse {
+  cwd: string;
+  query: string;
+  hits: { rel: string; name: string; isDirectory: boolean; score: number }[];
+  truncated: boolean;
+}
+
+/** 文件预览类型。 */
+export type FsFileKind = "text" | "image" | "binary";
+
+/** `GET /api/fs/file?cwd=...&rel=...` 返回。 */
+export interface FsFilePreviewResponse {
+  cwd: string;
+  rel: string;
+  name: string;
+  kind: FsFileKind;
+  mimeType: string;
+  sizeBytes: number;
+  truncated: boolean;
+  language: string | null;
+  content: string | null;
+  mtimeMs: number | null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* REST：Model / Provider（SPEC §7 / §8.3）                                     */
+/* -------------------------------------------------------------------------- */
+
+/** 上游 Provider 协议类型。 */
+export type ProviderProtocol = "openai-compatible" | "anthropic" | "google" | "ollama" | "vllm";
+
+/** 单模型条目配置。 */
+export interface ProviderModelConfig {
+  id: string;
+  name: string;
+  contextWindow: number | null;
+  maxTokens: number | null;
+  reasoning: boolean;
+  input: ("text" | "image")[];
+}
+
+/** 脱敏后的 Provider 配置（永不包含明文 apiKey）。 */
+export interface MaskedProviderConfig {
+  id: string;
+  name: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  hasKey: boolean;
+  maskedKey: string | null;
+  models: ProviderModelConfig[];
+  updatedAt: string | null;
+}
+
+/** `PUT /api/models/providers/:id` 请求体。 */
+export interface ProviderUpsertRequest {
+  id: string;
+  name: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  /** 留空或省略表示保留原密钥不变。 */
+  apiKey?: string;
+  /** 显式置为 true 才清空密钥。 */
+  clearApiKey?: boolean;
+  models: ProviderModelConfig[];
+}
+
+/** `POST /api/models/probe` 请求体。 */
+export interface ProbeProviderRequest {
+  providerId?: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  apiKey?: string;
+  modelId?: string;
+}
+
+/** `POST /api/models/probe` 返回。 */
+export interface ProbeProviderResponse {
+  ok: boolean;
+  statusCode: number | null;
+  latencyMs: number;
+  message: string | null;
+}
+
+/** `POST /api/models/discover` 请求体。 */
+export interface DiscoverModelsRequest {
+  providerId?: string;
+  protocol: ProviderProtocol;
+  baseUrl: string;
+  apiKey?: string;
+}
+
+/** `POST /api/models/discover` 返回。 */
+export interface DiscoverModelsResponse {
+  ok: boolean;
+  models: { id: string; name: string; contextWindow: number | null }[];
+  statusCode: number | null;
+  message: string | null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* REST：Workspace / Session 请求体（SPEC §8.3）                                */
+/* -------------------------------------------------------------------------- */
+
+/** `POST /api/workspaces` 请求体。 */
+export interface CreateWorkspaceRequest {
+  path: string;
+}
+
+/** `POST /api/sessions` 请求体（登记草稿，懒启动）。 */
+export interface CreateSessionRequest {
+  cwd: string;
+  title?: string;
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
+}
+
+/** `POST /api/sessions/:id/fork` 请求体。 */
+export interface ForkSessionRequest {
+  entryId: string;
+}
+
+/** `PATCH /api/sessions/:id/rename` 请求体。 */
+export interface RenameSessionRequest {
+  title: string;
+}
+
+/** `DELETE /api/sessions/:id` 与分叉/克隆接口统一返回。 */
+export type SessionMutationResponse = SessionSummary;
+
+/** 模型列表响应（`GET /api/models/providers`）。 */
+export interface ProvidersResponse {
+  providers: MaskedProviderConfig[];
+  defaultProviderId: string | null;
+  defaultModelId: string | null;
+}
