@@ -1,0 +1,1117 @@
+"use client";
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+
+import type {
+  ChatMessage,
+  ConnectionState,
+  DataMode,
+  ExtensionItem,
+  ExtensionUiRequest,
+  FsFilePreviewResponse,
+  GitChangedFile,
+  ImageAttachment,
+  MaskedProviderConfig,
+  MemoryTier,
+  ScheduledTask,
+  ServerWsMessage,
+  SessionSummary,
+  SystemMetrics,
+  ThinkingLevel,
+  WorkerStatus,
+  WorkspaceSummary,
+} from "@shared/index";
+
+import { createLiveTransport } from "../api/liveTransport";
+import { createMockTransport } from "../api/mockTransport";
+import {
+  createTransport,
+  registerTransportFactory,
+  resolveTransportMode,
+  setTransportMode as persistTransportMode,
+  type CodexTransport,
+} from "../api/transport";
+import { useTheme, type ResolvedTheme, type ThemePreference } from "./useTheme";
+
+/* -------------------------------------------------------------------------- */
+/* 基础类型                                                                    */
+/* -------------------------------------------------------------------------- */
+
+export type ToastKind = "ok" | "warn" | "err";
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  kind: ToastKind;
+  undo?: () => void;
+}
+
+export type DrawerTab = "changes" | "files";
+export type DiffMode = "unified" | "split";
+
+export interface LightboxImage {
+  src: string;
+  title: string;
+  path: string | null;
+}
+
+export interface LightboxState {
+  open: boolean;
+  items: LightboxImage[];
+  index: number;
+}
+
+export interface ProcessUiState {
+  open: boolean;
+  userToggled: boolean;
+}
+
+export interface PendingAttachment {
+  id: string;
+  name: string;
+  attachment: ImageAttachment;
+}
+
+export interface QueueEntry {
+  id: string;
+  kind: "steer" | "followUp";
+  text: string;
+}
+
+/** 通过 会话 + 消息 id 键控，保持展开/收起状态与用户手动切换保护。 */
+export type ProcessUiMap = Record<string, ProcessUiState>;
+
+export interface AppState {
+  /* 主题与外观 */
+  theme: ResolvedTheme;
+  themePreference: ThemePreference;
+  setThemePreference: (next: ThemePreference) => void;
+  toggleTheme: () => void;
+
+  /* 布局 */
+  sidebarOpen: boolean;
+  drawerOpen: boolean;
+  drawerWidth: number;
+  setDrawerWidth: (width: number) => void;
+  toggleSidebar: () => void;
+  setSidebarOpen: (open: boolean) => void;
+  toggleDrawer: () => void;
+  setDrawerOpen: (open: boolean) => void;
+  drawerTab: DrawerTab;
+  setDrawerTab: (tab: DrawerTab) => void;
+  diffMode: DiffMode;
+  setDiffMode: (mode: DiffMode) => void;
+
+  /* 传输与连接 */
+  mode: DataMode;
+  connectionState: ConnectionState;
+  reconnectBanner: string | null;
+  switchMode: (mode: DataMode) => void;
+  simulateReconnect: () => void;
+  health: { piAvailable: boolean; version: string } | null;
+
+  /* 系统 */
+  metrics: SystemMetrics | null;
+  setTier: (tier: MemoryTier) => Promise<void>;
+
+  /* 工作区与会话 */
+  workspaces: WorkspaceSummary[];
+  sessions: SessionSummary[];
+  activeSessionId: string | null;
+  activeSession: SessionSummary | null;
+  selectSession: (id: string) => void;
+  createSession: (cwd: string) => Promise<void>;
+  forkSessionAt: (entryId: string | null) => Promise<void>;
+  cloneSession: (sessionId: string) => Promise<void>;
+  renameSession: (sessionId: string, title: string) => Promise<void>;
+  deleteSession: (sessionId: string) => Promise<void>;
+  addWorkspace: (path: string) => Promise<void>;
+
+  /* 消息与流式状态 */
+  messages: ChatMessage[];
+  setMessages: (updater: (prev: ChatMessage[]) => ChatMessage[]) => void;
+  patchStreamingMessage: (messageId: string, patch: (message: ChatMessage) => ChatMessage) => void;
+  processUi: ProcessUiMap;
+  toggleProcess: (key: string, defaultOpen: boolean) => void;
+  setProcessOpen: (key: string, open: boolean, userToggled?: boolean) => void;
+  streamingStatus: WorkerStatus | null;
+  activeThinkingLevel: string | null;
+  activeModelId: string | null;
+
+  /* Composer */
+  composerText: string;
+  setComposerText: (text: string) => void;
+  composerAttachments: PendingAttachment[];
+  addAttachment: (item: PendingAttachment) => void;
+  removeAttachment: (id: string) => void;
+  draftBySession: Record<string, string>;
+  queue: QueueEntry[];
+  sendPrompt: (text: string, images: ImageAttachment[], behavior?: "steer" | "followUp") => Promise<void>;
+  stopGeneration: () => Promise<void>;
+  clearQueue: () => Promise<void>;
+  compactContext: () => Promise<void>;
+  setModel: (providerId: string, modelId: string) => Promise<void>;
+  setThinkingLevel: (level: ThinkingLevel) => Promise<void>;
+
+  /* Git 与文件 */
+  changes: GitChangedFile[];
+  selectedChangePath: string | null;
+  setSelectedChangePath: (path: string) => void;
+  refreshGit: (cwd: string) => Promise<void>;
+  discardChange: (path: string) => Promise<void>;
+  filePreview: FsFilePreviewResponse | null;
+  selectFile: (rel: string) => Promise<void>;
+
+  /* Lightbox */
+  lightbox: LightboxState;
+  openLightbox: (items: LightboxImage[], index: number) => void;
+  closeLightbox: () => void;
+  shiftLightbox: (delta: number) => void;
+
+  /* 管理面 */
+  providers: MaskedProviderConfig[];
+  selectedModelId: string | null;
+  extensions: ExtensionItem[];
+  toggleExtension: (id: string, enabled: boolean) => Promise<void>;
+  scheduleItems: ScheduledTask[];
+  refreshProviders: () => Promise<void>;
+  refreshExtensions: () => Promise<void>;
+  refreshSchedules: () => Promise<void>;
+
+  /* 扩展 UI 弹窗 */
+  pendingUi: ExtensionUiRequest[];
+  respondUi: (
+    request: ExtensionUiRequest,
+    response: { value?: string; confirmed?: boolean; cancelled?: boolean },
+  ) => Promise<void>;
+
+  /* Toast */
+  toasts: ToastItem[];
+  pushToast: (message: string, kind?: ToastKind, undo?: () => void) => void;
+  dismissToast: (id: string) => void;
+
+  /* 传输实例（供组件发起底层指令） */
+  transport: CodexTransport;
+}
+
+const AppContext = createContext<AppState | null>(null);
+
+/* -------------------------------------------------------------------------- */
+/* 工具函数                                                                    */
+/* -------------------------------------------------------------------------- */
+
+let toastSeq = 0;
+let requestSeq = 0;
+
+function nextRequestId(): string {
+  requestSeq += 1;
+  return `req-${Date.now().toString(36)}-${requestSeq}`;
+}
+
+export function processKeyFor(sessionId: string | null, messageId: string): string {
+  return `${sessionId ?? "local"}::${messageId}`;
+}
+
+function mergeQueueState(steering: string[], followUp: string[]): QueueEntry[] {
+  return [
+    ...steering.map((text, index) => ({ id: `steer-${index}`, kind: "steer" as const, text })),
+    ...followUp.map((text, index) => ({ id: `follow-${index}`, kind: "followUp" as const, text })),
+  ];
+}
+
+/* -------------------------------------------------------------------------- */
+/* 工厂注册                                                                    */
+/* -------------------------------------------------------------------------- */
+
+registerTransportFactory("mock", () => createMockTransport());
+registerTransportFactory("live", () => createLiveTransport());
+
+/* -------------------------------------------------------------------------- */
+/* Provider                                                                   */
+/* -------------------------------------------------------------------------- */
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const { preference: themePreference, theme, setPreference, toggleTheme } = useTheme();
+
+  /* ------------------------------ 布局状态 ------------------------------ */
+
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
+    typeof window === "undefined" ? true : window.innerWidth > 960,
+  );
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(() =>
+    typeof window === "undefined" ? true : window.innerWidth > 1180,
+  );
+  const [drawerWidth, setDrawerWidthState] = useState(488);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>("changes");
+  const [diffMode, setDiffMode] = useState<DiffMode>("unified");
+
+  const setDrawerWidth = useCallback((width: number) => {
+    setDrawerWidthState(Math.max(380, Math.min(680, Math.round(width))));
+  }, []);
+
+  /* ------------------------------ 传输与系统 ------------------------------ */
+
+  const [mode, setMode] = useState<DataMode>(() => resolveTransportMode());
+  const [transport, setTransport] = useState<CodexTransport | null>(null);
+  const transportRef = useRef<CodexTransport | null>(null);
+  const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected");
+  const [reconnectBanner, setReconnectBanner] = useState<string | null>(null);
+  const [health, setHealth] = useState<{ piAvailable: boolean; version: string } | null>(null);
+  const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
+
+  /* ------------------------------ 数据状态 ------------------------------ */
+
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [messages, setMessagesState] = useState<ChatMessage[]>([]);
+  const [processUi, setProcessUi] = useState<ProcessUiMap>({});
+  const [streamingStatus, setStreamingStatus] = useState<WorkerStatus | null>(null);
+  const [activeThinkingLevel, setActiveThinkingLevel] = useState<string | null>("medium");
+  const [activeModelId, setActiveModelId] = useState<string | null>("claude-sonnet-4-5");
+
+  const [composerText, setComposerText] = useState("");
+  const [composerAttachments, setComposerAttachments] = useState<PendingAttachment[]>([]);
+  const [draftBySession, setDraftBySession] = useState<Record<string, string>>({});
+  const [queue, setQueue] = useState<QueueEntry[]>([]);
+
+  const [changes, setChanges] = useState<GitChangedFile[]>([]);
+  const [selectedChangePath, setSelectedChangePath] = useState<string | null>(null);
+  const [filePreview, setFilePreview] = useState<FsFilePreviewResponse | null>(null);
+
+  const [lightbox, setLightbox] = useState<LightboxState>({ open: false, items: [], index: 0 });
+
+  const [providers, setProviders] = useState<MaskedProviderConfig[]>([]);
+  const [selectedModelId, setSelectedModelId] = useState<string | null>("claude-sonnet-4-5");
+  const [extensions, setExtensions] = useState<ExtensionItem[]>([]);
+  const [scheduleItems, setScheduleItems] = useState<ScheduledTask[]>([]);
+  const [pendingUi, setPendingUi] = useState<ExtensionUiRequest[]>([]);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const activeSession = useMemo(
+    () => sessions.find((session) => session.id === activeSessionId) ?? null,
+    [sessions, activeSessionId],
+  );
+  const activeSessionRef = useRef<SessionSummary | null>(null);
+  activeSessionRef.current = activeSession;
+
+  /* ------------------------------ Toast ------------------------------ */
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (message: string, kind: ToastKind = "ok", undo?: () => void) => {
+      const id = `toast-${++toastSeq}`;
+      setToasts((prev) => {
+        const next = [...prev, { id, message, kind, undo }];
+        return next.length > 3 ? next.slice(next.length - 3) : next;
+      });
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, 4200);
+    },
+    [],
+  );
+
+  /* ------------------------------ 连接初始化 ------------------------------ */
+
+  useEffect(() => {
+    const instance = createTransport(mode);
+    transportRef.current = instance;
+    setTransport(instance);
+
+    const disposeConnection = instance.onConnectionChange((state) => {
+      setConnectionState(state);
+      if (state === "reconnecting") {
+        setReconnectBanner("连接中断，正在重连并补发增量事件");
+      } else if (state === "connected") {
+        setReconnectBanner((prev) => (prev ? "已恢复连接，状态快照已校准" : prev));
+        const timer = setTimeout(() => setReconnectBanner(null), 1700);
+        return () => clearTimeout(timer);
+      }
+      return undefined;
+    });
+
+    instance.connect();
+
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [nextWorkspaces, nextSessions, providerResp, nextExtensions, nextSchedules] = await Promise.all([
+          instance.listWorkspaces(),
+          instance.listSessions(),
+          instance.listProviders(),
+          instance.listExtensions(),
+          instance.listSchedules(),
+        ]);
+        if (cancelled) return;
+        setWorkspaces(nextWorkspaces);
+        setSessions(nextSessions);
+        setActiveSessionId((prev) => prev ?? nextSessions[0]?.id ?? null);
+        setProviders(providerResp.providers);
+        setSelectedModelId(providerResp.defaultModelId ?? providerResp.providers[0]?.models[0]?.id ?? null);
+        setExtensions(nextExtensions);
+        setScheduleItems(nextSchedules);
+      } catch {
+        if (!cancelled) pushToast("加载初始数据失败", "err");
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      disposeConnection();
+      instance.disconnect();
+    };
+  }, [mode, pushToast]);
+
+  /* ------------------------------ 活跃会话历史 ------------------------------ */
+
+  useEffect(() => {
+    if (!transport || !activeSessionId) return;
+    let cancelled = false;
+    setPendingUi([]);
+
+    void (async () => {
+      try {
+        const history = await transport.getSessionHistory(activeSessionId);
+        if (cancelled) return;
+        setMessagesState(history.messages);
+        setActiveThinkingLevel(history.thinkingLevel ?? "medium");
+        setActiveModelId(history.model ?? "claude-sonnet-4-5");
+        const hasRunning = history.messages.some(
+          (message) => message.role === "assistant" && message.isStreaming,
+        );
+        setStreamingStatus(hasRunning ? "running" : null);
+        const ui = await transport.getPendingUiRequests(activeSessionId);
+        if (!cancelled) setPendingUi(ui);
+      } catch {
+        if (!cancelled) setMessagesState([]);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [transport, activeSessionId]);
+
+  /* ------------------------------ 实时事件订阅 ------------------------------ */
+
+  useEffect(() => {
+    if (!transport) return;
+    return transport.onMessage((message: ServerWsMessage) => {
+      if (message.type === "systemMetrics") {
+        setMetrics(message.metrics);
+        return;
+      }
+      if (message.type === "workerStateChanged") {
+        setSessions((prev) =>
+          prev.map((session) =>
+            session.id === message.sessionId
+              ? { ...session, workerStatus: message.status, updatedAt: new Date().toISOString() }
+              : session,
+          ),
+        );
+        if (message.sessionId === activeSessionId) setStreamingStatus(message.status);
+        return;
+      }
+      if (message.type === "commandResult") {
+        const data = message.data as { steering?: string[]; followUp?: string[] } | undefined;
+        if (data && Array.isArray(data.steering) && Array.isArray(data.followUp)) {
+          const restored = [...data.steering, ...data.followUp];
+          if (restored.length) {
+            setComposerText((prev) => (prev ? `${prev}\n${restored.join("\n")}` : restored.join("\n")));
+          }
+        }
+        return;
+      }
+      if (message.type === "threadSnapshot") {
+        if (message.sessionId !== activeSessionId) return;
+        setQueue(mergeQueueState(message.queue.steering, message.queue.followUp));
+        setStreamingStatus(message.isStreaming ? "running" : message.status);
+        if (message.thinkingLevel) setActiveThinkingLevel(message.thinkingLevel);
+        return;
+      }
+      if (message.type === "rpcEvent") {
+        if (message.sessionId !== activeSessionId) return;
+        const event = message.event as Record<string, unknown>;
+        if (event.type === "queue_update") {
+          const steering = (event.steering as string[] | undefined) ?? [];
+          const followUp = (event.followUp as string[] | undefined) ?? [];
+          setQueue(mergeQueueState(steering, followUp));
+          return;
+        }
+        if (event.type === "agent_settled") {
+          setStreamingStatus("idle");
+          return;
+        }
+        return;
+      }
+      if (message.type === "error") {
+        const text = message.error.message;
+        if (text && text !== "连接已恢复") {
+          pushToast(text, message.error.code === "WORKER_LIMIT_REACHED" ? "err" : "warn");
+        }
+      }
+    });
+  }, [transport, activeSessionId, pushToast]);
+
+  /* ------------------------------ 会话操作 ------------------------------ */
+
+  const selectSession = useCallback(
+    (id: string) => {
+      if (activeSessionId) {
+        setDraftBySession((prev) => ({ ...prev, [activeSessionId]: composerText }));
+      }
+      setActiveSessionId(id);
+      if (typeof window !== "undefined" && window.innerWidth <= 960) setSidebarOpen(false);
+    },
+    [activeSessionId, composerText],
+  );
+
+  const createSession = useCallback(
+    async (cwd: string) => {
+      if (!transport) return;
+      try {
+        const created = await transport.createSession({ cwd });
+        setSessions((prev) => [created, ...prev]);
+        setActiveSessionId(created.id);
+        setMessagesState([]);
+        pushToast("已创建会话草稿");
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "创建会话失败", "err");
+      }
+    },
+    [transport, pushToast],
+  );
+
+  const forkSessionAt = useCallback(
+    async (entryId: string | null) => {
+      if (!transport || !activeSessionId || !entryId) return;
+      try {
+        const forked = await transport.forkSession(activeSessionId, { entryId });
+        setSessions((prev) => [forked, ...prev]);
+        setActiveSessionId(forked.id);
+        pushToast("已从该消息分叉出新会话");
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "分叉失败", "err");
+      }
+    },
+    [transport, activeSessionId, pushToast],
+  );
+
+  const cloneSession = useCallback(
+    async (sessionId: string) => {
+      if (!transport) return;
+      try {
+        const cloned = await transport.cloneSession(sessionId);
+        setSessions((prev) => [cloned, ...prev]);
+        setActiveSessionId(cloned.id);
+        pushToast("已克隆会话");
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "克隆失败", "err");
+      }
+    },
+    [transport, pushToast],
+  );
+
+  const renameSession = useCallback(
+    async (sessionId: string, title: string) => {
+      if (!transport) return;
+      try {
+        const updated = await transport.renameSession(sessionId, { title });
+        setSessions((prev) => prev.map((session) => (session.id === sessionId ? updated : session)));
+        pushToast("会话标题已更新");
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "重命名失败", "err");
+      }
+    },
+    [transport, pushToast],
+  );
+
+  const deleteSession = useCallback(
+    async (sessionId: string) => {
+      if (!transport) return;
+      const snapshot = sessions.find((session) => session.id === sessionId);
+      if (!snapshot) return;
+      try {
+        await transport.deleteSession(sessionId);
+        setSessions((prev) => prev.filter((session) => session.id !== sessionId));
+        if (activeSessionId === sessionId) {
+          const next = sessions.find((session) => session.id !== sessionId);
+          setActiveSessionId(next?.id ?? null);
+        }
+        pushToast("已删除会话", "warn", () => {
+          void (async () => {
+            try {
+              const restored = await transport.createSession({ cwd: snapshot.cwd, title: snapshot.title });
+              setSessions((prev) => [restored, ...prev]);
+              setActiveSessionId(restored.id);
+              pushToast("已撤销删除");
+            } catch {
+              pushToast("撤销失败", "err");
+            }
+          })();
+        });
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "删除失败", "err");
+      }
+    },
+    [transport, sessions, activeSessionId, pushToast],
+  );
+
+  const addWorkspace = useCallback(
+    async (path: string) => {
+      if (!transport) return;
+      try {
+        const created = await transport.createWorkspace({ path });
+        setWorkspaces((prev) => (prev.some((ws) => ws.path === created.path) ? prev : [...prev, created]));
+        pushToast("已添加工作区");
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "添加工作区失败", "err");
+      }
+    },
+    [transport, pushToast],
+  );
+
+  /* ------------------------------ 消息与流式增量 ------------------------------ */
+
+  const setMessages = useCallback((updater: (prev: ChatMessage[]) => ChatMessage[]) => {
+    setMessagesState((prev) => updater(prev));
+  }, []);
+
+  /** 仅替换目标消息引用，保持其他消息不变，避免整列表闪烁或动画复位。 */
+  const patchStreamingMessage = useCallback(
+    (messageId: string, patch: (message: ChatMessage) => ChatMessage) => {
+      setMessagesState((prev) => {
+        const index = prev.findIndex((message) => message.id === messageId);
+        if (index === -1) return prev;
+        const current = prev[index];
+        const next = patch(current);
+        if (next === current) return prev;
+        const copy = prev.slice();
+        copy[index] = next;
+        return copy;
+      });
+    },
+    [],
+  );
+
+  const setProcessOpen = useCallback((key: string, open: boolean, userToggled = false) => {
+    setProcessUi((prev) => {
+      const current = prev[key];
+      if (!userToggled && current?.userToggled) return prev;
+      const next: ProcessUiState = { open, userToggled: userToggled || (current?.userToggled ?? false) };
+      return { ...prev, [key]: next };
+    });
+  }, []);
+
+  const toggleProcess = useCallback((key: string, defaultOpen: boolean) => {
+    setProcessUi((prev) => {
+      const current = prev[key];
+      const currentOpen = current?.open ?? defaultOpen;
+      return { ...prev, [key]: { open: !currentOpen, userToggled: true } };
+    });
+  }, []);
+
+  /* ------------------------------ 发送 / 停止 / 队列 ------------------------------ */
+
+  const refreshActiveHistory = useCallback(
+    async (sessionId: string) => {
+      if (!transport) return;
+      try {
+        const history = await transport.getSessionHistory(sessionId);
+        setMessagesState(history.messages);
+        const stillStreaming = history.messages.some(
+          (message) => message.role === "assistant" && message.isStreaming,
+        );
+        if (!stillStreaming) setStreamingStatus("idle");
+      } catch {
+        /* 忽略 */
+      }
+    },
+    [transport],
+  );
+
+  const sendPrompt = useCallback(
+    async (text: string, images: ImageAttachment[], behavior?: "steer" | "followUp") => {
+      if (!transport || !activeSession) return;
+      const sessionId = activeSession.id;
+      const cwd = activeSession.cwd;
+      const requestId = nextRequestId();
+
+      if (text.trim() === "/compact") {
+        transport.send({ type: "compact", requestId, sessionId });
+        setComposerText("");
+        setTimeout(() => void refreshActiveHistory(sessionId), 120);
+        return;
+      }
+
+      if (streamingStatus === "running") {
+        const kind = behavior === "followUp" ? "followUp" : "steer";
+        if (kind === "steer") {
+          transport.send({ type: "steer", requestId, sessionId, message: text, images });
+        } else {
+          transport.send({ type: "followUp", requestId, sessionId, message: text, images });
+        }
+        setComposerText("");
+        setComposerAttachments([]);
+        pushToast(kind === "steer" ? "已加入插话引导队列" : "已加入排队下条");
+        return;
+      }
+
+      setComposerText("");
+      setComposerAttachments([]);
+      setStreamingStatus("running");
+
+      transport.send({
+        type: "prompt",
+        requestId,
+        sessionId,
+        cwd,
+        message: text,
+        images,
+        ...(behavior ? { streamingBehavior: behavior } : {}),
+      });
+      setTimeout(() => void refreshActiveHistory(sessionId), 160);
+    },
+    [transport, activeSession, streamingStatus, pushToast, refreshActiveHistory],
+  );
+
+  const stopGeneration = useCallback(async () => {
+    if (!transport || !activeSession) return;
+    const sessionId = activeSession.id;
+    transport.send({ type: "clearQueue", requestId: nextRequestId(), sessionId });
+    transport.send({ type: "abort", requestId: nextRequestId(), sessionId });
+    setStreamingStatus("idle");
+    setQueue([]);
+    setMessagesState((prev) =>
+      prev.map((message) => {
+        if (message.role !== "assistant" || !message.isStreaming) return message;
+        return {
+          ...message,
+          isStreaming: false,
+          phase: "aborted",
+          tools: message.tools.map((tool) =>
+            tool.status === "running" ? { ...tool, status: "aborted" as const } : tool,
+          ),
+        };
+      }),
+    );
+    pushToast("已停止生成");
+  }, [transport, activeSession, pushToast]);
+
+  const clearQueue = useCallback(async () => {
+    if (!transport || !activeSession) return;
+    transport.send({ type: "clearQueue", requestId: nextRequestId(), sessionId: activeSession.id });
+    setQueue([]);
+    pushToast("已清空队列");
+  }, [transport, activeSession, pushToast]);
+
+  const compactContext = useCallback(async () => {
+    if (!transport || !activeSession) return;
+    const sessionId = activeSession.id;
+    transport.send({ type: "compact", requestId: nextRequestId(), sessionId });
+    setTimeout(() => {
+      void refreshActiveHistory(sessionId);
+      pushToast("已执行上下文压缩");
+    }, 120);
+  }, [transport, activeSession, pushToast, refreshActiveHistory]);
+
+  const setModel = useCallback(
+    async (providerId: string, modelId: string) => {
+      if (!transport || !activeSession) return;
+      transport.send({
+        type: "setModel",
+        requestId: nextRequestId(),
+        sessionId: activeSession.id,
+        provider: providerId,
+        modelId,
+      });
+      setActiveModelId(modelId);
+      setSelectedModelId(modelId);
+      pushToast("已切换模型");
+    },
+    [transport, activeSession, pushToast],
+  );
+
+  const setThinkingLevel = useCallback(
+    async (level: ThinkingLevel) => {
+      if (!transport || !activeSession) return;
+      transport.send({
+        type: "setThinkingLevel",
+        requestId: nextRequestId(),
+        sessionId: activeSession.id,
+        level,
+      });
+      setActiveThinkingLevel(level);
+    },
+    [transport, activeSession],
+  );
+
+  /* ------------------------------ Git 与文件 ------------------------------ */
+
+  const refreshGit = useCallback(
+    async (cwd: string) => {
+      if (!transport) return;
+      try {
+        const status = await transport.getGitStatus(cwd);
+        setChanges(status.files);
+        setSelectedChangePath((prev) => {
+          if (prev && status.files.some((file) => file.path === prev)) return prev;
+          return status.files[0]?.path ?? null;
+        });
+      } catch {
+        setChanges([]);
+      }
+    },
+    [transport],
+  );
+
+  useEffect(() => {
+    if (!transport || !activeSession) return;
+    void refreshGit(activeSession.cwd);
+  }, [transport, activeSession, refreshGit]);
+
+  const discardChange = useCallback(
+    async (path: string) => {
+      if (!transport) return;
+      const cwd = activeSession?.cwd ?? "";
+      try {
+        const result = await transport.discardGitChange({ cwd, path });
+        setChanges((prev) => {
+          const next = prev.filter((file) => file.path !== path);
+          setSelectedChangePath((selected) => {
+            if (selected !== path) return selected;
+            return next[0]?.path ?? null;
+          });
+          return next;
+        });
+        pushToast(`已回滚：${path}`, "warn", () => {
+          void (async () => {
+            await transport.undoDiscard(cwd, result.backupId);
+            await refreshGit(cwd);
+            pushToast("已撤销回滚");
+          })();
+        });
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "回滚失败", "err");
+      }
+    },
+    [transport, activeSession, pushToast, refreshGit],
+  );
+
+  const selectFile = useCallback(
+    async (rel: string) => {
+      if (!transport || !activeSession) return;
+      try {
+        setFilePreview(await transport.readFsFile(activeSession.cwd, rel));
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "读取文件失败", "err");
+      }
+    },
+    [transport, activeSession, pushToast],
+  );
+
+  /* ------------------------------ Lightbox ------------------------------ */
+
+  const openLightbox = useCallback((items: LightboxImage[], index: number) => {
+    setLightbox({ open: true, items, index });
+  }, []);
+
+  const closeLightbox = useCallback(() => {
+    setLightbox((prev) => ({ ...prev, open: false }));
+  }, []);
+
+  const shiftLightbox = useCallback((delta: number) => {
+    setLightbox((prev) => {
+      if (prev.items.length === 0) return prev;
+      const nextIndex = (prev.index + delta + prev.items.length) % prev.items.length;
+      return { ...prev, index: nextIndex };
+    });
+  }, []);
+
+  /* ------------------------------ 管理面 ------------------------------ */
+
+  const refreshProviders = useCallback(async () => {
+    if (!transport) return;
+    const data = await transport.listProviders();
+    setProviders(data.providers);
+    setSelectedModelId(data.defaultModelId ?? data.providers[0]?.models[0]?.id ?? null);
+  }, [transport]);
+
+  const refreshExtensions = useCallback(async () => {
+    if (!transport) return;
+    setExtensions(await transport.listExtensions());
+  }, [transport]);
+
+  const refreshSchedules = useCallback(async () => {
+    if (!transport) return;
+    setScheduleItems(await transport.listSchedules());
+  }, [transport]);
+
+  const toggleExtension = useCallback(
+    async (id: string, enabled: boolean) => {
+      if (!transport) return;
+      setExtensions(await transport.setExtensionEnabled(id, enabled));
+    },
+    [transport],
+  );
+
+  /* ------------------------------ 扩展 UI 弹窗 ------------------------------ */
+
+  const respondUi = useCallback(
+    async (
+      request: ExtensionUiRequest,
+      response: { value?: string; confirmed?: boolean; cancelled?: boolean },
+    ) => {
+      if (!transport || !activeSession) return;
+      await transport.respondExtensionUi(activeSession.id, request.id, response);
+      setPendingUi((prev) => prev.filter((item) => item.id !== request.id));
+    },
+    [transport, activeSession],
+  );
+
+  /* ------------------------------ 指标与档位 ------------------------------ */
+
+  const setTier = useCallback(
+    async (tier: MemoryTier) => {
+      if (!transport) return;
+      const next = await transport.setMemoryTier(tier);
+      setMetrics(next);
+      const label = next.memoryTier === "low" ? "1GB 低配" : next.memoryTier === "standard" ? "4GB 标准" : "16GB 高配";
+      pushToast(`已切换档位：${label}`);
+    },
+    [transport, pushToast],
+  );
+
+  useEffect(() => {
+    if (!transport) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const [nextMetrics, nextHealth] = await Promise.all([
+          transport.getSystemMetrics(),
+          transport.getHealth(),
+        ]);
+        if (cancelled) return;
+        setMetrics(nextMetrics);
+        setHealth({ piAvailable: nextHealth.piAvailable, version: nextHealth.version });
+      } catch {
+        /* 忽略轮询异常 */
+      }
+    };
+    void load();
+    const timer = setInterval(() => void load(), 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [transport]);
+
+  /* ------------------------------ 模式切换 ------------------------------ */
+
+  const switchMode = useCallback(
+    (next: DataMode) => {
+      persistTransportMode(next);
+      setMode(next);
+      pushToast(next === "mock" ? "已切换到演示模式" : "已切换到实时服务", "warn");
+    },
+    [pushToast],
+  );
+
+  const simulateReconnect = useCallback(() => {
+    transportRef.current?.reconnect();
+  }, []);
+
+  const value = useMemo<AppState>(
+    () => ({
+      theme,
+      themePreference,
+      setThemePreference: setPreference,
+      toggleTheme,
+
+      sidebarOpen,
+      drawerOpen,
+      drawerWidth,
+      setDrawerWidth,
+      toggleSidebar: () => setSidebarOpen((prev) => !prev),
+      setSidebarOpen,
+      toggleDrawer: () => setDrawerOpen((prev) => !prev),
+      setDrawerOpen,
+      drawerTab,
+      setDrawerTab,
+      diffMode,
+      setDiffMode,
+
+      mode,
+      connectionState,
+      reconnectBanner,
+      switchMode,
+      simulateReconnect,
+      health,
+
+      metrics,
+      setTier,
+
+      workspaces,
+      sessions,
+      activeSessionId,
+      activeSession,
+      selectSession,
+      createSession,
+      forkSessionAt,
+      cloneSession,
+      renameSession,
+      deleteSession,
+      addWorkspace,
+
+      messages,
+      setMessages,
+      patchStreamingMessage,
+      processUi,
+      toggleProcess,
+      setProcessOpen,
+      streamingStatus,
+      activeThinkingLevel,
+      activeModelId,
+
+      composerText,
+      setComposerText,
+      composerAttachments,
+      addAttachment: (item) => setComposerAttachments((prev) => [...prev, item]),
+      removeAttachment: (id) => setComposerAttachments((prev) => prev.filter((item) => item.id !== id)),
+      draftBySession,
+      queue,
+      sendPrompt,
+      stopGeneration,
+      clearQueue,
+      compactContext,
+      setModel,
+      setThinkingLevel,
+
+      changes,
+      selectedChangePath,
+      setSelectedChangePath,
+      refreshGit,
+      discardChange,
+      filePreview,
+      selectFile,
+
+      lightbox,
+      openLightbox,
+      closeLightbox,
+      shiftLightbox,
+
+      providers,
+      selectedModelId,
+      extensions,
+      toggleExtension,
+      scheduleItems,
+      refreshProviders,
+      refreshExtensions,
+      refreshSchedules,
+
+      pendingUi,
+      respondUi,
+
+      toasts,
+      pushToast,
+      dismissToast,
+
+      transport: transport as CodexTransport,
+    }),
+    [
+      theme,
+      themePreference,
+      setPreference,
+      toggleTheme,
+      sidebarOpen,
+      drawerOpen,
+      drawerWidth,
+      setDrawerWidth,
+      drawerTab,
+      diffMode,
+      mode,
+      connectionState,
+      reconnectBanner,
+      switchMode,
+      simulateReconnect,
+      health,
+      metrics,
+      setTier,
+      workspaces,
+      sessions,
+      activeSessionId,
+      activeSession,
+      selectSession,
+      createSession,
+      forkSessionAt,
+      cloneSession,
+      renameSession,
+      deleteSession,
+      addWorkspace,
+      messages,
+      setMessages,
+      patchStreamingMessage,
+      processUi,
+      toggleProcess,
+      setProcessOpen,
+      streamingStatus,
+      activeThinkingLevel,
+      activeModelId,
+      composerText,
+      composerAttachments,
+      draftBySession,
+      queue,
+      sendPrompt,
+      stopGeneration,
+      clearQueue,
+      compactContext,
+      setModel,
+      setThinkingLevel,
+      changes,
+      selectedChangePath,
+      refreshGit,
+      discardChange,
+      filePreview,
+      selectFile,
+      lightbox,
+      openLightbox,
+      closeLightbox,
+      shiftLightbox,
+      providers,
+      selectedModelId,
+      extensions,
+      toggleExtension,
+      scheduleItems,
+      refreshProviders,
+      refreshExtensions,
+      refreshSchedules,
+      pendingUi,
+      respondUi,
+      toasts,
+      pushToast,
+      dismissToast,
+      transport,
+    ],
+  );
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+}
+
+export function useApp(): AppState {
+  const context = useContext(AppContext);
+  if (!context) throw new Error("useApp 必须在 AppProvider 内使用");
+  return context;
+}

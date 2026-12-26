@@ -1,0 +1,509 @@
+/**
+ * 真实传输层：基于 fetch REST 与 WebSocket /ws。
+ * 接口签名与 mockTransport 完全一致，支持 Bearer Token、
+ * 指数退避重连、lastSeq 断线续接与 (sessionId, seq) 去重。
+ */
+
+import type {
+  ClientWsMessage,
+  CreateSessionRequest,
+  CreateWorkspaceRequest,
+  DiscoverModelsRequest,
+  DiscoverModelsResponse,
+  ExtensionItem,
+  ExtensionUiRequest,
+  ForkSessionRequest,
+  FsFilePreviewResponse,
+  FsSearchResponse,
+  FsTreeResponse,
+  GitDiffResponse,
+  GitDiscardRequest,
+  GitStatusResponse,
+  HealthResponse,
+  ProbeProviderRequest,
+  ProbeProviderResponse,
+  ProviderUpsertRequest,
+  ProvidersResponse,
+  RenameSessionRequest,
+  ScheduledTask,
+  ServerWsMessage,
+  SessionHistoryResponse,
+  SessionMutationResponse,
+  SessionSummary,
+  SystemMetrics,
+  WorkspaceSummary,
+} from "@shared/index";
+import type { CodexTransport } from "./transport";
+
+const RECONNECT_BASE_MS = 500;
+const RECONNECT_MAX_MS = 15_000;
+
+export interface LiveTransportOptions {
+  baseUrl?: string;
+  token?: string | null;
+  WebSocketImpl?: typeof WebSocket;
+  fetchImpl?: typeof fetch;
+}
+
+export class LiveTransport implements CodexTransport {
+  private baseUrl: string;
+  private token: string | null;
+  private ws: WebSocket | null = null;
+  private socketImpl: typeof WebSocket;
+  private fetchImpl: typeof fetch;
+
+  private messageListeners = new Set<(message: ServerWsMessage) => void>();
+  private connectionListeners = new Set<(state: "connected" | "reconnecting" | "disconnected") => void>();
+
+  private subscribed = new Map<string, number | undefined>();
+  /** 每个会话已处理过的最大 seq，用于重连补发去重。 */
+  private seenSeq = new Map<string, number>();
+  private attempt = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private manualClose = false;
+  private state: "connected" | "reconnecting" | "disconnected" = "disconnected";
+
+  constructor(options: LiveTransportOptions = {}) {
+    this.baseUrl = (options.baseUrl ?? "").replace(/\/$/, "");
+    this.token = options.token ?? readTokenFromLocation();
+    this.socketImpl = options.WebSocketImpl ?? WebSocket;
+    this.fetchImpl = options.fetchImpl ?? fetch;
+  }
+
+  getMode(): "live" {
+    return "live";
+  }
+
+  /* ------------------------------ 连接管理 ------------------------------ */
+
+  connect(): void {
+    this.manualClose = false;
+    this.openSocket();
+  }
+
+  disconnect(): void {
+    this.manualClose = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.ws?.close(1000, "client disconnect");
+    this.ws = null;
+    this.setState("disconnected");
+  }
+
+  reconnect(): void {
+    this.manualClose = false;
+    this.attempt = 0;
+    this.ws?.close(4000, "manual reconnect");
+    this.ws = null;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.setState("reconnecting");
+    this.openSocket();
+  }
+
+  private wsUrl(): string {
+    const base = this.baseUrl || (typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:5174");
+    const url = new URL(`${base}/ws`, base);
+    if (this.token) url.searchParams.set("token", this.token);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    return url.toString();
+  }
+
+  private openSocket(): void {
+    if (typeof this.socketImpl !== "function") return;
+    let socket: WebSocket;
+    try {
+      socket = new this.socketImpl(this.wsUrl());
+    } catch {
+      this.scheduleReconnect();
+      return;
+    }
+    this.ws = socket;
+
+    socket.onopen = () => {
+      this.attempt = 0;
+      this.setState("connected");
+      for (const [sessionId, lastSeq] of this.subscribed) {
+        this.sendRaw({ type: "subscribe", sessionId, ...(lastSeq !== undefined ? { lastSeq } : {}) });
+      }
+    };
+
+    socket.onmessage = (event: MessageEvent) => {
+      const payload = parseWsMessage(event.data);
+      if (!payload) return;
+      if (payload.type === "rpcEvent") {
+        const seen = this.seenSeq.get(payload.sessionId) ?? 0;
+        if (payload.seq <= seen) return; // (sessionId, seq) 去重
+        this.seenSeq.set(payload.sessionId, payload.seq);
+        const sub = this.subscribed.get(payload.sessionId);
+        if (sub !== undefined && payload.seq > sub) this.subscribed.set(payload.sessionId, payload.seq);
+      }
+      if (payload.type === "threadSnapshot") {
+        this.seenSeq.set(payload.sessionId, Math.max(this.seenSeq.get(payload.sessionId) ?? 0, payload.seq));
+        this.subscribed.set(payload.sessionId, payload.seq);
+      }
+      this.emitMessage(payload);
+    };
+
+    socket.onclose = () => {
+      if (this.manualClose) return;
+      this.scheduleReconnect();
+    };
+
+    socket.onerror = () => {
+      /* onclose 会接管重连 */
+    };
+  }
+
+  private scheduleReconnect(): void {
+    if (this.manualClose || this.reconnectTimer) return;
+    this.setState("reconnecting");
+    const delayMs = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** this.attempt);
+    this.attempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.openSocket();
+    }, delayMs);
+  }
+
+  private setState(next: "connected" | "reconnecting" | "disconnected"): void {
+    if (this.state === next) return;
+    this.state = next;
+    for (const listener of [...this.connectionListeners]) listener(next);
+  }
+
+  /* ------------------------------ 事件流 ------------------------------ */
+
+  subscribe(sessionId: string, lastSeq?: number): void {
+    const cursor = lastSeq ?? this.seenSeq.get(sessionId);
+    this.subscribed.set(sessionId, cursor);
+    this.sendRaw({ type: "subscribe", sessionId, ...(cursor !== undefined ? { lastSeq: cursor } : {}) });
+  }
+
+  unsubscribe(sessionId: string): void {
+    this.subscribed.delete(sessionId);
+    this.sendRaw({ type: "unsubscribe", sessionId });
+  }
+
+  send(message: ClientWsMessage): void {
+    this.sendRaw(message);
+  }
+
+  private sendRaw(message: ClientWsMessage): void {
+    if (this.ws && this.ws.readyState === 1) {
+      this.ws.send(JSON.stringify(message));
+    }
+  }
+
+  onMessage(listener: (message: ServerWsMessage) => void): () => void {
+    this.messageListeners.add(listener);
+    return () => this.messageListeners.delete(listener);
+  }
+
+  onConnectionChange(listener: (state: "connected" | "reconnecting" | "disconnected") => void): () => void {
+    this.connectionListeners.add(listener);
+    return () => this.connectionListeners.delete(listener);
+  }
+
+  private emitMessage(message: ServerWsMessage): void {
+    for (const listener of [...this.messageListeners]) listener(message);
+  }
+
+  /* ------------------------------ REST 基础 ------------------------------ */
+
+  private headers(extra?: Record<string, string>): Record<string, string> {
+    const headers: Record<string, string> = { Accept: "application/json", ...extra };
+    if (this.token) headers.Authorization = `Bearer ${this.token}`;
+    return headers;
+  }
+
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      ...init,
+      headers: this.headers({
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+        ...(init.headers as Record<string, string> | undefined),
+      }),
+    });
+    if (!response.ok) {
+      let message = `请求失败 (${response.status})`;
+      try {
+        const body = (await response.json()) as { message?: string; code?: string };
+        if (body?.message) message = body.message;
+      } catch {
+        /* 忽略解析错误 */
+      }
+      throw new Error(message);
+    }
+    if (response.status === 204) return undefined as T;
+    return (await response.json()) as T;
+  }
+
+  private qs(params: Record<string, string | number | undefined>): string {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) {
+      if (value !== undefined) search.set(key, String(value));
+    }
+    const text = search.toString();
+    return text ? `?${text}` : "";
+  }
+
+  /* ------------------------------ 系统 ------------------------------ */
+
+  getHealth(): Promise<HealthResponse> {
+    return this.request<HealthResponse>("/api/health");
+  }
+
+  getSystemMetrics(): Promise<SystemMetrics> {
+    return this.request<SystemMetrics>("/api/system/metrics");
+  }
+
+  /* ------------------------------ 工作区 ------------------------------ */
+
+  listWorkspaces(q?: string): Promise<WorkspaceSummary[]> {
+    return this.request<WorkspaceSummary[]>(`/api/workspaces${this.qs({ q })}`);
+  }
+
+  createWorkspace(body: CreateWorkspaceRequest): Promise<WorkspaceSummary> {
+    return this.request<WorkspaceSummary>("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  /* ------------------------------ 会话 ------------------------------ */
+
+  listSessions(params?: {
+    cwd?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<SessionSummary[]> {
+    return this.request<SessionSummary[]>(
+      `/api/sessions${this.qs({ cwd: params?.cwd, q: params?.q, limit: params?.limit, offset: params?.offset })}`,
+    );
+  }
+
+  createSession(body: CreateSessionRequest): Promise<SessionSummary> {
+    return this.request<SessionSummary>("/api/sessions", { method: "POST", body: JSON.stringify(body) });
+  }
+
+  getSessionHistory(sessionId: string): Promise<SessionHistoryResponse> {
+    return this.request<SessionHistoryResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/history`);
+  }
+
+  forkSession(sessionId: string, body: ForkSessionRequest): Promise<SessionMutationResponse> {
+    return this.request<SessionMutationResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/fork`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  cloneSession(sessionId: string): Promise<SessionMutationResponse> {
+    return this.request<SessionMutationResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/clone`, {
+      method: "POST",
+    });
+  }
+
+  renameSession(sessionId: string, body: RenameSessionRequest): Promise<SessionMutationResponse> {
+    return this.request<SessionMutationResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/rename`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.request<void>(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+  }
+
+  /* ------------------------------ Worker ------------------------------ */
+
+  listWorkers(): Promise<SystemMetrics["workers"]> {
+    return this.request<SystemMetrics["workers"]>("/api/workers");
+  }
+
+  stopWorker(sessionId: string): Promise<{ stopped: boolean }> {
+    return this.request<{ stopped: boolean }>(`/api/workers/${encodeURIComponent(sessionId)}/stop`, {
+      method: "POST",
+    });
+  }
+
+  /* ------------------------------ Git ------------------------------ */
+
+  getGitStatus(cwd: string): Promise<GitStatusResponse> {
+    return this.request<GitStatusResponse>(`/api/git/status${this.qs({ cwd })}`);
+  }
+
+  getGitDiff(cwd: string, path: string): Promise<GitDiffResponse> {
+    return this.request<GitDiffResponse>(`/api/git/diff${this.qs({ cwd, path })}`);
+  }
+
+  discardGitChange(body: GitDiscardRequest): Promise<{ backupId: string; expiresAt: string }> {
+    return this.request<{ backupId: string; expiresAt: string }>("/api/git/discard", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  undoDiscard(cwd: string, backupId: string): Promise<{ restored: boolean }> {
+    return this.request<{ restored: boolean }>("/api/git/undiscard", {
+      method: "POST",
+      body: JSON.stringify({ cwd, backupId }),
+    });
+  }
+
+  /* ------------------------------ 文件系统 ------------------------------ */
+
+  listFsTree(cwd: string, rel = ""): Promise<FsTreeResponse> {
+    return this.request<FsTreeResponse>(`/api/fs/tree${this.qs({ cwd, rel })}`);
+  }
+
+  searchFs(cwd: string, q: string): Promise<FsSearchResponse> {
+    return this.request<FsSearchResponse>(`/api/fs/search${this.qs({ cwd, q })}`);
+  }
+
+  readFsFile(cwd: string, rel: string): Promise<FsFilePreviewResponse> {
+    return this.request<FsFilePreviewResponse>(`/api/fs/file${this.qs({ cwd, rel })}`);
+  }
+
+  rawFileUrl(cwd: string, rel: string): string {
+    return `${this.baseUrl}/api/fs/raw${this.qs({ cwd, rel })}${this.token ? `&token=${encodeURIComponent(this.token)}` : ""}`;
+  }
+
+  /* ------------------------------ 模型与 Provider ------------------------------ */
+
+  listProviders(): Promise<ProvidersResponse> {
+    return this.request<ProvidersResponse>("/api/models/providers");
+  }
+
+  upsertProvider(id: string, body: ProviderUpsertRequest): Promise<ProvidersResponse> {
+    return this.request<ProvidersResponse>(`/api/models/providers/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    });
+  }
+
+  deleteProvider(id: string): Promise<ProvidersResponse> {
+    return this.request<ProvidersResponse>(`/api/models/providers/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  probeProvider(body: ProbeProviderRequest): Promise<ProbeProviderResponse> {
+    return this.request<ProbeProviderResponse>("/api/models/probe", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  discoverModels(body: DiscoverModelsRequest): Promise<DiscoverModelsResponse> {
+    return this.request<DiscoverModelsResponse>("/api/models/discover", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  /* ------------------------------ 扩展 UI ------------------------------ */
+
+  async getPendingUiRequests(sessionId: string): Promise<ExtensionUiRequest[]> {
+    const snapshot = await this.request<{ pendingUiRequests?: ExtensionUiRequest[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/history`,
+    ).catch(() => null);
+    return snapshot?.pendingUiRequests ?? [];
+  }
+
+  async respondExtensionUi(
+    sessionId: string,
+    id: string,
+    response: { value?: string; confirmed?: boolean; cancelled?: boolean },
+  ): Promise<{ handled: boolean }> {
+    this.sendRaw({
+      type: "extensionUiResponse",
+      sessionId,
+      id,
+      ...(response.value !== undefined ? { value: response.value } : {}),
+      ...(response.confirmed !== undefined ? { confirmed: response.confirmed } : {}),
+      ...(response.cancelled !== undefined ? { cancelled: response.cancelled } : {}),
+    });
+    return { handled: true };
+  }
+
+  /* ------------------------------ 插件与定时任务 ------------------------------ */
+
+  listExtensions(): Promise<ExtensionItem[]> {
+    return this.request<ExtensionItem[]>("/api/extensions");
+  }
+
+  setExtensionEnabled(id: string, enabled: boolean): Promise<ExtensionItem[]> {
+    return this.request<ExtensionItem[]>(`/api/extensions/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    });
+  }
+
+  listSchedules(): Promise<ScheduledTask[]> {
+    return this.request<ScheduledTask[]>("/api/schedules");
+  }
+
+  createSchedule(task: Omit<ScheduledTask, "id" | "nextRunAt" | "lastRunAt">): Promise<ScheduledTask[]> {
+    return this.request<ScheduledTask[]>("/api/schedules", { method: "POST", body: JSON.stringify(task) });
+  }
+
+  setScheduleEnabled(id: string, enabled: boolean): Promise<ScheduledTask[]> {
+    return this.request<ScheduledTask[]>(`/api/schedules/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    });
+  }
+
+  deleteSchedule(id: string): Promise<ScheduledTask[]> {
+    return this.request<ScheduledTask[]>(`/api/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  runScheduleNow(id: string): Promise<{ triggered: boolean }> {
+    return this.request<{ triggered: boolean }>(`/api/schedules/${encodeURIComponent(id)}/run`, {
+      method: "POST",
+    });
+  }
+
+  setMemoryTier(tier: SystemMetrics["memoryTier"]): Promise<SystemMetrics> {
+    return this.request<SystemMetrics>("/api/system/tier", {
+      method: "POST",
+      body: JSON.stringify({ memoryTier: tier }),
+    });
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* 辅助函数                                                                    */
+/* -------------------------------------------------------------------------- */
+
+function readTokenFromLocation(): string | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const params = new URLSearchParams(window.location.search);
+    return params.get("token");
+  } catch {
+    return null;
+  }
+}
+
+function parseWsMessage(raw: unknown): ServerWsMessage | null {
+  try {
+    const text = typeof raw === "string" ? raw : String(raw);
+    const parsed = JSON.parse(text) as { type?: string };
+    if (!parsed || typeof parsed.type !== "string") return null;
+    return parsed as ServerWsMessage;
+  } catch {
+    return null;
+  }
+}
+
+/** 创建 Live 传输实例。 */
+export function createLiveTransport(options?: LiveTransportOptions): CodexTransport {
+  return new LiveTransport(options);
+}

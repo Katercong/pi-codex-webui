@@ -1,0 +1,186 @@
+/*
+ * 设计令牌（浅 / 深双主题）
+ * 颜色变量严格限定在 #app[data-theme="light" | "dark"] 作用域下，
+ * 不覆写 :root 颜色；非颜色排版令牌挂在 #app 基础作用域。
+ */
+
+#app {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Menlo, Consolas,
+    monospace;
+
+  --text-title: 15px;
+  --text-body: 14px;
+  --text-ui: 13px;
+  --text-num: 12px;
+
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.38, 0.64, 1);
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+
+  --sidebar-w: 274px;
+  --drawer-w: 488px;
+  --topbar-h: 48px;
+
+  /* 浮层卡片基础尺寸 */
+  --frame-pad: 12px;
+  --pane-radius: 14px;
+  --pane-gap: 12px;
+  --drawer-min-w: 380px;
+  --drawer-max-w: 680px;
+
+  color-scheme: dark;
+}
+
+#app[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-frame: #090a0e;
+  --bg-sidebar: #090a0e;
+  --bg-main: #0f1117;
+  --bg-drawer: #13151c;
+  --bg-surface: #181b23;
+  --bg-subtle: #1d202a;
+  --bg-hover: rgba(255, 255, 255, 0.06);
+  --bg-active: rgba(255, 255, 255, 0.1);
+  --bg-user-bubble: #1d212b;
+  --bg-code: #101218;
+  --bg-composer: #151820;
+  --bg-scrim: rgba(0, 0, 0, 0.62);
+
+  --line: rgba(255, 255, 255, 0.085);
+  --line-strong: rgba(255, 255, 255, 0.16);
+  --focus-ring: rgba(96, 165, 250, 0.22);
+
+  --ink-1: #f3f4f6;
+  --ink-2: #a6abb6;
+  --ink-3: #838996;
+
+  --btn-primary-bg: #f3f4f6;
+  --btn-primary-fg: #0d0e11;
+  --btn-primary-hover: #ffffff;
+
+  --status-running: #60a5fa;
+  --status-running-soft: rgba(96, 165, 250, 0.14);
+  --status-warn: #fbbf24;
+  --status-warn-soft: rgba(251, 191, 36, 0.14);
+  --status-ok: #4ade80;
+  --status-ok-soft: rgba(74, 222, 128, 0.13);
+  --status-err: #f87171;
+  --status-err-soft: rgba(248, 113, 113, 0.13);
+
+  --diff-add-bg: rgba(34, 197, 94, 0.12);
+  --diff-add-gutter: rgba(34, 197, 94, 0.18);
+  --diff-add-ink: #86efac;
+  --diff-del-bg: rgba(239, 68, 68, 0.12);
+  --diff-del-gutter: rgba(239, 68, 68, 0.18);
+  --diff-del-ink: #fca5a5;
+
+  --tok-kw: #93c5fd;
+  --tok-str: #86efac;
+  --tok-num: #fcd34d;
+  --tok-com: #71717a;
+  --tok-fn: #e9d5ff;
+  --tok-type: #67e8f9;
+
+  --checker-a: #1b1e26;
+  --checker-b: #12141b;
+
+  --shadow-pane: 0 1px 2px rgba(0, 0, 0, 0.4), 0 10px 28px -18px rgba(0, 0, 0, 0.72);
+  --shadow-float: 0 20px 48px -14px rgba(0, 0, 0, 0.76), 0 0 0 1px var(--line-strong);
+  --shadow-composer: 0 10px 30px -12px rgba(0, 0, 0, 0.62);
+
+  --beam-color: rgba(96, 165, 250, 0.85);
+  --shimmer-base: rgba(161, 161, 170, 0.6);
+  --shimmer-hi: #f3f4f6;
+
+  --effort-fill: #0b84ff;
+  --effort-thumb: #ffffff;
+  --effort-dot: #ffffff;
+}
+
+#app[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-frame: #efeff2;
+  --bg-sidebar: #efeff2;
+  --bg-main: #ffffff;
+  --bg-drawer: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f3f4f6;
+  --bg-hover: rgba(17, 24, 39, 0.048);
+  --bg-active: rgba(17, 24, 39, 0.08);
+  --bg-user-bubble: #f3f4f6;
+  --bg-code: #f6f7f9;
+  --bg-composer: #ffffff;
+  --bg-scrim: rgba(17, 24, 39, 0.34);
+
+  --line: rgba(17, 24, 39, 0.085);
+  --line-strong: rgba(17, 24, 39, 0.15);
+  --focus-ring: rgba(37, 99, 235, 0.16);
+
+  --ink-1: #111827;
+  --ink-2: #4b5563;
+  --ink-3: #636b78;
+
+  --btn-primary-bg: #111827;
+  --btn-primary-fg: #ffffff;
+  --btn-primary-hover: #1f2937;
+
+  --status-running: #2563eb;
+  --status-running-soft: rgba(37, 99, 235, 0.1);
+  --status-warn: #b45309;
+  --status-warn-soft: rgba(217, 119, 6, 0.11);
+  --status-ok: #15803d;
+  --status-ok-soft: rgba(21, 128, 61, 0.1);
+  --status-err: #dc2626;
+  --status-err-soft: rgba(220, 38, 38, 0.1);
+
+  --diff-add-bg: rgba(22, 163, 74, 0.095);
+  --diff-add-gutter: rgba(22, 163, 74, 0.15);
+  --diff-add-ink: #166534;
+  --diff-del-bg: rgba(220, 38, 38, 0.085);
+  --diff-del-gutter: rgba(220, 38, 38, 0.14);
+  --diff-del-ink: #991b1b;
+
+  --tok-kw: #1d4ed8;
+  --tok-str: #15803d;
+  --tok-num: #b45309;
+  --tok-com: #6b7280;
+  --tok-fn: #6d28d9;
+  --tok-type: #0e7490;
+
+  --checker-a: #e5e7eb;
+  --checker-b: #f9fafb;
+
+  --shadow-pane: 0 1px 3px rgba(17, 24, 39, 0.06), 0 8px 22px -14px rgba(17, 24, 39, 0.1);
+  --shadow-float: 0 18px 42px -14px rgba(17, 24, 39, 0.2), 0 0 0 1px var(--line-strong);
+  --shadow-composer: 0 10px 26px -12px rgba(17, 24, 39, 0.12);
+
+  --beam-color: rgba(37, 99, 235, 0.72);
+  --shimmer-base: rgba(75, 85, 99, 0.65);
+  --shimmer-hi: #111827;
+
+  --effort-fill: #1677ff;
+  --effort-thumb: #ffffff;
+  --effort-dot: #111827;
+}
+
+/* 浮层（Lightbox）不受主题影响的固定暗色调 */
+#app {
+  --overlay-ink: #f3f4f6;
+  --overlay-ink-dim: #9ca3af;
+  --overlay-surface: rgba(22, 25, 32, 0.92);
+  --overlay-line: rgba(255, 255, 255, 0.14);
+  --overlay-scrim: rgba(8, 10, 14, 0.9);
+  --overlay-stage: rgba(14, 16, 22, 0.55);
+  --overlay-nav: rgba(24, 27, 35, 0.82);
+  --overlay-nav-hover: rgba(45, 50, 62, 0.92);
+  --overlay-checker-a: #242834;
+  --overlay-checker-b: #161922;
+}
