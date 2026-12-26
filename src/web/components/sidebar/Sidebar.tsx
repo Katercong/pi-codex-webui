@@ -32,6 +32,7 @@ export function Sidebar({
   onOpenModelManager,
 }: SidebarProps = {}) {
   const {
+    sidebarOpen,
     setSidebarOpen,
     toggleTheme,
     theme,
@@ -55,7 +56,15 @@ export function Sidebar({
   const [searchQuery, setSearchQuery] = useState("");
   const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
 
-  const query = searchQuery.trim().toLowerCase();
+  const query = searchOpen ? searchQuery.trim().toLowerCase() : "";
+  const [searchLimit, setSearchLimit] = useState(200);
+  useEffect(() => {
+    if (!sidebarOpen && searchOpen) setSearchOpen(false);
+  }, [sidebarOpen, searchOpen, setSearchOpen]);
+  useEffect(() => {
+    if (!searchOpen) setSearchQuery("");
+    setSearchLimit(200);
+  }, [searchOpen, query]);
 
   const [searchState, setSearchState] = useState<"loading" | "failed" | "ready">("ready");
   const [retry, setRetry] = useState(0);
@@ -71,7 +80,7 @@ export function Sidebar({
     const timer = setTimeout(
       () =>
         void transport
-          .listSessions({ q: query })
+          .listSessions({ q: query, limit: searchLimit + 1 })
           .then((rows) => {
             if (current) {
               setMatches(rows);
@@ -87,10 +96,10 @@ export function Sidebar({
       current = false;
       clearTimeout(timer);
     };
-  }, [query, transport, sessions, retry]);
+  }, [query, transport, sessions, retry, searchLimit]);
   const grouped = useMemo(() => {
     const byCwd = new Map<string, SessionSummary[]>();
-    for (const session of query ? matches : sessions) {
+    for (const session of query ? matches.slice(0, searchLimit) : sessions) {
       const list = byCwd.get(session.cwd);
       if (list) list.push(session);
       else byCwd.set(session.cwd, [session]);
@@ -103,7 +112,7 @@ export function Sidebar({
       result.push({ path: workspace.path, name: workspace.name, sessions: matched });
     }
     return result;
-  }, [workspaces, sessions, query, matches]);
+  }, [workspaces, sessions, query, matches, searchLimit]);
 
   const toggleCollapsed = useCallback((path: string) => {
     setCollapsedMap((prev) => ({ ...prev, [path]: !prev[path] }));
@@ -203,17 +212,34 @@ export function Sidebar({
               workspace={{
                 path: group.path,
                 name: group.name,
-                sessionCount: group.sessions.length,
+                sessionCount: query
+                  ? group.sessions.length
+                  : Math.max(
+                      group.sessions.length,
+                      workspaces.find((w) => w.path === group.path)?.sessionCount ?? 0,
+                    ),
                 lastUpdatedAt: null,
               }}
               sessions={group.sessions}
               collapsed={Boolean(collapsedMap[group.path]) && !query}
+              onSelected={
+                searchOpen
+                  ? () => {
+                      setSearchOpen(false);
+                      setCollapsedMap((m) => ({ ...m, [group.path]: false }));
+                    }
+                  : undefined
+              }
               onToggleCollapsed={toggleCollapsed}
             />
           ))
         )}
+        {query && matches.length > searchLimit && (
+          <button className="text-btn" onClick={() => setSearchLimit((n) => n + 200)}>
+            加载更多结果
+          </button>
+        )}
       </div>
-
       <footer className="sidebar-foot">
         <SystemCapsule />
         <div className="foot-actions">

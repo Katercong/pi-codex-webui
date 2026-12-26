@@ -73,6 +73,7 @@ export interface CodexTransport {
   /* ------------------------------ 会话 ------------------------------ */
 
   listSessions(params?: {
+    id?: string;
     cwd?: string;
     q?: string;
     limit?: number;

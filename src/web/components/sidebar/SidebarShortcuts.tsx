@@ -30,39 +30,34 @@ export function SidebarShortcuts({
 }: SidebarShortcutsProps) {
   const { extensions, scheduleItems } = useApp();
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [localOpen, setLocalOpen] = useState(searchOpen);
-
+  const localOpen = searchOpen;
+  const origin = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
   useEffect(() => {
-    setLocalOpen(searchOpen);
+    if (searchOpen) {
+      if (!origin.current) origin.current = document.activeElement as HTMLElement;
+      wasOpen.current = true;
+      const frame = requestAnimationFrame(() => inputRef.current?.focus());
+      return () => cancelAnimationFrame(frame);
+    }
+    if (!wasOpen.current) return;
+    wasOpen.current = false;
+    const target = origin.current;
+    origin.current = null;
+    if (target?.isConnected && target.closest(".composer-area")) target.focus({ preventScroll: true });
+    else if (window.innerWidth > 960)
+      document.querySelector<HTMLTextAreaElement>(".composer-textarea")?.focus({ preventScroll: true });
+    else document.querySelector<HTMLButtonElement>('[aria-controls="sidebar-search"]')?.focus();
   }, [searchOpen]);
-
-  useEffect(() => {
-    if (!localOpen) return;
-    const input = inputRef.current;
-    if (!input) return;
-    const frame = requestAnimationFrame(() => input.focus());
-    return () => cancelAnimationFrame(frame);
-  }, [localOpen]);
 
   const enabledExtensions = extensions.filter((item) => item.enabled).length;
   const enabledSchedules = scheduleItems.filter((item) => item.enabled).length;
 
-  const toggle = useCallback(() => {
-    setLocalOpen((prev) => {
-      const next = !prev;
-      if (!next) onSearchQueryChange("");
-      return next;
-    });
+  const toggle = () => {
+    if (searchOpen) onClearSearch();
     onToggleSearch();
-  }, [onSearchQueryChange, onToggleSearch]);
-
-  const clearAndCollapse = useCallback(() => {
-    onClearSearch();
-    onSearchQueryChange("");
-    setLocalOpen(false);
-    if (localOpen) onToggleSearch();
-  }, [localOpen, onClearSearch, onSearchQueryChange, onToggleSearch]);
-
+  };
+  const clearAndCollapse = toggle;
   const createNew = useCallback(() => {
     onOpenModal("new");
   }, [onOpenModal]);
@@ -81,6 +76,9 @@ export function SidebarShortcuts({
           type="button"
           aria-expanded={localOpen}
           aria-controls="sidebar-search"
+          onPointerDown={() => {
+            if (!searchOpen) origin.current = document.activeElement as HTMLElement;
+          }}
           onClick={toggle}
         >
           <IconSearch />
@@ -101,7 +99,7 @@ export function SidebarShortcuts({
         </button>
       </nav>
 
-      <div className={`sidebar-search${localOpen ? " open" : ""}`} id="sidebar-search">
+      <div className={`sidebar-search${localOpen ? " open" : ""}`} id="sidebar-search" inert={!localOpen}>
         <div className="search-box">
           <IconSearch />
           <input

@@ -47,7 +47,15 @@ function formatTokens(tokens: number | null): string | null {
 /* -------------------------------------------------------------------------- */
 
 const UserBubble = memo(function UserBubble({ message }: { message: UserMessage }) {
-  const { sendPrompt, setDrawerTab, setDrawerOpen, selectFile, openLightbox, forkSessionAt } = useApp();
+  const {
+    sendPrompt,
+    streamingStatus,
+    setDrawerTab,
+    setDrawerOpen,
+    selectFile,
+    openLightbox,
+    forkSessionAt,
+  } = useApp();
 
   const handleOpenMention = useCallback(
     (relPath: string) => {
@@ -130,12 +138,13 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
           {message.delivery && message.delivery !== "pending" && (
             <button
               type="button"
+              disabled={streamingStatus === "running" || streamingStatus === "compacting"}
               onClick={() => {
                 if (
                   message.delivery === "failed" ||
                   window.confirm("发送结果未知，重新发送可能重复执行。继续吗？")
                 )
-                  void sendPrompt(message.text, message.images);
+                  void sendPrompt(message.text, message.images, "retry");
               }}
             >
               {message.delivery === "failed" ? "发送失败，重试" : "结果未知，核对后重试"}
@@ -211,8 +220,8 @@ const AssistantBubble = memo(function AssistantBubble({
         {failedPrompt?.role === "user" && (
           <button
             className="text-btn bordered"
-            disabled={streamingStatus === "running"}
-            onClick={() => void sendPrompt(failedPrompt.text, failedPrompt.images)}
+            disabled={streamingStatus === "running" || streamingStatus === "compacting"}
+            onClick={() => void sendPrompt(failedPrompt.text, failedPrompt.images, "retry")}
           >
             重新发送
           </button>

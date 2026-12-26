@@ -3,14 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useApp } from "../../state/AppProvider";
-import {
-  IconChevronDown,
-  IconCopy,
-  IconFork,
-  IconPencil,
-  IconPlus,
-  IconTrash,
-} from "../ui/Icons";
+import { IconChevronDown, IconCopy, IconFork, IconPencil, IconPlus, IconTrash } from "../ui/Icons";
 import type { SessionSummary, WorkspaceSummary } from "@shared/index";
 
 /* -------------------------------------------------------------------------- */
@@ -66,9 +59,10 @@ export function indicatorForSession(session: SessionSummary): ThreadIndicator {
 
 export interface ThreadRowProps {
   session: SessionSummary;
+  onSelected?: () => void;
 }
 
-export function ThreadRow({ session }: ThreadRowProps) {
+export function ThreadRow({ session, onSelected }: ThreadRowProps) {
   const { activeSessionId, selectSession, renameSession, cloneSession, deleteSession } = useApp();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(session.title);
@@ -108,8 +102,9 @@ export function ThreadRow({ session }: ThreadRowProps) {
 
   const handleSelect = useCallback(() => {
     if (editing) return;
-    selectSession(session.id);
-  }, [editing, selectSession, session.id]);
+    selectSession(session.id, session);
+    onSelected?.();
+  }, [editing, selectSession, session, onSelected]);
 
   return (
     <div
@@ -128,7 +123,11 @@ export function ThreadRow({ session }: ThreadRowProps) {
         }
       }}
     >
-      <span className={`status-dot ${statusMeta.className}`.trim()} title={statusMeta.label} aria-label={statusMeta.label} />
+      <span
+        className={`status-dot ${statusMeta.className}`.trim()}
+        title={statusMeta.label}
+        aria-label={statusMeta.label}
+      />
 
       {editing ? (
         <input
@@ -154,9 +153,7 @@ export function ThreadRow({ session }: ThreadRowProps) {
       ) : (
         <>
           <span className="thread-title">{session.title}</span>
-          {session.parentSession && (
-            <IconFork className="thread-fork-icon" aria-label="分叉会话" />
-          )}
+          {session.parentSession && <IconFork className="thread-fork-icon" aria-label="分叉会话" />}
           <span className="thread-time tnum">{formatRelativeTime(session.updatedAt)}</span>
           <span className="thread-actions">
             <button
@@ -213,12 +210,7 @@ export interface WorkspaceGroupProps {
   onToggleCollapsed: (path: string) => void;
 }
 
-export function WorkspaceGroup({
-  workspace,
-  sessions,
-  collapsed,
-  onToggleCollapsed,
-}: WorkspaceGroupProps) {
+export function WorkspaceGroup({ workspace, sessions, collapsed, onToggleCollapsed }: WorkspaceGroupProps) {
   const { createSession } = useApp();
 
   return (
@@ -253,9 +245,7 @@ export function WorkspaceGroup({
           {sessions.length === 0 ? (
             <div className="ws-empty">暂无会话</div>
           ) : (
-            sessions.map((session) => (
-              <ThreadRow key={session.id} session={session} />
-            ))
+            sessions.map((session) => <ThreadRow key={session.id} session={session} />)
           )}
         </div>
       </div>

@@ -1028,10 +1028,12 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       const q = url.searchParams.get("q") ?? undefined;
       const limit = parseOptionalInt(url.searchParams.get("limit"));
       const offset = parseOptionalInt(url.searchParams.get("offset"));
-      const sessions = sessionIndex.listSessions({ cwd, q, limit, offset }).map((session) => ({
-        ...session,
-        workerStatus: workerPool.getWorkerStatus(session.id) ?? session.workerStatus,
-      }));
+      const sessions = sessionIndex
+        .listSessions({ id: url.searchParams.get("id") ?? undefined, cwd, q, limit, offset })
+        .map((session) => ({
+          ...session,
+          workerStatus: workerPool.getWorkerStatus(session.id) ?? session.workerStatus,
+        }));
       sendJson(res, 200, sessions);
       return;
     }

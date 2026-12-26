@@ -79,7 +79,7 @@ function Workbench() {
       if ((event.ctrlKey || event.metaKey) && !event.altKey && key === "k") {
         event.preventDefault();
         if (!sidebarOpen) setSidebarOpen(true);
-        setSearchOpen(true);
+        setSearchOpen((prev) => !prev);
         return;
       }
 

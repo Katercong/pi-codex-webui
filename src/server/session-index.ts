@@ -513,10 +513,20 @@ export class SessionIndex {
     };
   }
 
-  listSessions(params?: { cwd?: string; q?: string; limit?: number; offset?: number }): SessionSummary[] {
+  listSessions(params?: {
+    id?: string;
+    cwd?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }): SessionSummary[] {
     const conditions: string[] = ["cwd NOT IN (SELECT path FROM hidden_workspaces)"];
     const bindings: (string | number)[] = [];
 
+    if (params?.id) {
+      conditions.push("id = ?");
+      bindings.push(params.id);
+    }
     if (params?.cwd?.trim()) {
       conditions.push("cwd = ?");
       bindings.push(path.resolve(params.cwd.trim()));
@@ -542,7 +552,7 @@ export class SessionIndex {
           mtime_ms, file_size, message_count, last_model, last_thinking_level
         FROM sessions
         ${whereClause}
-        ORDER BY updated_at DESC, mtime_ms DESC
+        ORDER BY updated_at DESC, mtime_ms DESC, id ASC
         LIMIT ? OFFSET ?
       `,
       )

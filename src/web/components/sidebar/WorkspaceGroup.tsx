@@ -10,6 +10,7 @@ import { ThreadRow } from "./ThreadRow";
 
 export interface WorkspaceGroupProps {
   workspace: WorkspaceSummary;
+  onSelected?: () => void;
   sessions: SessionSummary[];
   collapsed: boolean;
   onToggleCollapsed: (path: string) => void;
@@ -21,11 +22,13 @@ export interface WorkspaceGroupProps {
  */
 export function WorkspaceGroup({
   workspace,
+  onSelected,
   sessions,
   collapsed,
   onToggleCollapsed,
 }: WorkspaceGroupProps) {
-  const { createSession } = useApp();
+  const { createSession, loadMoreSessions } = useApp();
+  const [loading, setLoading] = useState(false);
   const [pathTipOpen, setPathTipOpen] = useState(false);
   const pathTipTimer = useRef<number | null>(null);
   const nameRef = useRef<HTMLSpanElement | null>(null);
@@ -73,7 +76,7 @@ export function WorkspaceGroup({
           >
             {workspace.name}
           </span>
-          <span className="ws-count tnum">{sessions.length}</span>
+          <span className="ws-count tnum">{workspace.sessionCount}</span>
         </button>
         <button
           className="ws-add"
@@ -92,12 +95,26 @@ export function WorkspaceGroup({
         </div>
       )}
 
-      <div className="ws-threads">
+      <div className="ws-threads" inert={collapsed}>
         <div className="ws-threads-inner">
-          {sessions.length === 0 ? (
+          {workspace.sessionCount === 0 ? (
             <div className="ws-empty">暂无会话</div>
           ) : (
-            sessions.map((session) => <ThreadRow key={session.id} session={session} />)
+            sessions.map((session) => (
+              <ThreadRow key={session.id} session={session} onSelected={onSelected} />
+            ))
+          )}
+          {sessions.length < workspace.sessionCount && (
+            <button
+              className="text-btn"
+              disabled={loading}
+              onClick={() => {
+                setLoading(true);
+                void loadMoreSessions(workspace.path).finally(() => setLoading(false));
+              }}
+            >
+              {loading ? "加载中…" : "加载更多会话"}
+            </button>
           )}
         </div>
       </div>

@@ -332,7 +332,7 @@ export interface ContextUsage {
 | `GET /api/system/metrics` | 获取宿主机内存、服务端 RSS、档位与活跃 Worker 列表 |
 | `GET /api/workspaces` | 列出已索引 Workspace 与会话计数（支持 `?q=` 搜索） |
 | `POST /api/workspaces` | 注册/打开新 Workspace 目录（校验存在且为目录） |
-| `GET /api/sessions` | 获取会话列表（支持 `?cwd=`、`?q=`、`?limit=`、`?offset=`） |
+| `GET /api/sessions` | 获取会话列表（支持按 ID 精确过滤 `?id=`、 `?cwd=`、`?q=`、`?limit=`、`?offset=`） |
 | `POST /api/sessions` | 在指定 Workspace 登记新会话草稿（懒启动，首条消息时才拉起 `pi`） |
 | `GET /api/sessions/:id/history` | 从 JSONL 读取会话树投影消息、分支摘要与统计 |
 | `POST /api/sessions/:id/fork` | 从指定 `entryId` 分叉出新会话，返回新 `SessionSummary` |

@@ -149,7 +149,8 @@ export interface AppState {
   sessions: SessionSummary[];
   activeSessionId: string | null;
   activeSession: SessionSummary | null;
-  selectSession: (id: string) => void;
+  selectSession: (id: string, summary?: SessionSummary) => void;
+  loadMoreSessions: (cwd: string) => Promise<void>;
   createSession: (cwd: string) => Promise<void>;
   forkSessionAt: (entryId: string | null) => Promise<void>;
   cloneSession: (sessionId: string) => Promise<void>;
@@ -179,7 +180,11 @@ export interface AppState {
   removeAttachment: (id: string) => void;
   draftBySession: Record<string, string>;
   queue: QueueEntry[];
-  sendPrompt: (text: string, images: ImageAttachment[], behavior?: "steer" | "followUp") => Promise<void>;
+  sendPrompt: (
+    text: string,
+    images: ImageAttachment[],
+    behavior?: "steer" | "followUp" | "retry",
+  ) => Promise<void>;
   stopGeneration: () => Promise<void>;
   clearQueue: () => Promise<void>;
   compactContext: () => Promise<void>;
@@ -867,12 +872,50 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /* ------------------------------ 会话操作 ------------------------------ */
 
-  const selectSession = useCallback(
-    (id: string) => {
-      setActiveSessionId(id);
-      if (typeof window !== "undefined" && window.innerWidth <= 960) setSidebarOpen(false);
+  const navigation = useRef(0);
+  const loadMoreSessions = useCallback(
+    async (cwd: string) => {
+      if (!transport) return;
+      const have = new Set(sessions.filter((s) => s.cwd === cwd).map((s) => s.id));
+      try {
+        // A search hit may already be present beyond the contiguous page.
+        const page = await transport.listSessions({ cwd, offset: Math.max(0, have.size - 50), limit: 100 });
+        const more = page.some((s) => !have.has(s.id))
+          ? page
+          : await transport.listSessions({ cwd, limit: have.size + 50 });
+        setSessions((prev) => {
+          const ids = new Set(prev.map((s) => s.id));
+          return [...prev, ...more.filter((s) => !ids.has(s.id))];
+        });
+      } catch {
+        pushToast("会话加载失败，请重试", "err");
+      }
     },
-    [activeSessionId, composerText],
+    [transport, sessions, pushToast],
+  );
+  const selectSession = useCallback(
+    (id: string, summary?: SessionSummary) => {
+      if (!transport) return;
+      const version = ++navigation.current;
+      const enter = (target?: SessionSummary) => {
+        if (version !== navigation.current) return;
+        if (!target) {
+          pushToast("会话不可用，请刷新列表", "warn");
+          return;
+        }
+        setSessions((prev) => (prev.some((s) => s.id === id) ? prev : [target, ...prev]));
+        setActiveSessionId(id);
+        if (window.innerWidth <= 960) setSidebarOpen(false);
+      };
+      const known = summary ?? sessions.find((s) => s.id === id);
+      if (known) enter(known);
+      else
+        void transport
+          .listSessions({ id })
+          .then((rows) => enter(rows.find((s) => s.id === id)))
+          .catch(() => enter());
+    },
+    [sessions, transport, pushToast],
   );
 
   const createSession = useCallback(
@@ -1035,12 +1078,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
   /* ------------------------------ 发送 / 停止 / 队列 ------------------------------ */
 
   const sendPrompt = useCallback(
-    async (text: string, images: ImageAttachment[], behavior?: "steer" | "followUp") => {
+    async (text: string, images: ImageAttachment[], behavior?: "steer" | "followUp" | "retry") => {
       if (!transport || !activeSession) {
         pushToast("请先新建或选择会话", "warn");
         return;
       }
       const sessionId = activeSession.id;
+      const retry = behavior === "retry";
+      if (
+        retry &&
+        (streamingStatus === "running" ||
+          streamingStatus === "compacting" ||
+          Array.from(pending.current.values()).some(
+            (p) => p.sessionId === sessionId && p.bubble.delivery === "pending",
+          ))
+      )
+        return;
       const cwd = activeSession.cwd;
       const requestId = nextRequestId();
 
@@ -1048,7 +1101,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         pushToast("连接中断，已保留输入", "warn");
         return;
       }
-      if (text.trim() === "/compact") {
+      if (!retry && text.trim() === "/compact") {
         transport.send({ type: "compact", requestId, sessionId });
         setComposerText("");
 
@@ -1069,8 +1122,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      setComposerText("");
-      setComposerAttachments([]);
+      if (!retry) {
+        setComposerText("");
+        setComposerAttachments([]);
+      }
       revision.current++;
       const bubble = {
         role: "user" as const,
@@ -1097,7 +1152,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         cwd,
         message: text,
         images,
-        ...(behavior ? { streamingBehavior: behavior } : {}),
+        ...(behavior && behavior !== "retry" ? { streamingBehavior: behavior } : {}),
       });
     },
     [transport, activeSession, streamingStatus, pushToast, connectionState, messages, composerAttachments],
@@ -1344,6 +1399,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       activeSessionId,
       activeSession,
       selectSession,
+      loadMoreSessions,
       createSession,
       forkSessionAt,
       cloneSession,
@@ -1430,6 +1486,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       activeSessionId,
       activeSession,
       selectSession,
+      loadMoreSessions,
       createSession,
       forkSessionAt,
       cloneSession,

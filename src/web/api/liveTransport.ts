@@ -314,13 +314,14 @@ export class LiveTransport implements CodexTransport {
   /* ------------------------------ 会话 ------------------------------ */
 
   listSessions(params?: {
+    id?: string;
     cwd?: string;
     q?: string;
     limit?: number;
     offset?: number;
   }): Promise<SessionSummary[]> {
     return this.request<SessionSummary[]>(
-      `/api/sessions${this.qs({ cwd: params?.cwd, q: params?.q, limit: params?.limit, offset: params?.offset })}`,
+      `/api/sessions${this.qs({ id: params?.id, cwd: params?.cwd, q: params?.q, limit: params?.limit, offset: params?.offset })}`,
     );
   }
 
