@@ -1,0 +1,35 @@
+# 依赖
+node_modules/
+
+# 构建产物
+dist/
+dist-server/
+dist-web/
+*.tsbuildinfo
+
+# 环境变量
+.env
+.env.*
+!.env.example
+
+# 日志
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# SQLite 本地缓存索引
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# 系统与编辑器文件
+.DS_Store
+Thumbs.db
+.vscode/
+!.vscode/extensions.json
+.idea/
+
+# 测试与临时文件
+coverage/
+.turbo/
+tmp/

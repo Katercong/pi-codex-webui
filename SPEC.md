@@ -1,0 +1,491 @@
+# pi-codex-webui v1 工程规范与接口契约（SPEC）
+
+> 本文档锁死 v1 的架构边界、内存治理策略、`pi` RPC 协议映射、前后端 HTTP/WS 类型契约及验收里程碑。所有接口字段统一使用 `camelCase`。
+
+---
+
+## 1. 项目定位与核心约束
+
+- **仓库**：`Katercong/pi-codex-webui`（Public）
+- **包管理器**：`pnpm`
+- **运行环境**：
+  - Node.js `>= 22.5`（依赖内置 `node:sqlite`，免原生编译插件）
+  - `pi` CLI：`@earendil-works/pi-coding-agent >= 1.12`（默认从 `PATH` 解析，支持 `PI_BIN` 环境变量覆盖）
+- **核心目标**：
+  - 前端视觉与交互体验向 **Codex Desktop GUI** 看齐（极简中性画布、克制排版、细腻动效、全简体中文、浅/深双主题）。
+  - 服务端极致轻量，确保 **1GB 内存 VPS 稳定运行**：Node 服务端常驻目标 RSS `<= 50MB`，静态资源随包预编译（VPS 端零构建开销），`pi` 子进程严格按需懒启动。
+  - 同一套代码自适应低配 VPS 与高内存开发机/工作站，无需手工改代码。
+- **双启动入口**：
+  1. **独立 CLI**（`bin/pi-codex-webui.mjs`）：
+     ```text
+     pi-codex-webui [--port 5174] [--host 127.0.0.1] [--token <secret>]
+                    [--max-workers <n>] [--idle-timeout <sec>]
+                    [--agent-dir <path>] [--no-open]
+     ```
+  2. **`pi` 扩展入口**（`index.ts`）：
+     导出 `export default function (pi)`，支持 `pi install npm:pi-codex-webui` 后通过 `pi --web` 启动同一服务。
+- **访问与安全边界**：
+  - 默认仅监听 `127.0.0.1`，免鉴权，专为本地与 `ssh -L 5174:127.0.0.1:5174` 隧道设计。
+  - 当 `--host` 为非回环地址（如 `0.0.0.0`、`::` 或外网 IP）时，若未提供 `--token`，服务端自动生成一次性高熵随机 Token 并打印到终端；HTTP API 校验 `Authorization: Bearer <token>` 或受限 HttpOnly Cookie，WebSocket 握手校验 `?token=` 或同源 Cookie。
+  - 检测到无头 Linux 环境（无 `DISPLAY` / `WAYLAND_DISPLAY`）或显式传入 `--no-open` 时，不尝试拉起系统浏览器。
+
+---
+
+## 2. 技术栈与目录规划
+
+- **前端（`src/web/`）**：
+  - `React 19` + `TypeScript` + `Tailwind CSS v4` + `Vite`
+  - 构建产物输出至 `dist/web/`，发布时预编译随包分发，VPS 运行期仅需 Node 静态文件直出。
+  - 不引入 Electron、Monaco Editor、CodeMirror 或内置 Chromium 浏览器面板。
+- **后端（`src/server/`）**：
+  - 纯 TypeScript 编译为 ESM 至 `dist/server/`。
+  - 基于 Node 原生 `node:http`、`node:sqlite` 与极简 RFC 6455 WebSocket 实现（如零依赖轻量模块 `ws-lite.ts`），不引入 Express/Fastify 等重型框架。
+- **推荐目录结构**：
+
+```text
+pi-codex-webui/
+├── bin/
+│   └── pi-codex-webui.mjs       # 独立 CLI 入口
+├── index.ts                     # pi 扩展入口（pi --web）
+├── src/
+│   ├── shared/                  # 前后端共享 TypeScript 契约类型
+│   │   ├── protocol.ts          # WS / REST 请求与响应联合类型
+│   │   ├── session.ts           # Workspace / Session / Message / Tool 类型
+│   │   └── system.ts            # Worker / 内存指标 / 档位配置类型
+│   ├── server/
+│   │   ├── server.ts            # HTTP 路由、静态资源直出、Token 鉴权中间件
+│   │   ├── ws.ts                # 轻量 RFC 6455 WebSocket 与订阅管理
+│   │   ├── rpc-client.ts        # 严格 LF 分帧 pi --mode rpc 客户端
+│   │   ├── worker-pool.ts       # 懒启动、自适应并发、空闲回收与事件环形缓冲
+│   │   ├── session-index.ts     # SQLite 元数据索引（JSONL 为唯一真值源）
+│   │   ├── session-reader.ts    # 原生 v3 JSONL 历史解析与分支投影
+│   │   ├── git-service.ts       # Git status / diff / discard（安全转义）
+│   │   ├── fs-service.ts        # 目录树、文本预览、图片二进制流（realpath 越界防护）
+│   │   ├── models-service.ts    # <agentDir>/models.json 读写、脱敏、探测、拉取
+│   │   └── path-guard.ts        # Workspace 边界校验工具
+│   └── web/
+│       ├── index.html
+│       ├── styles/              # Codex 风格浅/深双主题设计令牌
+│       ├── state/               # 会话状态、流式重建与 WS 重连管理
+│       ├── components/
+│       │   ├── sidebar/         # Workspace / Thread 导航、搜索、内存与 Worker 胶囊
+│       │   ├── chat/            # 对话流、Thinking 折叠、Tool 卡片、Fork 入口
+│       │   ├── composer/        # 自动增高输入框、@文件、/命令、图片粘贴、Steer/Queue
+│       │   ├── drawer/          # 右侧审查抽屉（Git Diff Unified/Split、文件与图片预览）
+│       │   ├── overlays/        # Extension UI 弹窗、Toast、Model/Provider 设置弹窗
+│       │   └── ui/              # 基础克制组件（按钮、菜单、模态框、进度环）
+│       └── main.tsx
+├── test/                        # 单元测试与端到端烟雾测试
+├── package.json
+├── pnpm-lock.yaml
+├── tsconfig.json
+└── vite.config.ts
+```
+
+---
+
+## 3. 内存自适应 Worker 池与 SSH 断线续接架构
+
+### 3.1 严格懒启动（Lazy Spawn）
+
+以下操作 **严禁** 启动 `pi --mode rpc` 子进程：
+
+- 打开首页与加载侧边栏列表（走 SQLite 缓存）
+- 浏览历史会话记录（直读 JSONL）
+- 查看 Git 状态 / Diff / 回滚文件
+- 浏览工作区文件树、预览代码与图片
+- 查看、编辑、测试、拉取 `models.json` 配置
+
+仅当用户对某个会话发起需要 `pi` 运行时的操作时（`prompt`、`fork`、`clone`、`compact`、主动切换在线会话模型/思考深度、拉取动态 `get_commands` 等）才按需拉起对应 Worker。
+
+### 3.2 自适应内存档位策略
+
+启动时读取 `os.totalmem()`（Linux 下结合 `/proc/meminfo` 的 `MemAvailable` 实时监测），自动匹配默认档位；CLI 参数（`--max-workers`、`--idle-timeout`）可显式覆盖：
+
+| 档位 | `memoryTier` | 宿主机总内存 (`os.totalmem()`) | 默认 `maxWorkers` | 默认 `idleTtlSec` | 单 Worker 事件缓冲上限 |
+| --- | --- | --- | --- | --- | --- |
+| 低内存档（含 1GB VPS） | `"low"` | `<= 2 GB` | `2` | `180`（3 分钟） | `512` 条 / `1 MB` |
+| 标准档 | `"standard"` | `> 2 GB` 且 `<= 6 GB` | `4` | `420`（7 分钟） | `1024` 条 / `2 MB` |
+| 高内存档 | `"high"` | `> 6 GB` | `6` | `600`（10 分钟） | `2048` 条 / `4 MB` |
+
+### 3.3 驱逐与防 OOM 保护
+
+1. 当需要新建 Worker 且 `activeWorkers.size >= maxWorkers` 时，优先按 LRU 驱逐最久未活动的 **idle**（非流式运行且无待处理 Extension UI 弹窗）Worker：关闭子进程 `stdin` 等待优雅退出（超时 `5s` 后发送 `SIGTERM`，再 `2s` 后 `SIGKILL`）。
+2. 若全部活跃 Worker 均在流式运行或等待用户确认，拒绝拉起新进程并返回明确错误码 `WORKER_LIMIT_REACHED`，前端弹出清晰提示并列出当前活跃 Worker，支持一键停止/回收指定 Worker。
+3. 后台定时器（默认 `5s`，仅在有连接客户端时推送）采集：
+   - 宿主机：`totalBytes`、`availableBytes`（Linux 优先解析 `/proc/meminfo` `MemAvailable`，其余平台回退 `os.freemem()`）
+   - Node 服务端：`serverRssBytes`、`serverHeapUsedBytes`
+   - 活跃 Worker 数量与每个 Worker 的状态、会话标题、空闲时长、可选子进程 RSS。
+
+### 3.4 SSH 隧道断线无感续接
+
+- 每个活跃 Worker 维护单调递增序号 `seq`（从 `1` 开始）的有界事件环形缓冲区（Ring Buffer），同时在内存中维护一份轻量当前回合状态快照（`isStreaming`、`isCompacting`、`partialAssistant`、`activeTools`、`queue`、`pendingUiRequests`、`statusMap`、`widgets`）。
+- 浏览器断线重连 WS 后发送 `subscribe` 并携带已知的 `lastSeq`：
+  - 若 `lastSeq` 仍在环形缓冲区窗口内：服务端按序补发 `seq > lastSeq` 的增量事件。
+  - 若 `lastSeq` 缺失、过期（被驱逐）或首次订阅活跃会话：服务端下发完整 `threadSnapshot`，前端一次性原子覆盖当前运行态并继续消费后续 `seq` 事件。
+- 客户端按 `(sessionId, seq)` 去重，杜绝重连时文字重复追加或工具卡片错乱。
+
+---
+
+## 4. `pi` v1.12.0 RPC 桥接规范与避坑约束
+
+### 4.1 严格 LF 分帧与跨平台启动
+
+- **严禁使用 `node:readline`**（`readline` 会把 `U+2028` / `U+2029` 视为行分隔符，破坏合法 JSONL 字符串）。
+- 必须使用 `Buffer` / UTF-8 解码器仅按 `\n`（`0x0A`）切分，并剥离行尾可选的 `\r`（`0x0D`）。
+- 持续读取 `stdout` 防止管道缓冲写满阻塞 `pi`；写入 `stdin` 时遵守背压（`drain` 事件）。
+- `stderr` 仅作为诊断环形日志保存（供崩溃提示与排查），绝不参与协议解析。
+- 跨平台可执行文件解析：优先读取 `process.env.PI_BIN`；Windows 下正确兼容 `pi.cmd` / `pi.ps1` 或通过 `node` 直接拉起 `@earendil-works/pi-coding-agent` 入口 JS 文件，避免 shell 注入与参数转义问题。
+
+### 4.2 生命周期与状态机
+
+- 每个 RPC 命令携带唯一字符串 `id`，响应严格按 `id` 关联（禁止假设响应顺序）。
+- `prompt` 响应中 `data.disposition` 取值：
+  - `"started"`：已启动新一轮 run，等待后续事件至 `agent_settled`。
+  - `"queued"`：当前正在流式运行，已进入 `steer` 或 `followUp` 队列。
+  - `"handled"`：已被扩展命令或输入处理器直接消费，**不会**触发 `agent_settled`，前端不得卡死在「运行中」态。
+- **回合结束判定**：必须以 **`agent_settled`（`{ aborted }`）** 为准，而非 `agent_end`（后者可能紧跟自动重试、overflow compaction、steer 或 follow-up）。
+- **交互式停止（Stop / Esc）**：必须先发送 `clear_queue` 取回未发出的 `steering` 与 `followUp` 文本（返回给前端回填 Composer，避免用户输入丢失），再发送 `abort`。
+
+### 4.3 核心 RPC 命令映射
+
+| 领域 | 命令（`pi --mode rpc`） | 用途 |
+| --- | --- | --- |
+| 对话与队列 | `prompt`（支持 `images`、`streamingBehavior`）、`steer`、`follow_up`、`abort`、`clear_queue` | 发消息、插话引导、排队、停止 |
+| 会话管理 | `new_session`、`switch_session`、`fork`、`clone`、`get_fork_messages`、`set_session_name` | 新建、切换、分叉、重命名 |
+| 状态与历史 | `get_state`、`get_messages`、`get_entries`（支持 `since` 游标）、`get_tree`、`get_session_stats` | 状态校准、增量同步、统计 |
+| 模型与推理 | `get_available_models`、`set_model`、`get_available_thinking_levels`、`set_thinking_level` | 动态切换模型与思考深度 |
+| 队列与压缩 | `set_steering_mode`、`set_follow_up_mode`、`compact`、`set_auto_compaction` | 队列策略、手动/自动压缩 |
+| 命令发现 | `get_commands` | 拉取扩展命令、Prompt 模板与 Skills |
+| 扩展弹窗回执 | `extension_ui_response` | 响应 `select`/`confirm`/`input`/`editor` |
+
+### 4.4 流式事件重建与 Extension UI 子协议
+
+- `message_update` 为 delta-only（省略累计 `message` 与 `partial`）：
+  - 前端/服务端按 `contentIndex` 缓存 `text_delta` / `thinking_delta` / `toolcall_delta` 用于实时展示。
+  - 当收到 `text_end` / `thinking_end` / `toolcall_end` 时，以其中的权威内容覆盖对应块。
+  - 当收到 `message_end` 时，以权威完整 `message` 覆盖整个临时消息。
+- 工具执行：按 `toolCallId` 关联 `tool_execution_start`、`tool_execution_update`、`tool_execution_end`（记录 `durationMs` 与 `isError`）。
+- 队列与状态事件：同步 `queue_update`（`steering` / `followUp` 全量列表）、`compaction_start/end`、`auto_retry_start/end`、`session_info_changed`、`thinking_level_changed`。
+- **Extension UI 子协议**：
+  - 阻塞弹窗（等待前端 `extension_ui_response`）：`select`、`confirm`、`input`、`editor`（若含 `timeout` 字段，仅作倒计时视觉提示，超时自动解析由 `pi` 端处理；取消时发送 `{ cancelled: true }`）。
+  - 单向通知（无需响应）：`notify`（Toast）、`setStatus`（状态栏）、`setWidget`（Composer 上/下方轻量提示条）、`setTitle`、`set_editor_text`。
+
+---
+
+## 5. Session 索引与磁盘兼容（JSONL 真值源 + SQLite 缓存）
+
+- **唯一真值源**：原生 `~/.pi/agent/sessions/--<encoded-cwd>--/<timestamp>_<session-id>.jsonl`（严格兼容 `pi` v3 树形格式：`session` header、`message`、`session_info`、`model_change`、`thinking_level_change`、`compaction`、`branch_summary`、`custom_message`、`label`、`usage`）。
+- **可丢弃索引缓存**：`<agentDir>/pi-codex-webui.sqlite`（删除后下次启动自动重建），使用 `node:sqlite`（`DatabaseSync`）并启用 WAL 模式。
+- **表结构要点**：
+  - `workspaces`：`path` (PK)、`encodedName`、`lastOpenedAt`、`isPinned`
+  - `sessions`：`id` (PK)、`filePath` (UNIQUE)、`cwd`、`title`、`parentSession`、`createdAt`、`updatedAt`、`mtimeMs`、`fileSize`、`messageCount`、`lastModel`、`lastThinkingLevel`
+- **增量同步策略**：基于各会话目录内文件总数与最大 `mtimeMs` 计算轻量签名，未变化时直接命中 SQLite，仅重扫新增或变更的 JSONL 文件。
+
+---
+
+## 6. Codex GUI 风格前端视觉与交互规范
+
+- **语言与主题**：
+  - 全界面 **简体中文**（专有名词如 `Git`、`Diff`、`Token`、`Fork`、`Steer`、`Compact`、`Model`、`MCP` 可保留清晰英文）。
+  - 支持 **浅色 / 深色双主题**（默认跟随系统 `prefers-color-scheme`，支持手动一键切换并持久化到 `localStorage`）。
+- **视觉设计令牌（中性、克制、高对比度）**：
+  - 浅色画布：侧栏 `#F7F7F8`、主画布 `#FFFFFF`、卡片/浮层 `#FFFFFF`、细边框 `rgba(0,0,0,0.08)`、主文字 `#111827`、次文字 `#6B7280`。
+  - 深色画布：侧栏 `#111216`、主画布 `#0D0E11`、卡片/浮层 `#16181D`、细边框 `rgba(255,255,255,0.08)`、主文字 `#F3F4F6`、次文字 `#9CA3AF`。
+  - 强调色保持克制单色/低饱和状态色（运行中蓝/青脉冲、待确认琥珀色、成功翠绿、错误绯红）。
+  - 所有 Token 数、费用、耗时、内存、行号统一启用 `font-variant-numeric: tabular-nums`。
+- **三栏布局（桌面优先 + 窄屏响应式抽屉）**：
+  1. **左侧导航栏**：
+     - 顶部会话检索框。
+     - 按 Workspace（目录）分组折叠，支持 `+ 新建会话` 与悬停显示完整路径。
+     - 每条 Thread 单行展示：状态指示点（idle / running / waitingUi / error）、标题、Fork 标记、相对时间与悬停操作（重命名 / 克隆 / 删除）。
+     - 底部状态区：**VPS 内存与活跃 Worker 胶囊**（点击展开详情浮层，展示总内存/可用内存/服务端 RSS/档位与各 Worker 一键回收按钮）、主题切换、设置（Model Manager）入口。
+  2. **中间主对话区**：
+     - 顶栏：可内联编辑的会话标题、Workspace 路径面包屑、上下文进度环（悬停展示 Token 明细与估算费用，点击触发手动 Compact）、右侧抽屉切换按钮（带 Git 变更文件数徽章）。
+     - 对话流：用户消息气泡（悬停提供「从此处分叉 Fork」按钮）、可折叠 Codex 风格「思考过程」区块、精简分组工具调用卡片（`read` / `edit` 内联迷你 Diff / `write` / `bash` 输出折叠与耗时 / MCP 工具）、Compaction 与 Branch Summary 分隔卡。
+     - 悬浮底部 Composer：
+       - 自动增高输入框；
+       - `@` 触发当前 Workspace 文件模糊引用（自动过滤 `node_modules` / `.git`）；
+       - 支持剪贴板粘贴、拖拽、点击按钮选择图片（转 `ImageContent` base64 预览缩略图并可移除）；
+       - `/` 触发斜杠命令面板（聚合 `get_commands` 返回的扩展命令 / Prompt 模板 / Skills 与内建 `/compact`）；
+       - 底部控制条：Model 下拉选择器、Thinking Level 下拉选择器（按当前模型支持列表动态渲染）；空闲时主按钮为「发送」，运行中切换为 **「停止（Esc）」**、**「插话引导（Steer）」** 与 **「排队下条（Follow-up）」**，上方展示待发队列条并支持一键清空。
+     - 全局 `Extension UI` 交互层：居中断点弹窗渲染 `select` / `confirm` / `input` / `editor`；右上轻量 Toast 渲染 `notify`；Composer 上/下方渲染 `setWidget`；底栏渲染 `setStatus`。
+  3. **右侧可折叠审查抽屉**：
+     - **Tab 1「变更审查」**：展示当前 Workspace 的 Git 变更列表（Modified / Added / Deleted / Untracked + 增删行统计），高亮标注本轮 Agent 涉及的文件；选中后展示 **Unified / Split 可切换 Diff 视图**；提供带二次确认的单文件 **回滚（Discard）** 按钮。非 Git 仓库时给出友好降级提示。
+     - **Tab 2「文件与图片预览」**：轻量目录树（按需懒加载目录，尊重 `.gitignore`，自动跳过超深/超大构建目录）；
+       - 文本与代码：语法高亮只读代码预览、Markdown 渲染切换、超过大小阈值（默认 `512KB`）截断提示与下载按钮；
+       - **图片原生预览**：支持 `png` / `jpg` / `jpeg` / `webp` / `gif` / `svg` / `avif` / `bmp` / `ico`，提供缩放（适应窗口 / 100% / +/- 滚轮缩放）、透明棋盘格底、像素尺寸与文件体积显示、路径复制与原图下载。
+
+---
+
+## 7. 内置 Model / Provider 管理器规范
+
+- **数据源**：直接读写 `<agentDir>/models.json`，与原生 `pi` 完全共享。
+- **写入安全**：写入前执行 Schema 校验（URL 合法性、字段类型、禁止密钥包含换行/引号/空白或 `NAME=value` 壳变量粘贴），采用临时文件 + `rename` 原子替换避免损坏配置。
+- **密钥脱敏红线**：
+  - 后端 **永不** 将明文 `apiKey` 返回给前端。
+  - 返回结构仅包含 `hasKey: boolean` 与 `maskedKey: string | null`（例如 `sk-****abcd`）。
+  - 编辑 Provider 时若 `apiKey` 字段留空或未修改，表示保留原密钥不变；显式传入 `clearApiKey: true` 才清空。
+- **支持功能**：
+  - 新增 / 编辑 / 删除 Provider（OpenAI-compatible、Anthropic、Google、Ollama / vLLM 等）。
+  - 单模型条目维护：`id`、`name`、`contextWindow`、`maxTokens`、`reasoning`、`input`（`text` / `image`）。
+  - **连通性探测（Probe）**：请求目标端点并返回 HTTP 状态码、延迟（ms）与错误信息。
+  - **模型拉取（Discover）**：调用 `{baseUrl}/models` 返回可选模型列表供前端勾选导入。
+- **首启引导**：当检测不到任何可用 Provider 时，空状态页面直接提供直达「模型管理」的配置按钮。
+
+---
+
+## 8. HTTP REST 与 WebSocket 契约（TypeScript 接口）
+
+### 8.1 通用返回与错误码
+
+```ts
+export interface ApiError {
+  code:
+    | "UNAUTHORIZED"
+    | "BAD_REQUEST"
+    | "NOT_FOUND"
+    | "FORBIDDEN_PATH"
+    | "WORKER_LIMIT_REACHED"
+    | "PI_NOT_AVAILABLE"
+    | "GIT_NOT_REPO"
+    | "CONFLICT"
+    | "INTERNAL_ERROR";
+  message: string;
+  details?: Record<string, unknown>;
+}
+```
+
+### 8.2 核心数据结构
+
+```ts
+export type MemoryTier = "low" | "standard" | "high";
+export type WorkerStatus = "starting" | "idle" | "running" | "compacting" | "waitingUi" | "error";
+
+export interface SystemMetrics {
+  memoryTier: MemoryTier;
+  hostTotalBytes: number;
+  hostAvailableBytes: number;
+  serverRssBytes: number;
+  serverHeapUsedBytes: number;
+  maxWorkers: number;
+  idleTtlSec: number;
+  activeWorkerCount: number;
+  workers: WorkerSummary[];
+  updatedAt: string;
+}
+
+export interface WorkerSummary {
+  sessionId: string;
+  cwd: string;
+  title: string;
+  status: WorkerStatus;
+  lastActiveAt: string;
+  idleSec: number;
+  rssBytes: number | null;
+  pendingUiCount: number;
+}
+
+export interface WorkspaceSummary {
+  path: string;
+  name: string;
+  sessionCount: number;
+  lastUpdatedAt: string | null;
+}
+
+export interface SessionSummary {
+  id: string;
+  cwd: string;
+  title: string;
+  filePath: string;
+  parentSession: string | null;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+  lastModel: string | null;
+  lastThinkingLevel: string | null;
+  workerStatus: WorkerStatus | null;
+}
+
+export interface ImageAttachment {
+  type: "image";
+  data: string; // base64
+  mimeType: string;
+}
+
+export interface ContextUsage {
+  tokens: number | null;
+  contextWindow: number;
+  percent: number | null;
+}
+```
+
+### 8.3 HTTP REST 端点清单
+
+| 方法与路径 | 说明 |
+| --- | --- |
+| `GET /api/health` | 健康检查（返回版本、`pi` 可用性、是否需要鉴权、`hasConfiguredProvider`） |
+| `GET /api/system/metrics` | 获取宿主机内存、服务端 RSS、档位与活跃 Worker 列表 |
+| `GET /api/workspaces` | 列出已索引 Workspace 与会话计数（支持 `?q=` 搜索） |
+| `POST /api/workspaces` | 注册/打开新 Workspace 目录（校验存在且为目录） |
+| `GET /api/sessions` | 获取会话列表（支持 `?cwd=`、`?q=`、`?limit=`、`?offset=`） |
+| `POST /api/sessions` | 在指定 Workspace 登记新会话草稿（懒启动，首条消息时才拉起 `pi`） |
+| `GET /api/sessions/:id/history` | 从 JSONL 读取会话树投影消息、分支摘要与统计 |
+| `POST /api/sessions/:id/fork` | 从指定 `entryId` 分叉出新会话，返回新 `SessionSummary` |
+| `POST /api/sessions/:id/clone` | 克隆当前分支为新会话 |
+| `PATCH /api/sessions/:id/rename` | 修改会话显示名称 |
+| `DELETE /api/sessions/:id` | 停止关联 Worker（若有）并删除会话 `.jsonl` 与索引记录 |
+| `GET /api/workers` | 列出活跃 Worker 详情 |
+| `POST /api/workers/:sessionId/stop` | 优雅停止并回收指定会话的 Worker 进程 |
+| `GET /api/git/status?cwd=...` | 获取 Git 变更文件列表（含 `additions`/`deletions`/`status`） |
+| `GET /api/git/diff?cwd=...&path=...` | 获取单文件原始 Diff 与双侧行数据（供 Unified / Split 渲染） |
+| `POST /api/git/discard` | `{ cwd, path }` 放弃单文件未提交修改（或移除未追踪文件需显式标志） |
+| `GET /api/fs/tree?cwd=...&rel=...` | 懒加载目录树节点（强制校验 `realpath` 在 Workspace 内） |
+| `GET /api/fs/search?cwd=...&q=...` | `@` 引用使用的模糊文件搜索（限条数、忽略构建/依赖目录） |
+| `GET /api/fs/file?cwd=...&rel=...` | 文本/代码预览（含截断标志 `truncated`、总大小、类型 `text`/`image`/`binary`） |
+| `GET /api/fs/raw?cwd=...&rel=...` | 二进制文件流输出（主要用于图片原生预览与下载，严格 MIME 与越界校验，SVG 加安全响应头） |
+| `GET /api/models/providers` | 获取脱敏后的 Provider 与模型配置列表 |
+| `PUT /api/models/providers/:id` | 新增或更新 Provider（原子写回 `models.json`） |
+| `DELETE /api/models/providers/:id` | 删除指定 Provider |
+| `POST /api/models/probe` | 测试指定 Provider / baseUrl 连通性与耗时 |
+| `POST /api/models/discover` | 调用 `{baseUrl}/models` 拉取候选模型列表 |
+
+### 8.4 WebSocket `/ws` 双向消息联合类型
+
+```ts
+export type ClientWsMessage =
+  | { type: "ping"; ts: number }
+  | { type: "subscribe"; sessionId: string; lastSeq?: number }
+  | { type: "unsubscribe"; sessionId: string }
+  | {
+      type: "prompt";
+      requestId: string;
+      sessionId: string;
+      cwd: string;
+      message: string;
+      images?: ImageAttachment[];
+      streamingBehavior?: "steer" | "followUp";
+    }
+  | {
+      type: "steer";
+      requestId: string;
+      sessionId: string;
+      message: string;
+      images?: ImageAttachment[];
+    }
+  | {
+      type: "followUp";
+      requestId: string;
+      sessionId: string;
+      message: string;
+      images?: ImageAttachment[];
+    }
+  | { type: "abort"; requestId: string; sessionId: string }
+  | { type: "clearQueue"; requestId: string; sessionId: string }
+  | {
+      type: "setModel";
+      requestId: string;
+      sessionId: string;
+      provider: string;
+      modelId: string;
+    }
+  | { type: "setThinkingLevel"; requestId: string; sessionId: string; level: string }
+  | {
+      type: "compact";
+      requestId: string;
+      sessionId: string;
+      customInstructions?: string;
+    }
+  | { type: "getCommands"; requestId: string; sessionId: string }
+  | { type: "getModels"; requestId: string; sessionId: string }
+  | {
+      type: "extensionUiResponse";
+      sessionId: string;
+      id: string;
+      value?: string;
+      confirmed?: boolean;
+      cancelled?: boolean;
+    };
+
+export type ServerWsMessage =
+  | { type: "pong"; ts: number }
+  | { type: "systemMetrics"; metrics: SystemMetrics }
+  | {
+      type: "commandResult";
+      requestId: string;
+      sessionId: string;
+      success: boolean;
+      data?: unknown;
+      error?: ApiError;
+    }
+  | {
+      type: "threadSnapshot";
+      sessionId: string;
+      seq: number;
+      status: WorkerStatus;
+      isStreaming: boolean;
+      isCompacting: boolean;
+      model: unknown | null;
+      thinkingLevel: string | null;
+      availableThinkingLevels: string[];
+      contextUsage: ContextUsage | null;
+      partialAssistant: unknown | null;
+      activeTools: Record<string, unknown>;
+      queue: { steering: string[]; followUp: string[] };
+      pendingUiRequests: Record<string, unknown>[];
+      statusMap: Record<string, string>;
+      widgets: Record<string, { lines: string[]; placement: "aboveEditor" | "belowEditor" }>;
+    }
+  | {
+      type: "rpcEvent";
+      sessionId: string;
+      seq: number;
+      event: Record<string, unknown>;
+    }
+  | {
+      type: "workerStateChanged";
+      sessionId: string;
+      status: WorkerStatus | null;
+      reason?: string;
+    }
+  | {
+      type: "error";
+      error: ApiError;
+    };
+```
+
+### 8.5 路径安全约束
+
+所有涉及本地文件系统的接口（`/api/fs/*`、`/api/git/*`）必须经过 `path-guard.ts` 校验：
+
+1. 验证 `cwd` 属于已存在且受允许的 Workspace 路径。
+2. 对拼接后的目标路径调用 `fs.realpath()`（新增/未追踪或删除目标回退校验父目录）。
+3. 断言规范化后的真实路径严格位于 Workspace `realpath` 目录之内（防 `..` 与符号链接穿越）。
+4. `/api/fs/raw` 输出 SVG 时附加 `Content-Security-Policy: sandbox` 与 `X-Content-Type-Options: nosniff`，防止 XSS。
+
+---
+
+## 9. 关键边界与异常处理清单
+
+| 场景 | 预期行为 |
+| --- | --- |
+| `pi` 未安装或版本不兼容 | `/api/health` 返回 `piAvailable: false` 与安装指引，界面展示清晰修复引导，不崩溃 |
+| `pi` 子进程运行时崩溃/OOM 退出 | 记录最近 stderr 诊断，标记 Worker 为 `error`，向订阅前端广播退出原因并允许一键重试恢复 |
+| 无任何可用 Provider | 首启空状态页展示配置引导条，直达内置「模型管理」弹窗 |
+| 发送按钮连点 / 并发提交 | 前端按 `requestId` + 提交中状态锁防抖；后端同一会话严格按 `isStreaming` 决定是否要求 `streamingBehavior` |
+| 超大文本或二进制文件预览 | 超过 `512KB` 的文本文件截断提示并支持下载；非图片二进制文件仅显示元信息与下载入口 |
+| 图片附件过大 | 前端限制单张/总 Base64 体积阈值（建议单张 `<= 10MB`），超限给出明确提示，防止撑爆 1GB VPS 内存 |
+| Git 非仓库目录 | `/api/git/*` 返回 `GIT_NOT_REPO`，右侧「变更审查」优雅降级并引导切换至「文件与图片预览」 |
+| SSH 隧道闪断 / 浏览器后台休眠 | 自动指数退避重连 WS，携带 `lastSeq` 补发增量或重建快照，不丢字不重复 |
+| Worker 达到上限且全部繁忙 | 返回 `WORKER_LIMIT_REACHED`，弹出活跃 Worker 列表允许用户一键停止释放内存 |
+
+---
+
+## 10. 分阶段开发里程碑（M1–M4）
+
+| 里程碑 | 交付内容 | 完成标准 |
+| --- | --- | --- |
+| **M1：骨架 + 核心后端与 RPC 桥接** | `pnpm` 工程初始化、共享类型契约、严格 LF `rpc-client.ts`、内存自适应 `worker-pool.ts`、SQLite `session-index.ts`、JSONL `session-reader.ts`、HTTP+WS 服务、核心单测 | 单测全绿（含 `U+2028`/`U+2029` 分帧、`agent_settled` 状态机、Worker LRU 驱逐、路径穿越拦截）；真实对接本机 `pi v1.12.0` 完成一轮流式对话验证 |
+| **M2：Codex 风格前端与核心对话流** | 浅/深双主题设计令牌、全中文三栏布局、Workspace/Thread 导航、流式 Markdown / 思考折叠 / 工具卡片、Composer（模型/思考切换 + Steer/Queue + Stop）、SSH 断线重连续接 | 桌面与窄屏视觉协调无溢出，断线重连流式不重复不丢失，Worker 状态与底栏内存胶囊实时更新 |
+| **M3：完整 `pi` 生态与右侧审查抽屉** | Extension UI 弹窗/Toast/Widget、Session Fork、`@` 文件引用、图片粘贴、`/` 斜杠命令、上下文环与 Compact、Model/Provider 管理器、Git Diff（Unified/Split + Discard）、轻量文件树与图片原生预览 | 全部契约功能实机端到端通过，`models.json` 密钥全程脱敏 |
+| **M4：双入口打包、1GB VPS 压测与发布** | `bin/pi-codex-webui.mjs` + `index.ts`（`pi --web`）预编译打包、低内存环境压测（Node RSS `<= 50MB`、空闲自动回收验证）、端到端烟雾测试与发布文档 | 干净环境免构建启动成功，烟雾测试全绿 |
