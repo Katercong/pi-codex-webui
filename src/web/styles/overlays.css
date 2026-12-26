@@ -1,0 +1,682 @@
+/*
+ * 浮层与管理模态框样式（NewSession / Plugins / Schedules / ModelManager / ExtensionUi / WorkerLimit / Toast / ReconnectBanner）
+ * 严格遵循：仅做显式属性过渡、不覆写颜色根作用域、数字统一 tabular-nums、尊重 prefers-reduced-motion。
+ */
+
+/* ============================== 通用表单与卡片 ============================== */
+
+.ov-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ov-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ov-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ov-section-title {
+  margin: 0;
+  font-size: var(--text-num);
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.ov-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+}
+
+.ov-row-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+
+.ov-row-card:hover {
+  border-color: var(--line-strong);
+}
+
+.ov-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ov-row-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: var(--text-ui);
+  font-weight: 600;
+  color: var(--ink-1);
+}
+
+.ov-row-desc {
+  font-size: var(--text-num);
+  color: var(--ink-2);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.ov-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--text-num);
+  color: var(--ink-3);
+}
+
+.ov-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.ov-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ov-label {
+  font-size: var(--text-num);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.ov-input,
+.ov-textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-surface);
+  color: var(--ink-1);
+  font-size: var(--text-ui);
+  line-height: 1.45;
+  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+
+.ov-input::placeholder,
+.ov-textarea::placeholder {
+  color: var(--ink-3);
+}
+
+.ov-input:focus,
+.ov-textarea:focus {
+  outline: none;
+  border-color: var(--status-running);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.ov-input:disabled,
+.ov-textarea:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ov-textarea {
+  min-height: 76px;
+  resize: vertical;
+}
+
+.ov-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ov-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.ov-error {
+  margin: 0;
+  font-size: var(--text-num);
+  color: var(--status-err);
+}
+
+.ov-hint {
+  margin: 0;
+  font-size: var(--text-num);
+  color: var(--ink-3);
+  line-height: 1.45;
+}
+
+.ov-empty {
+  padding: 18px 12px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--line);
+  text-align: center;
+  font-size: var(--text-ui);
+  color: var(--ink-3);
+}
+
+.ov-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.ov-badge.ok {
+  border-color: transparent;
+  background: var(--status-ok-soft);
+  color: var(--status-ok);
+}
+
+.ov-badge.warn {
+  border-color: transparent;
+  background: var(--status-warn-soft);
+  color: var(--status-warn);
+}
+
+.ov-badge.err {
+  border-color: transparent;
+  background: var(--status-err-soft);
+  color: var(--status-err);
+}
+
+.ov-badge.running {
+  border-color: transparent;
+  background: var(--status-running-soft);
+  color: var(--status-running);
+}
+
+.ov-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ov-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+  color: var(--ink-2);
+  font-size: var(--text-num);
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+
+.ov-chip:hover {
+  background: var(--bg-hover);
+  color: var(--ink-1);
+  border-color: var(--line-strong);
+}
+
+.ov-chip.is-active {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  border-color: var(--btn-primary-bg);
+}
+
+.ov-foot-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+}
+
+.ov-modal-wide {
+  width: min(680px, 100%);
+}
+
+.ov-seg-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--line);
+}
+
+.ov-seg-wrap .seg-tab {
+  flex: 1 1 auto;
+  text-align: center;
+}
+
+/* ============================== NewSessionModal ============================== */
+
+.ov-ws-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ov-ws-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+  text-align: left;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.ov-ws-item:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--line-strong);
+}
+
+.ov-ws-item:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ov-ws-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ov-ws-left svg {
+  width: 16px;
+  height: 16px;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.ov-ws-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ov-ws-name {
+  font-size: var(--text-ui);
+  font-weight: 600;
+  color: var(--ink-1);
+}
+
+.ov-ws-path {
+  font-family: var(--font-mono);
+  font-size: var(--text-num);
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-inline-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ov-inline-form .ov-input {
+  flex: 1;
+}
+
+/* ============================== SchedulesModal ============================== */
+
+.ov-schedule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ov-preview-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--status-running-soft);
+  color: var(--status-running);
+  font-size: var(--text-num);
+  font-weight: 500;
+}
+
+.ov-prompt-quote {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-size: var(--text-num);
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+/* ============================== ModelManagerModal ============================== */
+
+.ov-provider-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ov-provider-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+}
+
+.ov-provider-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ov-provider-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ov-discover-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+}
+
+.ov-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+  cursor: pointer;
+  font-size: var(--text-num);
+}
+
+.ov-check-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ov-model-crud-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+}
+
+.ov-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ov-key-row .ov-input {
+  flex: 1;
+}
+
+/* ============================== ExtensionUiModal ============================== */
+
+.ov-timeout-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ov-timeout-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--text-num);
+  color: var(--ink-3);
+}
+
+.ov-timeout-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.ov-timeout-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--status-warn);
+  transition: width 200ms linear;
+}
+
+.ov-select-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ov-option-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  color: var(--ink-1);
+  font-size: var(--text-ui);
+  text-align: left;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.ov-option-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--line-strong);
+}
+
+/* ============================== WorkerLimitModal ============================== */
+
+.ov-worker-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-size: var(--text-num);
+  color: var(--ink-2);
+}
+
+/* ============================== ToastContainer ============================== */
+
+.toast-stack {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast-msg {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.toast-undo {
+  height: 24px;
+  padding: 0 8px;
+  font-size: var(--text-num);
+  color: var(--status-running);
+}
+
+.toast-close {
+  width: 24px;
+  height: 24px;
+}
+
+/* ============================== ReconnectBanner ============================== */
+
+.reconnect-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--status-warn-soft);
+  color: var(--ink-1);
+  font-size: var(--text-ui);
+  flex-shrink: 0;
+}
+
+.reconnect-banner.is-disconnected {
+  background: var(--status-err-soft);
+}
+
+.reconnect-banner.is-recovered {
+  background: var(--status-ok-soft);
+}
+
+.reconnect-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.reconnect-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  flex-shrink: 0;
+  background: var(--status-warn);
+  animation: ov-reconnect-pulse 1.4s ease-in-out infinite;
+}
+
+.reconnect-banner.is-disconnected .reconnect-dot {
+  background: var(--status-err);
+}
+
+.reconnect-banner.is-recovered .reconnect-dot {
+  background: var(--status-ok);
+  animation: none;
+}
+
+@keyframes ov-reconnect-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+/* ============================== 无障碍减动效 ============================== */
+
+@media (prefers-reduced-motion: reduce) {
+  .ov-row-card,
+  .ov-input,
+  .ov-textarea,
+  .ov-chip,
+  .ov-ws-item,
+  .ov-option-btn,
+  .ov-timeout-fill {
+    transition: none;
+  }
+
+  .reconnect-dot {
+    animation: none;
+  }
+
+  .toast,
+  .toast-bar {
+    animation: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .ov-grid-2,
+  .ov-grid-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

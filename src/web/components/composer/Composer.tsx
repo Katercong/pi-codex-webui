@@ -1,0 +1,675 @@
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type DragEvent,
+  type KeyboardEvent,
+} from "react";
+
+import type {
+  ImageAttachment,
+  MaskedProviderConfig,
+  ProviderModelConfig,
+  SlashCommandItem,
+  ThinkingLevel,
+  WorkspaceFileHint,
+} from "@shared/index";
+
+import { useApp, type PendingAttachment } from "../../state/AppProvider";
+import "../../styles/composer.css";
+import { IconChevronDown, IconPlus, IconSend, IconStop } from "../ui/Icons";
+import { ProgressRing } from "../ui/ProgressRing";
+import { AttachmentStrip } from "./AttachmentStrip";
+import { MentionPopover } from "./MentionPopover";
+import { ModelThinkingPopover } from "./ModelThinkingPopover";
+import { PlusMenu } from "./PlusMenu";
+import { QueueStrip } from "./QueueStrip";
+import { SlashCommandPopover } from "./SlashCommandPopover";
+
+export interface ComposerProps {
+  onOpenModelManager: () => void;
+  aboveWidgets?: string[][];
+  belowWidgets?: string[][];
+  statusItems?: Record<string, string>;
+}
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const THINKING_LABEL: Record<ThinkingLevel, string> = {
+  off: "关闭",
+  low: "轻度",
+  medium: "均衡",
+  high: "深度",
+};
+
+let attachmentSeq = 0;
+
+function normalizeThinkingLevel(value: string | null): ThinkingLevel {
+  if (value === "off" || value === "low" || value === "medium" || value === "high") {
+    return value;
+  }
+  return "medium";
+}
+
+function findModelDisplay(
+  providers: MaskedProviderConfig[],
+  modelId: string | null,
+): ProviderModelConfig | null {
+  for (const provider of providers) {
+    const found = provider.models.find((item) => item.id === modelId);
+    if (found) return found;
+  }
+  return providers[0]?.models[0] ?? null;
+}
+
+function formatTokenCount(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`;
+  return String(tokens);
+}
+
+function readFileAsAttachment(file: File): Promise<PendingAttachment> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const comma = result.indexOf(",");
+      const data = comma >= 0 ? result.slice(comma + 1) : result;
+      const mimeType = file.type || "image/png";
+      attachmentSeq += 1;
+      resolve({
+        id: `att-${Date.now().toString(36)}-${attachmentSeq}`,
+        name: file.name || `image-${attachmentSeq}.png`,
+        attachment: {
+          type: "image",
+          data,
+          mimeType,
+        },
+      });
+    };
+    reader.onerror = () => reject(new Error("读取图片失败"));
+    reader.readAsDataURL(file);
+  });
+}
+
+interface TriggerMatch {
+  kind: "mention" | "slash";
+  query: string;
+  start: number;
+  end: number;
+}
+
+function detectTrigger(text: string, caret: number): TriggerMatch | null {
+  const before = text.slice(0, caret);
+  const mentionMatch = /(?:^|\s)@([^\s@]*)$/.exec(before);
+  if (mentionMatch) {
+    const token = `@${mentionMatch[1]}`;
+    return {
+      kind: "mention",
+      query: mentionMatch[1],
+      start: caret - token.length,
+      end: caret,
+    };
+  }
+  const slashMatch = /(?:^|\s)\/([^\s/]*)$/.exec(before);
+  if (slashMatch) {
+    const token = `/${slashMatch[1]}`;
+    return {
+      kind: "slash",
+      query: slashMatch[1],
+      start: caret - token.length,
+      end: caret,
+    };
+  }
+  return null;
+}
+
+export function Composer({
+  onOpenModelManager,
+  aboveWidgets,
+  belowWidgets,
+  statusItems,
+}: ComposerProps) {
+  const {
+    activeSession,
+    streamingStatus,
+    composerText,
+    setComposerText,
+    composerAttachments,
+    addAttachment,
+    removeAttachment,
+    queue,
+    sendPrompt,
+    stopGeneration,
+    clearQueue,
+    compactContext,
+    providers,
+    activeModelId,
+    selectedModelId,
+    activeThinkingLevel,
+    setModel,
+    setThinkingLevel,
+    messages,
+    pushToast,
+  } = useApp();
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [mtOpen, setMtOpen] = useState(false);
+  const [isComposing, setIsComposing] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [caretPos, setCaretPos] = useState(0);
+  const [popoverIndex, setPopoverIndex] = useState(0);
+  const [mentionHits, setMentionHits] = useState<WorkspaceFileHint[]>([]);
+  const [slashItems, setSlashItems] = useState<SlashCommandItem[]>([]);
+
+  const isStreaming = streamingStatus === "running" || streamingStatus === "compacting";
+  const effectiveModelId = activeModelId ?? selectedModelId;
+  const activeModel = useMemo(
+    () => findModelDisplay(providers, effectiveModelId),
+    [providers, effectiveModelId],
+  );
+  const thinkingLevel = normalizeThinkingLevel(activeThinkingLevel);
+  const hasPayload = composerText.trim().length > 0 || composerAttachments.length > 0;
+
+  const trigger = useMemo(
+    () => detectTrigger(composerText, caretPos),
+    [composerText, caretPos],
+  );
+
+  useEffect(() => {
+    setPopoverIndex(0);
+  }, [trigger?.kind, trigger?.query]);
+
+  /* 自适应输入框高度（46px ~ 180px） */
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const next = Math.min(180, Math.max(46, el.scrollHeight));
+    el.style.height = `${next}px`;
+  }, [composerText]);
+
+  /* 点击外部关闭 PlusMenu 与 ModelThinkingPopover */
+  useEffect(() => {
+    if (!plusOpen && !mtOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (rootRef.current && target && !rootRef.current.contains(target)) {
+        setPlusOpen(false);
+        setMtOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", handlePointerDown);
+    return () => window.removeEventListener("pointerdown", handlePointerDown);
+  }, [plusOpen, mtOpen]);
+
+  /* 计算当前会话上下文 Token 与费用 */
+  const { usedTokens, contextWindow, percent, totalCostUsd } = useMemo(() => {
+    let lastCompactIndex = -1;
+    let tokensAfterCompact = 0;
+    let cost = 0;
+    for (let i = 0; i < messages.length; i += 1) {
+      const msg = messages[i];
+      if (msg.role === "compact") {
+        lastCompactIndex = i;
+        tokensAfterCompact = msg.tokensAfter ?? 0;
+      } else if (msg.role === "assistant" && msg.costUsd != null) {
+        cost += msg.costUsd;
+      }
+    }
+    let tokens = tokensAfterCompact;
+    for (let i = lastCompactIndex + 1; i < messages.length; i += 1) {
+      const msg = messages[i];
+      if (msg.role === "assistant" && msg.usageTokens != null) {
+        tokens += msg.usageTokens;
+      }
+    }
+    const win = activeModel?.contextWindow ?? 200_000;
+    const pct = win > 0 ? Math.min(100, (tokens / win) * 100) : 0;
+    return { usedTokens: tokens, contextWindow: win, percent: pct, totalCostUsd: cost };
+  }, [messages, activeModel]);
+
+  const contextTooltip = useMemo(() => {
+    const base = `上下文 ${formatTokenCount(usedTokens)} / ${formatTokenCount(contextWindow)} (${Math.round(percent)}%)`;
+    const costPart = totalCostUsd > 0 ? ` · 费用 $${totalCostUsd.toFixed(4)}` : "";
+    return `${base}${costPart} · 点击压缩上下文`;
+  }, [usedTokens, contextWindow, percent, totalCostUsd]);
+
+  const processFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const list = Array.from(files);
+      for (const file of list) {
+        if (!file.type.startsWith("image/")) continue;
+        if (file.size > MAX_IMAGE_BYTES) {
+          pushToast("单张图片不能超过 10 MB", "warn");
+          continue;
+        }
+        try {
+          const item = await readFileAsAttachment(file);
+          addAttachment(item);
+        } catch {
+          pushToast("图片读取失败", "err");
+        }
+      }
+    },
+    [addAttachment, pushToast],
+  );
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    if (event.target.files && event.target.files.length > 0) {
+      void processFiles(event.target.files);
+    }
+    event.target.value = "";
+  };
+
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = event.clipboardData?.files;
+    if (!files || files.length === 0) return;
+    const imageFiles = Array.from(files).filter((file) => file.type.startsWith("image/"));
+    if (imageFiles.length === 0) return;
+    event.preventDefault();
+    void processFiles(imageFiles);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (event.dataTransfer?.types?.includes("Files")) {
+      event.preventDefault();
+      if (!isDragging) setIsDragging(true);
+    }
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    const related = event.relatedTarget as Node | null;
+    if (!related || !event.currentTarget.contains(related)) {
+      setIsDragging(false);
+    }
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setIsDragging(false);
+    if (event.dataTransfer?.files && event.dataTransfer.files.length > 0) {
+      void processFiles(event.dataTransfer.files);
+    }
+  };
+
+  const replaceTriggerToken = useCallback(
+    (replacement: string) => {
+      if (!trigger) return;
+      const before = composerText.slice(0, trigger.start);
+      const after = composerText.slice(trigger.end);
+      const nextText = `${before}${replacement}${after}`;
+      const nextCaret = before.length + replacement.length;
+      setComposerText(nextText);
+      setCaretPos(nextCaret);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCaret, nextCaret);
+        }
+      });
+    },
+    [trigger, composerText, setComposerText],
+  );
+
+  const handleSelectMention = useCallback(
+    (hit: WorkspaceFileHint) => {
+      replaceTriggerToken(`@${hit.rel} `);
+    },
+    [replaceTriggerToken],
+  );
+
+  const handleSelectSlash = useCallback(
+    (item: SlashCommandItem) => {
+      replaceTriggerToken(`/${item.name} `);
+    },
+    [replaceTriggerToken],
+  );
+
+  const insertTokenPrefix = useCallback(
+    (char: "@" | "/") => {
+      const el = textareaRef.current;
+      const start = el?.selectionStart ?? composerText.length;
+      const end = el?.selectionEnd ?? composerText.length;
+      const before = composerText.slice(0, start);
+      const after = composerText.slice(end);
+      const needsSpace = before.length > 0 && !/\s$/.test(before);
+      const inserted = `${needsSpace ? " " : ""}${char}`;
+      const nextText = `${before}${inserted}${after}`;
+      const nextCaret = before.length + inserted.length;
+      setComposerText(nextText);
+      setCaretPos(nextCaret);
+      requestAnimationFrame(() => {
+        if (el) {
+          el.focus();
+          el.setSelectionRange(nextCaret, nextCaret);
+        }
+      });
+    },
+    [composerText, setComposerText],
+  );
+
+  const dispatchSend = useCallback(
+    (behavior?: "steer" | "followUp") => {
+      if (!hasPayload) return;
+      const images: ImageAttachment[] = composerAttachments.map((item) => item.attachment);
+      void sendPrompt(composerText, images, behavior);
+    },
+    [hasPayload, composerAttachments, composerText, sendPrompt],
+  );
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    const composing = isComposing || event.nativeEvent.isComposing;
+
+    if (trigger?.kind === "mention" && mentionHits.length > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setPopoverIndex((prev) => (prev + 1) % mentionHits.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setPopoverIndex((prev) => (prev - 1 + mentionHits.length) % mentionHits.length);
+        return;
+      }
+      if ((event.key === "Enter" || event.key === "Tab") && !composing) {
+        event.preventDefault();
+        const target = mentionHits[popoverIndex] ?? mentionHits[0];
+        if (target) handleSelectMention(target);
+        return;
+      }
+    }
+
+    if (trigger?.kind === "slash" && slashItems.length > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setPopoverIndex((prev) => (prev + 1) % slashItems.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setPopoverIndex((prev) => (prev - 1 + slashItems.length) % slashItems.length);
+        return;
+      }
+      if ((event.key === "Enter" || event.key === "Tab") && !composing) {
+        event.preventDefault();
+        const target = slashItems[popoverIndex] ?? slashItems[0];
+        if (target) handleSelectSlash(target);
+        return;
+      }
+    }
+
+    if (event.key === "Escape") {
+      if (plusOpen || mtOpen || trigger) {
+        event.preventDefault();
+        setPlusOpen(false);
+        setMtOpen(false);
+        setCaretPos(-1);
+        return;
+      }
+      if (isStreaming) {
+        event.preventDefault();
+        void stopGeneration();
+      }
+      return;
+    }
+
+    if (event.key === "Enter" && !event.shiftKey && !composing) {
+      event.preventDefault();
+      if (!hasPayload) return;
+      dispatchSend(isStreaming ? "steer" : undefined);
+    }
+  };
+
+  const syncCaret = () => {
+    const pos = textareaRef.current?.selectionStart ?? composerText.length;
+    setCaretPos(pos);
+  };
+
+  const hasBelowStrip =
+    (belowWidgets && belowWidgets.length > 0) ||
+    (statusItems && Object.keys(statusItems).length > 0);
+
+  return (
+    <div className="composer-area" ref={rootRef}>
+      {aboveWidgets && aboveWidgets.length > 0 && (
+        <div className="composer-widgets is-above">
+          {aboveWidgets.map((group, idx) => (
+            <div key={idx} className="composer-widget-group">
+              {group.map((line, lineIdx) => (
+                <div key={lineIdx} className="composer-widget-line">
+                  {line}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <QueueStrip items={queue} onClear={() => void clearQueue()} />
+
+      <div
+        className="composer-box"
+        data-streaming={isStreaming ? "true" : "false"}
+        data-dragging={isDragging ? "true" : "false"}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        {trigger?.kind === "mention" && activeSession && (
+          <MentionPopover
+            cwd={activeSession.cwd}
+            query={trigger.query}
+            activeIndex={popoverIndex}
+            onActiveIndexChange={setPopoverIndex}
+            onHitsChange={setMentionHits}
+            onSelect={handleSelectMention}
+            onClose={() => setCaretPos(-1)}
+          />
+        )}
+
+        {trigger?.kind === "slash" && (
+          <SlashCommandPopover
+            query={trigger.query}
+            activeIndex={popoverIndex}
+            onActiveIndexChange={setPopoverIndex}
+            onItemsChange={setSlashItems}
+            onSelect={handleSelectSlash}
+            onClose={() => setCaretPos(-1)}
+          />
+        )}
+
+        <AttachmentStrip items={composerAttachments} onRemove={removeAttachment} />
+
+        <textarea
+          ref={textareaRef}
+          className="composer-textarea scroll-thin"
+          value={composerText}
+          placeholder={isStreaming ? "输入插话引导或排队下一条消息…" : "输入消息，使用 @ 引用文件或 / 调用命令"}
+          rows={1}
+          aria-label="消息输入框"
+          onChange={(event) => {
+            setComposerText(event.target.value);
+            setCaretPos(event.target.selectionStart ?? event.target.value.length);
+          }}
+          onClick={syncCaret}
+          onKeyUp={syncCaret}
+          onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
+          onCompositionStart={() => setIsComposing(true)}
+          onCompositionEnd={() => setIsComposing(false)}
+        />
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          hidden
+          onChange={handleFileChange}
+        />
+
+        <div className="composer-bar">
+          <div className="composer-bar-left">
+            <div className="composer-anchor">
+              <button
+                type="button"
+                className="plus-btn"
+                data-open={plusOpen ? "true" : "false"}
+                aria-expanded={plusOpen}
+                aria-haspopup="menu"
+                aria-label="打开插入菜单"
+                onClick={() => {
+                  setPlusOpen((prev) => !prev);
+                  setMtOpen(false);
+                }}
+              >
+                <IconPlus width={16} height={16} />
+              </button>
+
+              {plusOpen && (
+                <PlusMenu
+                  onUploadImage={() => fileInputRef.current?.click()}
+                  onInsertMention={() => insertTokenPrefix("@")}
+                  onInsertSlash={() => insertTokenPrefix("/")}
+                  onClose={() => setPlusOpen(false)}
+                />
+              )}
+            </div>
+
+            <button
+              type="button"
+              className="composer-ctx-trigger"
+              title={contextTooltip}
+              aria-label={contextTooltip}
+              onClick={() => void compactContext()}
+            >
+              <ProgressRing percent={percent} size={18} showLabel />
+            </button>
+          </div>
+
+          <div className="composer-bar-right">
+            {isStreaming && (
+              <div className="composer-stream-actions">
+                <button
+                  type="button"
+                  className="stream-queue-btn is-steer"
+                  disabled={!hasPayload}
+                  onClick={() => dispatchSend("steer")}
+                >
+                  插话引导
+                </button>
+                <button
+                  type="button"
+                  className="stream-queue-btn"
+                  disabled={!hasPayload}
+                  onClick={() => dispatchSend("followUp")}
+                >
+                  排队下条
+                </button>
+                {hasPayload && (
+                  <button
+                    type="button"
+                    className="stream-queue-btn is-stop-inline"
+                    onClick={() => void stopGeneration()}
+                  >
+                    停止
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className="composer-anchor">
+              <button
+                type="button"
+                className="mt-pill"
+                data-open={mtOpen ? "true" : "false"}
+                aria-expanded={mtOpen}
+                aria-haspopup="dialog"
+                onClick={() => {
+                  setMtOpen((prev) => !prev);
+                  setPlusOpen(false);
+                }}
+              >
+                <span className="mt-pill-model">{activeModel?.name ?? effectiveModelId ?? "Model"}</span>
+                {(!activeModel || activeModel.reasoning) && (
+                  <>
+                    <span className="mt-pill-sep" aria-hidden="true">·</span>
+                    <span className="mt-pill-thinking">{THINKING_LABEL[thinkingLevel]}</span>
+                  </>
+                )}
+                <IconChevronDown width={13} height={13} className="mt-pill-caret" />
+              </button>
+
+              {mtOpen && (
+                <ModelThinkingPopover
+                  providers={providers}
+                  activeModelId={effectiveModelId}
+                  activeThinkingLevel={thinkingLevel}
+                  onSelectModel={(providerId, modelId) => void setModel(providerId, modelId)}
+                  onSelectThinking={(level) => void setThinkingLevel(level)}
+                  onOpenModelManager={onOpenModelManager}
+                  onClose={() => setMtOpen(false)}
+                />
+              )}
+            </div>
+
+            {isStreaming && !hasPayload ? (
+              <button
+                type="button"
+                className="composer-action-btn is-stop"
+                aria-label="停止生成"
+                title="停止生成"
+                onClick={() => void stopGeneration()}
+              >
+                <IconStop width={16} height={16} />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="composer-action-btn is-send"
+                disabled={!hasPayload}
+                aria-label={isStreaming ? "插话引导" : "发送消息"}
+                title={isStreaming ? "插话引导" : "发送消息"}
+                onClick={() => dispatchSend(isStreaming ? "steer" : undefined)}
+              >
+                <IconSend width={16} height={16} />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {hasBelowStrip && (
+        <div className="composer-below-strip">
+          {statusItems &&
+            Object.entries(statusItems).map(([key, val]) => (
+              <span key={key} className="composer-status-chip">
+                <span className="composer-status-key">{key}</span>
+                <span className="composer-status-val tnum">{val}</span>
+              </span>
+            ))}
+          {belowWidgets?.map((group, idx) =>
+            group.map((line, lineIdx) => (
+              <span key={`${idx}-${lineIdx}`} className="composer-widget-inline">
+                {line}
+              </span>
+            )),
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default Composer;

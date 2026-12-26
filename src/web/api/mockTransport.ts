@@ -118,6 +118,43 @@ function slug(text: string): string {
     .slice(0, 24);
 }
 
+type ExtensionUiPreset = Pick<
+  ExtensionUiRequest,
+  "title" | "message" | "options" | "placeholder" | "prefill"
+>;
+
+/** 四种阻塞弹窗的默认演示文案（全简体中文）。 */
+const EXTENSION_UI_DEFAULTS: Record<ExtensionUiRequest["method"], ExtensionUiPreset> = {
+  select: {
+    title: "扩展请求选择执行策略",
+    message: "当前会话可用的内存偏紧，请选择本次任务的执行方式。",
+    options: ["保持并发上限 2（推荐）", "临时允许第 3 个 Worker", "仅执行只读分析"],
+    placeholder: null,
+    prefill: null,
+  },
+  confirm: {
+    title: "扩展请求确认操作",
+    message: "即将覆盖工作区中已有文件，是否继续？",
+    options: null,
+    placeholder: null,
+    prefill: null,
+  },
+  input: {
+    title: "扩展请求输入内容",
+    message: "请输入本次任务的输出目录名称。",
+    options: null,
+    placeholder: "例如 reports",
+    prefill: null,
+  },
+  editor: {
+    title: "扩展请求编辑文本",
+    message: "请补充或修改提示词后再继续。",
+    options: null,
+    placeholder: null,
+    prefill: "请按项目约定整理最近一次变更摘要。",
+  },
+};
+
 /* -------------------------------------------------------------------------- */
 /* Mock 传输实现                                                               */
 /* -------------------------------------------------------------------------- */
@@ -126,6 +163,8 @@ export class MockTransport implements CodexTransport {
   private connected = false;
   private seq = 0;
   private ring: { sessionId: string; seq: number; event: Record<string, unknown> }[] = [];
+  /** 已投递给客户端的最大 seq（按会话），用于补发时按 (sessionId, seq) 去重。 */
+  private deliveredSeq = new Map<string, number>();
   private sessions = new Map<string, SessionRecord>();
   private workspaces: WorkspaceSummary[] = [];
   private changes: GitChangedFile[] = [];
@@ -232,10 +271,14 @@ export class MockTransport implements CodexTransport {
         : [];
 
       if (activeId && replayable.length > 0) {
-        // 仍在环形缓冲窗口内：按序增量补发
+        // 仍在环形缓冲窗口内：按序增量补发，并按 (sessionId, seq) 去重
         for (const item of replayable) {
-          this.emitMessage({ type: "rpcEvent", sessionId: item.sessionId, seq: item.seq, event: item.event });
+          this.emitRpcEventOnce(item.sessionId, item.seq, item.event);
         }
+        this.emitMessage({
+          type: "error",
+          error: { code: "INTERNAL_ERROR", message: `已恢复连接，补发 ${replayable.length} 条事件` },
+        });
         return;
       }
 
@@ -249,7 +292,7 @@ export class MockTransport implements CodexTransport {
         type: "error",
         error: {
           code: "INTERNAL_ERROR",
-          message: replayable.length > 0 ? `已恢复连接，补发 ${replayable.length} 条事件` : "已恢复连接，状态快照已校准",
+          message: "已恢复连接，状态快照已校准",
         },
       });
     }, 1800);
@@ -268,7 +311,7 @@ export class MockTransport implements CodexTransport {
     const withinWindow = lastSeq !== undefined && lastSeq >= oldestSeq - 1;
     if (withinWindow) {
       for (const item of buffered) {
-        this.emitMessage({ type: "rpcEvent", sessionId, seq: item.seq, event: item.event });
+        this.emitRpcEventOnce(item.sessionId, item.seq, item.event);
       }
       return;
     }
@@ -360,6 +403,15 @@ export class MockTransport implements CodexTransport {
     const seq = this.seq;
     this.ring.push({ sessionId, seq, event });
     if (this.ring.length > RING_CAPACITY) this.ring.shift();
+    this.deliveredSeq.set(sessionId, seq);
+    this.emitMessage({ type: "rpcEvent", sessionId, seq, event });
+  }
+
+  /** `(sessionId, seq)` 去重：已投递过的序号不会重复下发。 */
+  private emitRpcEventOnce(sessionId: string, seq: number, event: Record<string, unknown>): void {
+    const seen = this.deliveredSeq.get(sessionId) ?? 0;
+    if (seq <= seen) return;
+    this.deliveredSeq.set(sessionId, seq);
     this.emitMessage({ type: "rpcEvent", sessionId, seq, event });
   }
 
@@ -957,18 +1009,39 @@ export class MockTransport implements CodexTransport {
     const request: ExtensionUiRequest = {
       id: uid("ui"),
       method,
-      title: options?.title ?? "pi 扩展请求选择策略",
-      message: options?.message ?? "检测到远端 VPS 可用内存偏低，请选择本次任务的执行模式。",
-      options: options?.options ?? null,
-      placeholder: options?.placeholder ?? null,
-      prefill: options?.prefill ?? null,
+      title: options?.title ?? EXTENSION_UI_DEFAULTS[method].title,
+      message: options?.message ?? EXTENSION_UI_DEFAULTS[method].message,
+      options: options?.options ?? EXTENSION_UI_DEFAULTS[method].options,
+      placeholder: options?.placeholder ?? EXTENSION_UI_DEFAULTS[method].placeholder,
+      prefill: options?.prefill ?? EXTENSION_UI_DEFAULTS[method].prefill,
       timeoutMs: options?.timeoutMs ?? null,
       receivedAt: nowIso(),
     };
     const record = this.requireSession(sessionId);
     record.pendingUi.push(request);
+    record.statusMap.pendingUi = request.id;
+    this.pushRpcEvent(sessionId, {
+      type: "extension_ui_request",
+      id: request.id,
+      method: request.method,
+      title: request.title,
+      message: request.message,
+      options: request.options,
+      placeholder: request.placeholder,
+      prefill: request.prefill,
+      timeoutMs: request.timeoutMs,
+    });
     this.emitWorkerState(sessionId, "waitingUi", "extension ui request");
     return request;
+  }
+
+  /** 演示入口：按方法触发一次扩展 UI 阻塞弹窗（select / confirm / input / editor）。 */
+  async simulateExtensionUi(
+    sessionId: string,
+    method: ExtensionUiRequest["method"] = "select",
+  ): Promise<ExtensionUiRequest> {
+    await delay(MOCK_DELAY_MS / 4);
+    return cloneData(this.triggerExtensionUi(sessionId, method));
   }
 
   /* ------------------------------ 插件与定时任务 ------------------------------ */
