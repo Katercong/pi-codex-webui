@@ -2,7 +2,7 @@
 
 对标 **Codex Desktop GUI** 视觉与交互质感、专为原生 [pi](https://github.com/earendil-works/pi)（`@earendil-works/pi-coding-agent`）打造的轻量化 WebUI。针对 **1GB 内存 VPS（SSH 端口转发）** 深度优化，同时在高内存主机上自动放宽并发与缓存策略。
 
-> 当前已完成 v1 架构契约（[SPEC.md](./SPEC.md)）、交互式产品原型（[prototype/index.html](./prototype/index.html)）与前端交接文档（[HANDOFF.md](./HANDOFF.md)），即将进入正式前端工程开发。
+> 当前已完成前后端全栈 v1 落地：React 19 + Tailwind v4 正式前端、零外部运行时依赖 Node.js ESM 服务端（`node:http` + RFC 6455 WS + `node:sqlite` + 严格 LF `pi` RPC 池）、双启动入口及全套单测与真实 `pi v1.12.0` 实机联调验收（详见下方状态与验证摘要）。
 
 ## 核心特性
 
@@ -30,13 +30,25 @@ pi --mode rpc 子进程池 (按需懒启动 + 空闲自动回收)
 ~/.pi/agent/ (sessions JSONL v3 / models.json / auth.json / pi-codex-webui.sqlite)
 ```
 
-## 预期快速上手（规划）
+## 快速上手
+
+### 本地开发与测试
+
+```bash
+pnpm install
+pnpm dev         # 前端开发服务（http://127.0.0.1:5174，默认 Mock 契约层）
+pnpm typecheck   # 前后端全量 TypeScript 检查
+pnpm build       # 构建 dist/web/ 与 dist/ 服务端产物
+pnpm test        # 运行 node:test 单测、HTTP/WS 测试与 pi 实机握手烟雾测试
+```
+
+> 可通过 URL 参数 `?mode=mock` 或 `?mode=live` 随时切换前端数据源（开发模式默认 `mock`，生产构建默认 `live`）。
 
 ### 场景 1：1GB VPS 通过 SSH 端口转发使用
 
 ```bash
 # VPS 端（仅监听回环地址，免鉴权零阻尼）
-npx pi-codex-webui --port 5174 --host 127.0.0.1 --no-open
+node bin/pi-codex-webui.mjs --port 5174 --host 127.0.0.1 --no-open
 
 # 本地电脑建立 SSH 隧道后访问 http://127.0.0.1:5174
 ssh -L 5174:127.0.0.1:5174 user@your-vps
@@ -45,9 +57,9 @@ ssh -L 5174:127.0.0.1:5174 user@your-vps
 ### 场景 2：局域网 / 非回环访问（自动启用 Token 鉴权）
 
 ```bash
-npx pi-codex-webui --host 0.0.0.0 --port 5174
+node bin/pi-codex-webui.mjs --host 0.0.0.0 --port 5174
 # 或显式指定令牌
-npx pi-codex-webui --host 0.0.0.0 --port 5174 --token <your-secret>
+node bin/pi-codex-webui.mjs --host 0.0.0.0 --port 5174 --token <your-secret>
 ```
 
 ### 场景 3：作为 `pi` 扩展使用
@@ -59,16 +71,23 @@ pi --web
 
 > 运行前置要求：Node.js `>= 22.5`（使用内置 `node:sqlite`）、已安装 `pi`（`@earendil-works/pi-coding-agent >= 1.12`）。
 
+## 验证状态
+
+- **自动化测试（`pnpm test`）**：12 个测试套件 / **27 项测试全部通过**（0 失败、0 跳过），覆盖 `LfJsonlDecoder`（`U+2028`/`U+2029` 与分片 UTF-8）、请求 ID 乱序关联、自适应 `WorkerPool` 档位/LRU 驱逐/`WORKER_LIMIT_REACHED`、`agent_settled` 状态机、`clear_queue → abort` 交互停止、`lastSeq` 增量重放与快照回退、`PathGuard` 路径与符号链接越界拦截、SVG `sandbox` CSP、`models.json` 原子脱敏读写、`node:sqlite` WAL 索引自动重建、Git Diff/Discard/Undo、RFC 6455 分片帧与鉴权、以及真实 `pi v1.12.0` `--mode rpc` 握手。
+- **浏览器端到端验收**：桌面 `1440×900`（深/浅双主题）与移动端 `390×844` 全交互通过（含 Mock 模式流式 `ProcessPanel` 自动收起、合并 4 档滑块、Lightbox 与 Diff 回滚撤销，以及 Live 生产服务直连 `~/.pi/agent` 真实工作区与脱敏 Provider 列表，0 控制台报错）。
+- **资源基线（Windows Node v24.15.0 空闲独立进程实测）**：`activeWorkerCount = 0`（严格懒启动），`heapUsed = 8.27 MB`，进程总 `RSS = 67.12 MB`；Linux 1GB VPS 环境下的常驻 RSS 压测将在后续部署环节补测。
+
 ## 开发里程碑
 
-- **M1**：基础工程骨架 + 核心后端与 `pi` RPC 桥接（LF 分帧 Client、自适应 Worker Pool、SQLite 索引、HTTP+WS 服务与单元测试）
-- **M2**：Codex 风格前端骨架与核心对话流（双主题、三栏布局、流式渲染、Composer、Steer/Queue、Stop、断线续接）
-- **M3**：完整 `pi` 生态特性与右侧 Diff / 文件图片预览（Extension UI、Fork、`@`/`/`/图片、Compact、Model 管理器、Git Diff + 图片预览）
-- **M4**：双入口打包、1GB VPS 内存压测与验收发布
+- **M1**：✅ 工程骨架、共享契约、`src/server/` 核心后端（LF 分帧 Client、自适应 Worker Pool、SQLite 索引、HTTP+RFC 6455 WS 服务）与单元/集成测试
+- **M2**：✅ Codex 风格前端壳与核心对话流（双主题、三栏浮层卡片、统一 `ProcessPanel` 自动收起、Composer、Steer/Queue、Stop、断线续接）
+- **M3**：✅ 完整 `pi` 生态特性与右侧 Diff / 文件图片预览（Extension UI 四形态、Fork、`@`/`/`/图片、Compact、Model 管理器、Git Diff + 全屏 Lightbox）
+- **M4**：✅ 双入口预编译打包（`bin/pi-codex-webui.mjs` 与 `index.ts` `pi --web`）与本机 `pi v1.12.0` Live 联调验收（待补 Linux 1GB VPS 实机压测与 npm 发布）
 
 ## 文档与协议
 
 - 完整工程架构与接口契约：[SPEC.md](./SPEC.md)
-- 前端正式开发交接文档：[HANDOFF.md](./HANDOFF.md)
+- 协作规范与自动推送规则：[AGENTS.md](./AGENTS.md)
+- 开发交接与模块状态：[HANDOFF.md](./HANDOFF.md)
 - 已验收交互原型基准：[prototype/index.html](./prototype/index.html)
 - 代码仓库：[Katercong/pi-codex-webui](https://github.com/Katercong/pi-codex-webui)

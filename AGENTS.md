@@ -34,6 +34,10 @@
 
 | 命令 | 用途 |
 | --- | --- |
-| `pnpm dev` | 启动本地开发服务（`127.0.0.1:5174`） |
-| `pnpm typecheck` | 全量 TypeScript 类型检查（`tsc --noEmit`） |
-| `pnpm build` | 构建前端产物至 `dist/web/` |
+| `pnpm dev` | 启动本地前端开发服务（`127.0.0.1:5174`，默认 Mock 契约层） |
+| `pnpm typecheck` | 前后端全量 TypeScript 类型检查 |
+| `pnpm build:web` | 构建前端产物至 `dist/web/` |
+| `pnpm build:server` | 编译纯 Node.js ESM 服务端与扩展入口至 `dist/` |
+| `pnpm build` | 构建前后端完整产物 |
+| `pnpm test` | 运行 `node:test` 全套单测、HTTP/WS 集成测试与真实 `pi` 烟雾测试 |
+| `node bin/pi-codex-webui.mjs` | 启动独立全栈服务（生产模式默认接入真实服务端） |

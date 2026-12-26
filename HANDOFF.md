@@ -9,7 +9,9 @@
 - **远端仓库**：`https://github.com/Katercong/pi-codex-webui`（Public，分支 `main`）
 - **已完成阶段**：
   1. v1 架构与接口契约已锁定：[SPEC.md](./SPEC.md)
-  2. 交互式高保真产品原型已通过多轮迭代验收（桌面 `1440×900`、移动端 `390×844`、深色/浅色双主题、流式自动收起，0 控制台报错 / 0 未捕获异常）：[prototype/index.html](./prototype/index.html)
+  2. 交互式高保真产品原型已通过多轮迭代验收：[prototype/index.html](./prototype/index.html)
+  3. 正式前端工程（React 19 + TypeScript + Tailwind v4 + Vite）已完成全模块拆分并验证通过（桌面 `1440×900` 深/浅双主题与移动端 `390×844` 均 0 控制台报错，commit `49f824b` → `6232f44`）
+  4. 零依赖纯 Node.js ESM 后端（`src/server/`）、双入口（`bin/pi-codex-webui.mjs` / `index.ts`）、全套 `node:test` 测试（27/27 通过）与本机 `pi v1.12.0` Live 联调验收已完成（commit `fecc8b8` → `cde636d`）
 - **已验证本地环境**：
   - OS：Windows（PowerShell 5.1；注意不支持 `&&` / `||`，命令串联使用 `;` 并检查 `$LASTEXITCODE`）
   - Node.js：`v24.15.0`
@@ -67,27 +69,14 @@
 
 ---
 
-## 3. 新对话前端开发落地路线
+## 3. 全栈模块落地状态（Steps A–D 均已完成）
 
-推荐按以下 4 步直接开工（对应 [SPEC.md](./SPEC.md#L488-L495) 的 M2 与前端契约层）：
+1. ✅ **Step A：`pnpm` 工程骨架与 `src/shared/` 契约**（`package.json`、`tsconfig*.json`、`vite.config.ts`、`src/shared/{system,session,protocol,index}.ts`）
+2. ✅ **Step B：设计令牌与三栏浮层壳**（`src/web/styles/`、`src/web/components/AppShell.tsx`、`src/web/api/{transport,mockData,mockTransport,liveTransport}.ts`、`src/web/state/`）
+3. ✅ **Step C：模块化核心前端组件（Mock + Live 双通）**（`sidebar/`、`chat/`、`composer/`、`drawer/`、`overlays/`）
+4. ✅ **Step D：零依赖后端、双入口打包与实机验证**（`src/server/{path-guard,fs-service,git-service,rpc-client,worker-pool,session-reader,session-index,models-service,ws,server,index}.ts`、`bin/pi-codex-webui.mjs`、`index.ts`、`test/*.test.ts`）
 
-1. **Step A：初始化 `pnpm` 工程骨架**
-   - 创建 `package.json`、`pnpm-lock.yaml`、`tsconfig.json`、`vite.config.ts`。
-   - 依据 [SPEC.md](./SPEC.md#L263-L459) 创建 `src/shared/`（`protocol.ts`、`session.ts`、`system.ts`），把 HTTP / WS 联合类型锁死，配置前端产物输出至 `dist/web/`。
-2. **Step B：迁移设计令牌与三栏浮层壳**
-   - 从 [prototype/index.html](./prototype/index.html) 提取浅/深双主题令牌、字体/圆角/动效工具类到 `src/web/styles/`。
-   - 实现 `AppShell`（`12px` 外框留白、`14px` 浮层卡片、右侧拖拽调宽、移动端响应式抽屉与遮罩）。
-3. **Step C：模块化拆分核心前端组件（先接可切换 Mock 契约层）**
-   - `sidebar/`：顶部 4 个快捷入口、可折叠 Workspace 分组、Thread 行状态与悬停操作、左下角 VPS 内存与 Worker 胶囊。
-   - `chat/`：消息流、`ProcessPanel`（统一流式思考 + 工具调用 + 自动收起 + 手动覆盖保护）、代码高亮卡、Agent 图片卡、Compaction 分隔卡、Fork 按钮。
-   - `composer/`：自动增高输入、`+` 合并菜单（图片/`@`/`/`）、上下文进度环、合并式模型与思考强度滑块浮层、Steer/Follow-up 队列与 Stop。
-   - `drawer/`：Git 变更审查（Unified/Split Diff + 带 Undo 的 Discard）、文件树与图片预览、全屏 Lightbox。
-   - `overlays/`：新建会话选项目弹窗、插件与扩展弹窗、白话定时任务弹窗、Model/Provider 管理弹窗、Extension UI 阻塞弹窗、Toast 通知与 SSH 重连横幅。
-   - 完成后执行桌面（深/浅）与移动端 `390×844` 浏览器端到端自测，确保与原型视觉和交互一致。
-4. **Step D：后续衔接 M1 后端与 M4 打包**
-   - 对接严格 LF 分帧 `rpc-client.ts`（严禁 `node:readline`）、以 `agent_settled` 判定回合结束、交互式停止先 `clear_queue` 再 `abort`。
-   - 对接 1GB VPS 自适应 Worker 池（`low <= 2GB`: 2 路 / 180s TTL，严格懒启动）、`node:sqlite` 会话索引与 `/ws` `lastSeq` 断线增量续接。
-   - 最终完成独立 CLI（`pi-codex-webui`）与 `pi` 扩展入口（`pi --web`）双入口预编译打包。
+> 后续仅剩 **Linux 1GB VPS 实机常驻 RSS 压测** 与 **npm 包发布**。
 
 ---
 
