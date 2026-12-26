@@ -64,6 +64,7 @@ interface ExtensionRow {
 }
 
 interface ScheduleRow {
+  writable:number;
   id: string;
   name: string;
   prompt: string;
@@ -129,12 +130,13 @@ function toScheduledTask(row: ScheduleRow): ScheduledTask {
     intervalMinutes: row.interval_minutes,
     runAt: row.run_at,
     enabled: row.enabled !== 0,
+    writable:!!row.writable,
     nextRunAt: row.next_run_at,
     lastRunAt: row.last_run_at,
   };
 }
 
-function computeNextRunAt(
+export function computeNextRunAt(
   task: Pick<
     ScheduledTask,
     "frequency" | "timeOfDay" | "weekday" | "intervalMinutes" | "runAt" | "enabled"
@@ -165,12 +167,14 @@ function computeNextRunAt(
   const hour = Math.min(23, Math.max(0, Number.parseInt(hhRaw ?? "9", 10) || 0));
   const minute = Math.min(59, Math.max(0, Number.parseInt(mmRaw ?? "0", 10) || 0));
 
-  const candidate = new Date(now.getTime());
-  candidate.setHours(hour, minute, 0, 0);
+  const candidate = new Date(now.getTime()+8*3600000);
+  candidate.setUTCHours(hour,minute,0,0);
+  const weekday=candidate.getUTCDay();
+  candidate.setTime(candidate.getTime()-8*3600000);
 
   if (task.frequency === "daily") {
     if (candidate.getTime() <= now.getTime()) {
-      candidate.setDate(candidate.getDate() + 1);
+      candidate.setUTCDate(candidate.getUTCDate() + 1);
     }
     return candidate.toISOString();
   }
@@ -180,12 +184,12 @@ function computeNextRunAt(
       typeof task.weekday === "number" && task.weekday >= 0 && task.weekday <= 6
         ? task.weekday
         : 1;
-    const currentWeekday = candidate.getDay();
+    const currentWeekday = weekday;
     let deltaDays = (targetWeekday - currentWeekday + 7) % 7;
     if (deltaDays === 0 && candidate.getTime() <= now.getTime()) {
       deltaDays = 7;
     }
-    candidate.setDate(candidate.getDate() + deltaDays);
+    candidate.setUTCDate(candidate.getUTCDate() + deltaDays);
     return candidate.toISOString();
   }
 
@@ -204,7 +208,15 @@ export class SessionIndex {
     if (!this.db.prepare("SELECT 1 FROM pragma_table_info('sessions') WHERE name='search_text'").get()) {
       this.db.exec("BEGIN; ALTER TABLE sessions ADD COLUMN search_text TEXT NOT NULL DEFAULT ''; DELETE FROM dir_signatures; UPDATE sessions SET mtime_ms=-1; PRAGMA user_version=1; COMMIT");
     }
-    this.seedDefaultsIfEmpty();
+    if(!this.db.prepare("SELECT 1 FROM pragma_table_info('schedules') WHERE name='writable'").get()){
+      this.db.exec(`BEGIN;
+        ALTER TABLE schedules ADD COLUMN writable INTEGER NOT NULL DEFAULT 0;
+        DELETE FROM schedules WHERE id='sched-daily-check' AND workspace_path='' AND name='每日变更巡检' AND prompt='汇总当前工作区未提交的 Git 变更并给出整理建议' AND frequency='daily' AND time_of_day='09:30' AND enabled=0 AND last_run_at IS NULL;
+        UPDATE schedules SET enabled=0,next_run_at=NULL;
+        CREATE TABLE runs (task TEXT, slot TEXT, started TEXT, status TEXT, sessionId TEXT, PRIMARY KEY(task,slot));
+        PRAGMA user_version=2; COMMIT`);
+    }
+    this.db.exec("UPDATE runs SET status='已中断' WHERE status='执行中'");
   }
 
   private initSchema(): void {
@@ -265,48 +277,6 @@ export class SessionIndex {
         created_at TEXT NOT NULL
       );
     `);
-  }
-
-  private seedDefaultsIfEmpty(): void {
-    const extCount = this.db
-      .prepare("SELECT COUNT(*) AS cnt FROM extensions_state")
-      .get() as { cnt: number };
-    if (extCount.cnt === 0) {
-      const insertExt = this.db.prepare(`
-        INSERT INTO extensions_state (id, group_name, name, description, enabled)
-        VALUES (?, ?, ?, ?, ?)
-      `);
-      insertExt.run("ext-git-guard", "ext", "Git 变更追踪", "自动记录工作区改动与 Diff 状态", 1);
-      insertExt.run("mcp-workspace-fs", "mcp", "工作区文件服务", "提供目录浏览与快速检索能力", 1);
-      insertExt.run("skill-code-review", "skill", "代码质量审查", "辅助核查接口契约与边界条件", 1);
-    }
-
-    const schedCount = this.db
-      .prepare("SELECT COUNT(*) AS cnt FROM schedules")
-      .get() as { cnt: number };
-    if (schedCount.cnt === 0) {
-      const insertSched = this.db.prepare(`
-        INSERT INTO schedules (
-          id, name, prompt, workspace_path, frequency, time_of_day,
-          weekday, interval_minutes, run_at, enabled, next_run_at, last_run_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      insertSched.run(
-        "sched-daily-check",
-        "每日变更巡检",
-        "汇总当前工作区未提交的 Git 变更并给出整理建议",
-        "",
-        "daily",
-        "09:30",
-        null,
-        null,
-        null,
-        0,
-        null,
-        null,
-        new Date().toISOString(),
-      );
-    }
   }
 
   private upsertSessionEntry(entry: SessionIndexEntry): void {
@@ -765,25 +735,52 @@ export class SessionIndex {
       .prepare(`
         SELECT
           id, name, prompt, workspace_path, frequency, time_of_day,
-          weekday, interval_minutes, run_at, enabled, next_run_at, last_run_at
+          weekday, interval_minutes, run_at, enabled, next_run_at, last_run_at,writable
         FROM schedules
         ORDER BY created_at DESC
       `)
       .all() as unknown as ScheduleRow[];
-    return rows.map(toScheduledTask);
+    const history=this.db.prepare("SELECT started,status,sessionId FROM runs WHERE task=? ORDER BY started DESC LIMIT 20");
+    return rows.map(r=>({...toScheduledTask(r),runs:history.all(r.id) as unknown as ScheduledTask["runs"]}));
+  }
+
+  claim(task:ScheduledTask,manual=false){
+    const now=new Date(), started=now.toISOString(),slot=manual?randomUUID():task.nextRunAt;
+    if(!slot || !manual && slot>started)return null;
+    this.db.exec("BEGIN IMMEDIATE");
+    try{
+      if(this.db.prepare("SELECT 1 FROM runs WHERE task=? AND (slot=? OR status='执行中')").get(task.id,slot)){
+        this.db.exec("ROLLBACK");return null;
+      }
+      const missed=!manual&&task.frequency==="once"&&now.getTime()-Date.parse(slot)>30000;
+      const next=manual?task.nextRunAt:task.frequency==="once"?null:computeNextRunAt(task,now);
+      const info=this.db.prepare("UPDATE schedules SET last_run_at=?,next_run_at=?,enabled=? WHERE id=? AND next_run_at IS ?").run(started,next,manual?Number(task.enabled):Number(!!next),task.id,task.nextRunAt);
+      if(!info.changes){this.db.exec("ROLLBACK");return null}
+      this.db.prepare("INSERT INTO runs VALUES(?,?,?,?,NULL)").run(task.id,slot,started,missed?"已错过":"执行中");
+      this.db.exec("COMMIT");
+      return missed?null:slot;
+    }catch(e){this.db.exec("ROLLBACK");throw e}
+  }
+
+  recordRun(task:string,slot:string,status:string,sessionId?:string){
+    this.db.prepare("UPDATE runs SET status=?,sessionId=COALESCE(?,sessionId) WHERE task=? AND slot=?").run(status,sessionId??null,task,slot);
+
   }
 
   createSchedule(
     task: Omit<ScheduledTask, "id" | "nextRunAt" | "lastRunAt">,
   ): ScheduledTask[] {
-    const id = randomUUID();
+    const id=(task as Partial<ScheduledTask>).id||randomUUID();
     const nextRunAt = computeNextRunAt(task);
     this.db
       .prepare(`
         INSERT INTO schedules (
           id, name, prompt, workspace_path, frequency, time_of_day,
-          weekday, interval_minutes, run_at, enabled, next_run_at, last_run_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+          weekday, interval_minutes, run_at, enabled, next_run_at, last_run_at, created_at,writable
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?,?)
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name,prompt=excluded.prompt,workspace_path=excluded.workspace_path,
+        frequency=excluded.frequency,time_of_day=excluded.time_of_day,weekday=excluded.weekday,interval_minutes=excluded.interval_minutes,
+        run_at=excluded.run_at,enabled=excluded.enabled,next_run_at=excluded.next_run_at,writable=excluded.writable
       `)
       .run(
         id,
@@ -797,7 +794,7 @@ export class SessionIndex {
         task.runAt,
         task.enabled ? 1 : 0,
         nextRunAt,
-        new Date().toISOString(),
+        new Date().toISOString(),task.writable===true?1:0,
       );
     return this.listSchedules();
   }
@@ -807,7 +804,7 @@ export class SessionIndex {
       .prepare(`
         SELECT
           id, name, prompt, workspace_path, frequency, time_of_day,
-          weekday, interval_minutes, run_at, enabled, next_run_at, last_run_at
+          weekday, interval_minutes, run_at, enabled, next_run_at, last_run_at,writable
         FROM schedules
         WHERE id = ?
       `)

@@ -505,3 +505,6 @@ POST /api/models/probe 无 modelId 时只检查目录。带 modelId 时发送可
 
 ### 扩展管理
 GET /api/extensions?cwd=... 读取项目配置，省略 cwd 时读取个人配置。POST /api/extensions/prepare 解析来源与范围，返回有效期两分钟的单次 ticket；用户确认后 POST /api/extensions/apply 只接受该 ticket。两个请求均需要 X-Webui-Action: confirm。项目需先在 pi 中信任，凭据只填写环境变量名。npm 和 Git 使用固定版本或提交，本地来源引用路径。斜杠菜单通过 getCommands 查询当前运行进程。
+
+### 定时任务
+SQLite 版本 2 保存每次执行、权限与独立会话。POST /api/schedules 新建或按 id 编辑，writable 默认 false，开启需重新确认和 X-Webui-Action: confirm。日历按北京时间计算，runAt 为带时区时间，存储使用 UTC。每两秒检查，单次迟到超过 30 秒记为错过，周期按当前时间重算且不并发重入。旧版任务升级时暂停，需复核后开启。只读任务限制 pi 内置工具并关闭项目扩展、MCP、技能等，不提供操作系统级文件隔离。执行超时 15 分钟。

@@ -285,6 +285,7 @@ export class WorkerPool extends EventEmitter {
     cwd: string,
     filePath: string,
     title: string,
+    extraArgs?:string[],
   ): Promise<void> {
     if (this.disposed) {
       throw new WorkerPoolError("CONFLICT", 409, "WorkerPool has been disposed");
@@ -322,7 +323,7 @@ export class WorkerPool extends EventEmitter {
 
       await this.evictIfAtCapacity();
 
-      const client = this.createClient(sessionId, cwd, filePath);
+      const client = this.createClient(sessionId, cwd, filePath,extraArgs);
       const worker: WorkerRecord = {
         sessionId,
         cwd,
@@ -620,13 +621,13 @@ export class WorkerPool extends EventEmitter {
     }
   }
 
-  private createClient(sessionId: string, cwd: string, filePath: string): PiRpcClientLike {
+  private createClient(sessionId: string, cwd: string, filePath: string,extraArgs?:string[]): PiRpcClientLike {
     if (this.options.clientFactory) {
       return this.options.clientFactory({ sessionId, cwd, filePath });
     }
     return new PiRpcClient({
       cwd,
-      sessionFile: filePath,
+      sessionFile: filePath, extraArgs,
       piBin: this.options.piBin,
     });
   }

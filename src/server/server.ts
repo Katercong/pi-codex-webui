@@ -455,12 +455,48 @@ export async function createWebUiServer(
     syncMetricsTimer();
   });
 
+  const activeTasks=new Map<string,{task:string;slot:string;status:string;timer:ReturnType<typeof setTimeout>}>();
+  function finishTask(id:string,status?:string){
+    const record=activeTasks.get(id);
+    if(!record)return;
+    activeTasks.delete(id);clearTimeout(record.timer);
+    sessionIndex.recordRun(record.task,record.slot,status??record.status,id);
+  }
+  async function executeTask(task:ScheduledTask,manual=false){
+    const slot=sessionIndex.claim(task,manual);
+    if(!slot)return null;
+    let id:string|undefined;
+    try{
+      const cwd=await pathGuard.assertAllowedWorkspace(task.workspacePath);
+      const session=await sessionIndex.createSessionDraft({cwd,title:task.name});
+      id=session.id;
+      sessionIndex.recordRun(task.id,slot,"执行中",id);
+      const args=["--no-approve","--no-mcp","--no-extensions","--no-skills","--no-prompt-templates","--no-context-files","--tools",task.writable?"read,grep,find,ls,bash,write,edit":"read,grep,find,ls"];
+      await workerPool.ensureWorker(id,cwd,session.filePath,session.title,args);
+      const timer=setTimeout(()=>{finishTask(session.id,"超时");void workerPool.stopWorker(session.id,"timeout")},15*60*1000);
+      activeTasks.set(id,{task:task.id,slot,status:"未完成",timer});
+      wsHub.broadcastAll({type:"sessionUpdated",session});
+      const res=await workerPool.sendCommand(id,"prompt",{message:task.prompt});
+      if(!res.success)throw Error();
+      return id;
+    }catch{
+      if(id)finishTask(id,"失败");
+      sessionIndex.recordRun(task.id,slot,"失败",id);
+      return null;
+    }
+  }
   const onRpcEvent = (payload: {
     sessionId: string;
     seq: number;
     runId: string;
     event: Record<string, unknown>;
   }) => {
+    const task=activeTasks.get(payload.sessionId);
+    if(task){
+      const m=payload.event.message as {role?:string;stopReason?:string}|undefined;
+      if(payload.event.type==="message_end"&&m?.role==="assistant")task.status=m.stopReason==="error"?"失败":m.stopReason==="aborted"?"已停止":"成功";
+      if(payload.event.type==="agent_settled")finishTask(payload.sessionId);
+    }
     if (payload.event.type==="agent_settled" || payload.event.type==="compaction_end") {
       void sessionIndex.refreshSession(payload.sessionId).then(session=>{
         if(session) wsHub.broadcastAll({type:"sessionUpdated",session:{...session,workerStatus:workerPool.getWorkerStatus(session.id)}});
@@ -486,6 +522,7 @@ export async function createWebUiServer(
     status: WorkerStatus | null;
     reason?: string;
   }) => {
+    if(payload.status===null||payload.status==="error")finishTask(payload.sessionId,"已中断");
     if(payload.status===null)outdated.delete(payload.sessionId);
     if(payload.status==="idle" && outdated.delete(payload.sessionId)){
       setImmediate(()=>{if(workerPool.getWorkerStatus(payload.sessionId)==="idle") void workerPool.stopWorker(payload.sessionId,"configuration")});
@@ -1215,6 +1252,16 @@ export async function createWebUiServer(
       ) {
         throw new ServerApiError("BAD_REQUEST", "定时任务名称、提示词与工作区不能为空", 400);
       }
+      body.workspacePath=await pathGuard.assertAllowedWorkspace(body.workspacePath);
+      if(body.writable===true && req.headers["x-webui-action"]!=="confirm")throw new ServerApiError("BAD_REQUEST","需确认执行权限",400);
+      if(body.id && !sessionIndex.listSchedules().some(t=>t.id===body.id))throw new ServerApiError("NOT_FOUND","任务不存在",404);
+      if(!["once","interval","daily","weekly"].includes(body.frequency) ||
+        body.frequency==="once" && (!body.runAt||!(Date.parse(body.runAt)>Date.now())) ||
+        body.frequency==="interval"&&(!Number.isInteger(body.intervalMinutes)||Number(body.intervalMinutes)<1||Number(body.intervalMinutes)>525600) ||
+        body.frequency==="weekly"&&(!Number.isInteger(body.weekday)||Number(body.weekday)<0||Number(body.weekday)>6) ||
+        ["weekly","daily"].includes(body.frequency)&&!/^([01]\d|2[0-3]):[0-5]\d$/.test(body.timeOfDay??""))
+          throw new ServerApiError("BAD_REQUEST","请检查执行时间和频率",400);
+      if(body.runAt)body.runAt=new Date(body.runAt).toISOString();
       sendJson(res, 201, sessionIndex.createSchedule(body));
       return;
     }
@@ -1226,14 +1273,9 @@ export async function createWebUiServer(
       if (!task) {
         throw new ServerApiError("NOT_FOUND", "定时任务不存在", 404);
       }
-      const realRoot = await pathGuard.allowRoot(task.workspacePath);
-      const session = await sessionIndex.createSessionDraft({
-        cwd: realRoot,
-        title: task.name,
-      });
-      await workerPool.ensureWorker(session.id, realRoot, session.filePath, session.title);
-      await workerPool.sendCommand(session.id, "prompt", { message: task.prompt });
-      sendJson(res, 200, { triggered: true });
+      const id=await executeTask(task,true);
+      if(!id)throw new ServerApiError("CONFLICT","任务正在运行或启动失败，请查看执行记录",409);
+      sendJson(res,200,{triggered:true,sessionId:id});
       return;
     }
 
@@ -1346,6 +1388,13 @@ export async function createWebUiServer(
     httpServer.listen(requestedPort, host);
   });
 
+  const dispatch=setInterval(()=>{
+    for(const task of sessionIndex.listSchedules()){
+      if(task.enabled&&task.nextRunAt&&Date.parse(task.nextRunAt)<=Date.now())
+        void executeTask(task).catch(()=>console.warn("定时任务启动失败"));
+    }
+  },2000);
+  dispatch.unref();
   const addr = httpServer.address();
   const actualPort = typeof addr === "object" && addr !== null ? addr.port : requestedPort;
 
@@ -1357,6 +1406,8 @@ export async function createWebUiServer(
     authRequired,
     async close(): Promise<void> {
       if (closingPromise) return closingPromise;
+      clearInterval(dispatch);
+      for(const id of activeTasks.keys())finishTask(id,"已中断");
       closingPromise = (async () => {
         if (metricsTimer) {
           clearInterval(metricsTimer);

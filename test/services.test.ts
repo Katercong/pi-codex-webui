@@ -638,3 +638,20 @@ it("requires project trust and consumes resource confirmations exactly once",asy
  const file=await fs.readFile(path.join(cwd,".pi/mcp.json"),"utf8");
  assert.ok(file.includes("Bearer ${QA_TOKEN}"));
 });
+
+it("schedules in Beijing time and claims one slot exactly once",async()=>{
+  const {computeNextRunAt}=await import("../src/server/session-index.js");
+  const dir=await makeTempDir("scheduler-");
+  const db=new SessionIndex(dir);
+  const daily={frequency:"daily" as const,timeOfDay:"09:00",enabled:true,weekday:null,intervalMinutes:null,runAt:null};
+  assert.equal(computeNextRunAt(daily,new Date("2026-12-27T00:00Z")),"2026-12-27T01:00:00.000Z");
+  const [task]=db.createSchedule({...daily,name:"test",prompt:"test",workspacePath:dir,frequency:"once",runAt:new Date(Date.now()-1000).toISOString()});
+  assert.equal(task.writable,false);
+  assert.equal(db.claim(task),task.runAt);
+  assert.equal(db.claim(task),null);
+  assert.equal(db.listSchedules()[0].enabled,false);
+  db.close();
+  const restored=new SessionIndex(dir);
+  assert.equal(restored.listSchedules()[0].runs?.[0].status,"已中断");
+  restored.close();
+});

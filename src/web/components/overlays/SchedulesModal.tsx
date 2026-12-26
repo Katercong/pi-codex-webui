@@ -51,7 +51,7 @@ function formatFrequencySummary(task: Pick<ScheduledTask, "frequency" | "timeOfD
     return mins >= 60 && mins % 60 === 0 ? `每隔 ${mins / 60} 小时` : `每隔 ${mins} 分钟`;
   }
   if (task.runAt) {
-    return `仅一次 ${task.runAt.replace("T", " ").slice(0, 16)}`;
+    return `仅一次 ${formatTimestamp(task.runAt)}`;
   }
   return "仅一次";
 }
@@ -60,19 +60,11 @@ function formatTimestamp(iso: string | null): string {
   if (!iso) return "暂无记录";
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return iso;
-  const month = String(parsed.getMonth() + 1).padStart(2, "0");
-  const day = String(parsed.getDate()).padStart(2, "0");
-  const hour = String(parsed.getHours()).padStart(2, "0");
-  const minute = String(parsed.getMinutes()).padStart(2, "0");
-  return `${month}-${day} ${hour}:${minute}`;
+  return parsed.toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false});
 }
 
-function defaultOnceDate(): string {
-  const next = new Date(Date.now() + 24 * 3600_000);
-  const year = next.getFullYear();
-  const month = String(next.getMonth() + 1).padStart(2, "0");
-  const day = String(next.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+function defaultOnceDate(){
+  return new Date(Date.now()+32*3600_000).toISOString().slice(0,10)
 }
 
 /**
@@ -84,12 +76,18 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
     workspaces,
     activeSession,
     refreshSchedules,
-    createSession,
-    setComposerText,
+    selectSession,
     transport,
     pushToast,
   } = useApp();
 
+  const [editing,setEditing]=useState<string>();
+  const [writable,setWritable]=useState(false);
+  useEffect(()=>{
+    if(!open)return;
+    const timer=setInterval(()=>void refreshSchedules().catch(()=>{}),4000);
+    return ()=>clearInterval(timer)
+  },[open,refreshSchedules]);
   const [name, setName] = useState("");
   const [workspacePath, setWorkspacePath] = useState("");
   const [frequency, setFrequency] = useState<ScheduleFrequency>("daily");
@@ -118,7 +116,7 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
       timeOfDay,
       weekday,
       intervalMinutes,
-      runAt: frequency === "once" ? `${onceDate}T${timeOfDay}:00` : null,
+      runAt: frequency === "once" ? `${onceDate}T${timeOfDay}:00+08:00` : null,
     });
     return `将在 ${when} · ${wsName} 运行`;
   }, [workspacePath, frequency, timeOfDay, weekday, intervalMinutes, onceDate]);
@@ -162,13 +160,10 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
       if (busyId) return;
       setBusyId(task.id);
       try {
-        await transport.runScheduleNow(task.id);
-        if (!activeSession || activeSession.cwd !== task.workspacePath) {
-          await createSession(task.workspacePath);
-        }
-        setComposerText(task.prompt);
+        const result=await transport.runScheduleNow(task.id) as {sessionId?:string};
+        if(result.sessionId)selectSession(result.sessionId);
         await refreshSchedules();
-        pushToast(`已载入试跑指令：${task.name}`);
+        pushToast("任务已启动");
         onClose();
       } catch (error) {
         pushToast(error instanceof Error ? error.message : "试跑失败", "err");
@@ -176,7 +171,7 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
         setBusyId(null);
       }
     },
-    [busyId, transport, activeSession, createSession, setComposerText, refreshSchedules, pushToast, onClose],
+    [busyId, transport, selectSession, refreshSchedules, pushToast, onClose],
   );
 
   const handleCreate = useCallback(
@@ -206,8 +201,11 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
       setSubmitting(true);
       try {
         const runAt =
-          frequency === "once" ? new Date(`${onceDate}T${timeOfDay}:00`).toISOString() : null;
-        await transport.createSchedule({
+          frequency === "once" ? new Date(`${onceDate}T${timeOfDay}:00+08:00`).toISOString() : null;
+        if(writable&&!confirm(["允许此任务以当前用户权限修改文件和运行命令？",workspacePath,trimmedName,trimmedPrompt].join("\n")))return;
+        if(!transport.manage)throw Error("当前环境不支持保存");
+        await transport.manage("schedules",{
+          id:editing,writable,
           name: trimmedName,
           prompt: trimmedPrompt,
           workspacePath,
@@ -219,7 +217,7 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
           enabled: true,
         });
         await refreshSchedules();
-        setName("");
+        setEditing(undefined);setWritable(false);setName("");
         setPrompt("");
         pushToast(`已保存并启用：${trimmedName}`);
       } catch (error) {
@@ -229,7 +227,7 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
       }
     },
     [
-      submitting,
+      submitting,editing,writable,
       name,
       prompt,
       workspacePath,
@@ -261,7 +259,7 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
       <div className="ov-stack">
         <section className="ov-section">
           <div className="ov-section-head">
-            <h3 className="ov-section-title">已配置任务</h3>
+            <h3 className="ov-section-title">已配置任务 · 北京时间</h3>
             <span className="ov-hint tnum">{scheduleItems.length} 项</span>
           </div>
 
@@ -273,17 +271,27 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
                 <div className="ov-row-card" key={task.id}>
                   <div className="ov-row-main">
                     <div className="ov-row-title">
-                      <span>{task.name}</span>
+                      <span>{task.name}</span><small>{task.writable?"可写及命令":"只读"}</small>
                       <span className="ov-badge tnum">{formatFrequencySummary(task)}</span>
                       <span className="ov-badge mono">{workspaceLabel(task.workspacePath)}</span>
                     </div>
                     <div className="ov-prompt-quote">{task.prompt}</div>
+                    {!!task.runs?.length&&<details><summary>执行记录 · {task.runs[0].status}</summary>
+                      {task.runs.map(r=><div key={r.started}>{formatTimestamp(r.started)} · {r.status}
+                      {r.sessionId&&<button className="text-btn" onClick={()=>{selectSession(r.sessionId!);onClose()}}>查看会话</button>}</div>)}
+                    </details>}
                     <div className="ov-row-meta tnum">
                       <span>下次：{task.enabled ? formatTimestamp(task.nextRunAt) : "已暂停"}</span>
                       <span>上次：{formatTimestamp(task.lastRunAt)}</span>
                     </div>
                   </div>
                   <div className="ov-row-actions">
+                    <button className="text-btn" onClick={()=>{
+                      setEditing(task.id);setName(task.name);setPrompt(task.prompt);setFrequency(task.frequency);setWorkspacePath(task.workspacePath);setWritable(!!task.writable);
+                      setTimeOfDay(task.timeOfDay??"09:00");setWeekday(task.weekday??1);setIntervalMinutes(task.intervalMinutes??30);
+                      if(task.runAt)setOnceDate(new Date(Date.parse(task.runAt)+8*3600000).toISOString().slice(0,10));
+                      document.getElementById("sched-name")?.focus()
+                    }}>编辑</button>
                     <button
                       className="text-btn bordered"
                       type="button"
@@ -319,7 +327,9 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
         </section>
 
         <section className="ov-section">
-          <h3 className="ov-section-title">新建定时任务</h3>
+          <h3 className="ov-section-title">{editing?"编辑任务":"新建定时任务"}</h3>
+          {editing&&<button className="text-btn" onClick={()=>{setEditing(undefined);setName("");setPrompt("");setWritable(false)}}>取消编辑</button>}
+          <label className="ov-label"><input type="checkbox" checked={writable} onChange={e=>setWritable(e.target.checked)}/> 允许修改文件和运行命令</label>
           <form className="ov-card" onSubmit={(event) => void handleCreate(event)}>
             <div className="ov-field">
               <label className="ov-label" htmlFor="sched-name">

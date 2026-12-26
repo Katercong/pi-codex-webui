@@ -206,6 +206,8 @@ export type ScheduleFrequency = "daily" | "weekly" | "interval" | "once";
 
 /** 白话调度定时任务。 */
 export interface ScheduledTask {
+  writable?:boolean;
+  runs?:{started:string;status:string;sessionId:string|null}[];
   id: string;
   name: string;
   prompt: string;
