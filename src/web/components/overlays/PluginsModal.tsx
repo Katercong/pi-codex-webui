@@ -6,6 +6,7 @@ import type { ExtensionItem, ExtensionItemGroup } from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
 import { IconPlus } from "../ui/Icons";
+import { InlineEditor } from "../ui/InlineEditor";
 import { Modal } from "../ui/Modal";
 
 export interface PluginsModalProps {
@@ -25,6 +26,7 @@ const GROUPS: Array<{ key: ExtensionItemGroup; label: string }> = [
 export function PluginsModal({ open, onClose }: PluginsModalProps) {
   const { transport, activeSession, refreshExtensions, pushToast } = useApp();
   const [allItems, setItems] = useState<ExtensionItem[]>([]);
+  const [editing, setEditing] = useState<ExtensionItem | null>(null);
   const [global, setGlobal] = useState(false);
   const [tokenEnv, setTokenEnv] = useState("");
   const [status, setStatus] = useState("");
@@ -35,15 +37,26 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
+  function clearDraft() {
+    setEditing(null);
+    setAddGroup("ext");
+    setAddName("");
+    setAddSource("");
+    setTokenEnv("");
+    setFormError(null);
+  }
+  function discard() {
+    return !((!editing && addName) || addSource || tokenEnv) || confirm("放弃当前条目修改？");
+  }
   useEffect(() => {
     if (!open) {
       setGlobal(false);
-      setAddName("");
-      setAddSource("");
-      setTokenEnv("");
+      clearDraft();
     }
   }, [open]);
-
+  useEffect(() => {
+    clearDraft();
+  }, [cwd, global]);
   useEffect(() => {
     if (!open || !transport) return;
     let current = true;
@@ -59,7 +72,9 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
       .then((items) => {
         if (current) setItems(items);
       })
-      .catch(() => setFormError("读取配置失败"));
+      .catch(() => {
+        if (current) setFormError("读取配置失败");
+      });
     return () => {
       current = false;
     };
@@ -74,7 +89,15 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
     try {
       const preview = await transport.manage<{ source: string; scope: string; ticket: string; name: string }>(
         "extensions/prepare",
-        { cwd, group, id: item?.id, action, name, source: addSource.trim(), tokenEnv },
+        {
+          cwd,
+          group,
+          id: item?.id,
+          action,
+          name,
+          source: addSource.trim(),
+          tokenEnv: group === "mcp" ? tokenEnv : undefined,
+        },
       );
       const verb = {
         install: "安装或更新",
@@ -90,7 +113,7 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
             preview.scope,
             preview.name,
             preview.source,
-            tokenEnv ? "凭据变量 " + tokenEnv : "",
+            group === "mcp" && tokenEnv ? "凭据变量 " + tokenEnv : "",
             "第三方代码可能以当前用户权限运行，请核对来源及范围。",
           ]
             .filter(Boolean)
@@ -104,11 +127,7 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
       setStatus(result);
       setItems(await transport.listExtensions(cwd));
       await refreshExtensions();
-      if (action === "install") {
-        setAddName("");
-        setAddSource("");
-        setTokenEnv("");
-      }
+      if (action === "install" || (action === "remove" && editing?.id === item?.id)) clearDraft();
       pushToast("操作完成");
     } catch (e) {
       setFormError(e instanceof Error ? e.message : "操作失败");
@@ -118,24 +137,140 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
   }
   const handleAdd = (event: FormEvent) => {
     event.preventDefault();
-    void act("install");
+    if (!addSource.trim()) {
+      setFormError("请填写来源");
+      return;
+    }
+    void act("install", editing ?? undefined);
   };
+
+  const form = (
+    <section className="ov-section inline-edit">
+      <div className="ov-section-head">
+        <h3 className="ov-section-title">{editing ? "更新 " + editing.name : "添加条目"}</h3>
+        {editing && (
+          <button className="text-btn" onClick={clearDraft}>
+            取消编辑
+          </button>
+        )}
+      </div>
+      {editing && (
+        <span className="ov-hint">
+          {global ? "个人全局" : "当前项目"} · 当前来源{" "}
+          {editing.group === "mcp" ? editing.description : editing.name}
+          {editing.group !== "mcp" && "。请输入同一包的新版本。不同来源可能另行安装。"}
+        </span>
+      )}
+      <form className="ov-card" onSubmit={handleAdd}>
+        {!editing && (
+          <div className="ov-seg-wrap" role="tablist" aria-label="选择添加类型">
+            {GROUPS.map((group) => (
+              <button
+                key={group.key}
+                type="button"
+                role="tab"
+                className="seg-tab"
+                aria-selected={addGroup === group.key}
+                onClick={() => {
+                  if (group.key !== addGroup && discard()) {
+                    clearDraft();
+                    setAddGroup(group.key);
+                  }
+                }}
+              >
+                {group.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="ov-grid-2">
+          <div className="ov-field">
+            <label className="ov-label" htmlFor="plugin-add-name">
+              名称
+            </label>
+            <input
+              id="plugin-add-name"
+              readOnly={!!editing}
+              className="ov-input"
+              type="text"
+              value={addName}
+              placeholder="例如 code-audit"
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => {
+                setAddName(event.target.value);
+                if (formError) setFormError(null);
+              }}
+            />
+          </div>
+
+          <div className="ov-field">
+            <label className="ov-label" htmlFor="plugin-add-source">
+              {editing ? "新来源" : "来源"}
+            </label>
+            <input
+              id="plugin-add-source"
+              className="ov-input mono"
+              type="text"
+              value={addSource}
+              placeholder={
+                addGroup === "mcp" ? 'HTTPS 地址或 ["命令","参数"]' : "npm 包名、Git 地址或本地目录"
+              }
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => {
+                setAddSource(event.target.value);
+                if (formError) setFormError(null);
+              }}
+            />
+          </div>
+        </div>
+
+        {addGroup === "mcp" && (
+          <input
+            className="ov-input"
+            aria-label="令牌环境变量"
+            placeholder="HTTP 令牌环境变量名（可选，请勿填写密钥）"
+            value={tokenEnv}
+            onChange={(e) => setTokenEnv(e.target.value)}
+          />
+        )}
+        {formError && <p className="ov-error">{formError}</p>}
+
+        <div className="ov-foot-bar">
+          <button className="text-btn primary" type="submit" disabled={!!busyId || (!global && !cwd)}>
+            <IconPlus />
+            <span>{busyId ? "处理中…" : "安装或更新"}</span>
+          </button>
+        </div>
+      </form>
+    </section>
+  );
 
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={() => {
+        if (!busyId && discard()) onClose();
+      }}
       title="插件与扩展"
       className="ov-modal-wide"
       footer={
         <div className="ov-foot-bar">
-          <button className="text-btn bordered" type="button" onClick={onClose}>
+          <button
+            className="text-btn bordered"
+            type="button"
+            onClick={() => {
+              if (!busyId && discard()) onClose();
+            }}
+          >
             关闭
           </button>
         </div>
       }
     >
-      <div className="ov-stack">
+      <div className="ov-stack" inert={!!busyId}>
         <div className="ov-seg-wrap">
           {["当前项目", "个人全局"].map((s, i) => (
             <button
@@ -144,7 +279,12 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
               key={s}
               aria-selected={global === Boolean(i)}
               disabled={!!busyId}
-              onClick={() => setGlobal(Boolean(i))}
+              onClick={() => {
+                if (global !== Boolean(i) && discard()) {
+                  clearDraft();
+                  setGlobal(Boolean(i));
+                }
+              }}
             >
               {s}
             </button>
@@ -179,40 +319,50 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
               ) : (
                 items.map((item) => {
                   return (
-                    <div className="ov-row-card" key={item.id}>
-                      <div className="ov-row-main">
-                        <div className="ov-row-title">
-                          <span>{item.name}</span>
+                    <div key={item.id} className="plugin-entry">
+                      <div className="ov-row-card">
+                        <div className="ov-row-main">
+                          <div className="ov-row-title">
+                            <span>{item.name}</span>
+                          </div>
+                          <div className="ov-row-desc">{item.description}</div>
                         </div>
-                        <div className="ov-row-desc">{item.description}</div>
+                        <button
+                          className="text-btn"
+                          disabled={!!busyId}
+                          onClick={() => {
+                            if (editing?.id === item.id || !discard()) return;
+                            clearDraft();
+                            setEditing(item);
+                            setAddGroup(item.group);
+                            setAddName(item.name);
+                            requestAnimationFrame(() => {
+                              const input = document.getElementById("plugin-add-source");
+                              input?.focus({ preventScroll: true });
+                              input?.closest(".plugin-entry")?.scrollIntoView({ block: "nearest" });
+                            });
+                          }}
+                        >
+                          编辑
+                        </button>
+                        <button
+                          className="text-btn"
+                          disabled={!!busyId}
+                          onClick={() => void act("remove", item)}
+                        >
+                          移除
+                        </button>
+                        <button
+                          type="button"
+                          role="switch"
+                          className="switch"
+                          aria-checked={item.enabled}
+                          aria-label={`切换 ${item.name}`}
+                          disabled={!!busyId}
+                          onClick={() => void act(item.enabled ? "disable" : "enable", item)}
+                        />
                       </div>
-                      <button
-                        className="text-btn"
-                        disabled={!!busyId}
-                        onClick={() => {
-                          setAddGroup(item.group);
-                          setAddName(item.name);
-                          setAddSource(item.group === "mcp" ? "" : item.name);
-                        }}
-                      >
-                        编辑
-                      </button>
-                      <button
-                        className="text-btn"
-                        disabled={!!busyId}
-                        onClick={() => void act("remove", item)}
-                      >
-                        移除
-                      </button>
-                      <button
-                        type="button"
-                        role="switch"
-                        className="switch"
-                        aria-checked={item.enabled}
-                        aria-label={`切换 ${item.name}`}
-                        disabled={!!busyId}
-                        onClick={() => void act(item.enabled ? "disable" : "enable", item)}
-                      />
+                      <InlineEditor>{editing?.id === item.id && form}</InlineEditor>
                     </div>
                   );
                 })
@@ -221,85 +371,7 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
           );
         })}
 
-        <section className="ov-section">
-          <h3 className="ov-section-title">添加条目</h3>
-          <form className="ov-card" onSubmit={handleAdd}>
-            <div className="ov-seg-wrap" role="tablist" aria-label="选择添加类型">
-              {GROUPS.map((group) => (
-                <button
-                  key={group.key}
-                  type="button"
-                  role="tab"
-                  className="seg-tab"
-                  aria-selected={addGroup === group.key}
-                  onClick={() => setAddGroup(group.key)}
-                >
-                  {group.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="ov-grid-2">
-              <div className="ov-field">
-                <label className="ov-label" htmlFor="plugin-add-name">
-                  名称
-                </label>
-                <input
-                  id="plugin-add-name"
-                  className="ov-input"
-                  type="text"
-                  value={addName}
-                  placeholder="例如 code-audit"
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) => {
-                    setAddName(event.target.value);
-                    if (formError) setFormError(null);
-                  }}
-                />
-              </div>
-
-              <div className="ov-field">
-                <label className="ov-label" htmlFor="plugin-add-source">
-                  来源
-                </label>
-                <input
-                  id="plugin-add-source"
-                  className="ov-input mono"
-                  type="text"
-                  value={addSource}
-                  placeholder={
-                    addGroup === "mcp" ? 'HTTPS 地址或 ["命令","参数"]' : "npm 包名、Git 地址或本地目录"
-                  }
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) => {
-                    setAddSource(event.target.value);
-                    if (formError) setFormError(null);
-                  }}
-                />
-              </div>
-            </div>
-
-            {addGroup === "mcp" && (
-              <input
-                className="ov-input"
-                aria-label="令牌环境变量"
-                placeholder="HTTP 令牌环境变量名（可选，请勿填写密钥）"
-                value={tokenEnv}
-                onChange={(e) => setTokenEnv(e.target.value)}
-              />
-            )}
-            {formError && <p className="ov-error">{formError}</p>}
-
-            <div className="ov-foot-bar">
-              <button className="text-btn primary" type="submit" disabled={!!busyId || (!global && !cwd)}>
-                <IconPlus />
-                <span>{busyId ? "处理中…" : "安装或更新"}</span>
-              </button>
-            </div>
-          </form>
-        </section>
+        {!editing && form}
       </div>
     </Modal>
   );

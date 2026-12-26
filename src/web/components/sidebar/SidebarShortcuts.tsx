@@ -115,7 +115,7 @@ export function SidebarShortcuts({
             tabIndex={localOpen ? 0 : -1}
             onChange={(event) => onSearchQueryChange(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key !== "Escape") return;
+              if (event.nativeEvent.isComposing || event.key !== "Escape") return;
               event.stopPropagation();
               event.preventDefault();
               clearAndCollapse();

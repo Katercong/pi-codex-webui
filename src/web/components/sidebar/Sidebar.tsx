@@ -57,26 +57,37 @@ export function Sidebar({
 
   const query = searchQuery.trim().toLowerCase();
 
+  const [searchState, setSearchState] = useState<"loading" | "failed" | "ready">("ready");
+  const [retry, setRetry] = useState(0);
   const [matches, setMatches] = useState<SessionSummary[]>([]);
   useEffect(() => {
     let current = true;
-    setMatches([]);
-    if (!query || !transport) return;
+    if (!query || !transport) {
+      setMatches([]);
+      setSearchState("ready");
+      return;
+    }
+    setSearchState("loading");
     const timer = setTimeout(
       () =>
         void transport
           .listSessions({ q: query })
           .then((rows) => {
-            if (current) setMatches(rows);
+            if (current) {
+              setMatches(rows);
+              setSearchState("ready");
+            }
           })
-          .catch(() => {}),
+          .catch(() => {
+            if (current) setSearchState("failed");
+          }),
       220,
     );
     return () => {
       current = false;
       clearTimeout(timer);
     };
-  }, [query, transport, sessions]);
+  }, [query, transport, sessions, retry]);
   const grouped = useMemo(() => {
     const byCwd = new Map<string, SessionSummary[]>();
     for (const session of query ? matches : sessions) {
@@ -164,8 +175,26 @@ export function Sidebar({
         </button>
       </div>
 
+      {query && searchState !== "ready" && (
+        <div className="ov-hint" role="status" style={{ padding: "4px 12px" }}>
+          {searchState === "loading" ? (
+            matches.length ? (
+              "正在更新结果…"
+            ) : (
+              "正在搜索…"
+            )
+          ) : (
+            <>
+              {matches.length ? "更新失败，保留上次结果" : "搜索失败"}{" "}
+              <button className="text-btn" onClick={() => setRetry((n) => n + 1)}>
+                重试
+              </button>
+            </>
+          )}
+        </div>
+      )}
       <div className="sidebar-list scroll-thin" role="tree" aria-label="工作区与会话">
-        {grouped.length === 0 ? (
+        {query && searchState !== "ready" && !grouped.length ? null : grouped.length === 0 ? (
           <div className="sidebar-empty">{query ? "未找到匹配的会话" : "暂无工作区"}</div>
         ) : (
           grouped.map((group) => (

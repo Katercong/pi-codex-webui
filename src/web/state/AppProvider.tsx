@@ -155,6 +155,7 @@ export interface AppState {
   cloneSession: (sessionId: string) => Promise<void>;
   renameSession: (sessionId: string, title: string) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
+  removeWorkspace: (path: string) => Promise<void>;
   addWorkspace: (path: string) => Promise<string>;
 
   /* 消息与流式状态 */
@@ -958,6 +959,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [transport, sessions, activeSessionId, pushToast],
   );
 
+  const removeWorkspace = useCallback(
+    async (path: string) => {
+      if (!transport?.manage) throw Error("未连接");
+      await transport.manage("workspaces/remove", { path });
+      setWorkspaces((prev) => prev.filter((w) => w.path !== path));
+      setSessions((prev) => prev.filter((s) => s.cwd !== path));
+      if (activeSessionRef.current?.cwd === path)
+        setActiveSessionId(sessions.find((s) => s.cwd !== path)?.id ?? null);
+      pushToast("已移除工作区，文件与会话已保留");
+    },
+    [transport, sessions, pushToast],
+  );
+
   const addWorkspace = useCallback(
     async (path: string) => {
       if (!transport) throw Error("未连接");
@@ -1336,6 +1350,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       renameSession,
       deleteSession,
       addWorkspace,
+      removeWorkspace,
 
       messages,
       setMessages,
@@ -1421,6 +1436,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       renameSession,
       deleteSession,
       addWorkspace,
+      removeWorkspace,
       messages,
       setMessages,
       patchStreamingMessage,

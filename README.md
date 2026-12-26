@@ -35,3 +35,16 @@ node bin/pi-codex-webui.mjs --host 127.0.0.1 --port 5174 --no-open
 ```sh
 WEBUI_TEST_URL=http://127.0.0.1:15976 WEBUI_TEST_MODEL=your-model-id node test/browser-live.mjs 2
 ```
+
+### 管理界面回归
+
+以下脚本使用 Chrome 与 `playwright-core`，只在本机隔离实例运行。需要至少一个工作区、一个已配置且支持图片输入的测试模型，以及可浏览的测试主目录。将工作区建在测试主目录下。列表脚本会创建临时会话，服务商和任务写入、扩展安装确认用浏览器拦截测试，不会发起模型推理。
+
+```sh
+export WEBUI_TEST_URL=http://127.0.0.1:17652
+node test/browser-focus.mjs
+node test/browser-models.mjs
+node test/browser-lists.mjs
+```
+
+模型编辑使用单份草稿。新增、移除、导入和编辑均在「保存配置」时提交。已暂停任务修改后保留暂停状态。

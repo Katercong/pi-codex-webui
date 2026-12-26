@@ -86,6 +86,10 @@ export function Modal({
       }}
     >
       <div
+        onKeyDownCapture={(event) => {
+          if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229))
+            event.stopPropagation();
+        }}
         ref={dialogRef}
         className={`modal${size === "sm" ? " modal-sm" : ""}${className ? ` ${className}` : ""}`}
         role="dialog"

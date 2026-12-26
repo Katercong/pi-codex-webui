@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useRef, useCallback, useEffect, useState, type FormEvent } from "react";
 
 import { useApp } from "../../state/AppProvider";
 import { IconFolder, IconPlus } from "../ui/Icons";
@@ -18,19 +18,45 @@ const VALID_PATH_RE = /^(\/|([A-Za-z]:\\))/;
  */
 export function NewSessionModal({ open, onClose }: NewSessionModalProps) {
   const [folders, setFolders] = useState<string[]>([]);
-  const { transport, workspaces, createSession, addWorkspace } = useApp();
+  const [root, setRoot] = useState("");
+  const [loading, setLoading] = useState(false);
+  const request = useRef(0);
+  const { transport, workspaces, createSession, addWorkspace, removeWorkspace } = useApp();
   const [customPath, setCustomPath] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!open) {
+      request.current++;
+      setLoading(false);
+      setRoot("");
+      setFolders([]);
       setCustomPath("");
       setErrorMsg(null);
       setBusy(false);
     }
   }, [open]);
 
+  async function browse(path: string) {
+    const id = ++request.current;
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const x = await transport.manage!<{ root: string; dirs: string[] }>("workspaces/browse", { path });
+      if (id !== request.current) return;
+      setRoot(x.root);
+      setFolders(x.dirs);
+    } catch {
+      if (id === request.current) setErrorMsg("无法读取目录，请检查路径");
+    } finally {
+      if (id === request.current) setLoading(false);
+    }
+  }
+  const sep = root.includes("\\") ? "\\" : "/";
+  const pieces = root.split(sep).filter(Boolean);
+  const prefix = sep === "/" ? "/" : (pieces.shift() ?? "") + sep;
+  const crumbs = [prefix, ...pieces.map((_, i) => prefix + pieces.slice(0, i + 1).join(sep))];
   const handleSelectWorkspace = useCallback(
     async (path: string) => {
       if (busy) return;
@@ -118,8 +144,7 @@ export function NewSessionModal({ open, onClose }: NewSessionModalProps) {
                     onClick={async () => {
                       if (!confirm("从列表移除 " + ws.name + "？磁盘文件和聊天记录将保留。")) return;
                       try {
-                        await transport.manage!("workspaces/remove", { path: ws.path });
-                        location.reload();
+                        await removeWorkspace(ws.path);
                       } catch (e) {
                         setErrorMsg((e as Error).message);
                       }
@@ -138,35 +163,61 @@ export function NewSessionModal({ open, onClose }: NewSessionModalProps) {
           <button
             type="button"
             className="text-btn bordered"
-            onClick={async () => {
-              try {
-                const x = await transport.manage!<{ root: string; dirs: string[] }>("workspaces/browse", {
-                  path: customPath.trim() || "~",
-                });
-                setCustomPath(x.root);
-                setFolders(x.dirs);
-                setErrorMsg(null);
-              } catch {
-                setErrorMsg("无法读取目录，请检查路径");
-              }
-            }}
+            disabled={loading}
+            onClick={() => void browse(customPath.trim() || "~")}
           >
-            浏览目录
+            {loading ? "读取中…" : "浏览目录"}
           </button>
-          {!!folders.length && (
-            <div className="ov-ws-list scroll-thin" style={{ maxHeight: 160, overflow: "auto" }}>
-              {folders.map((f, i) => (
+          {!!root && (
+            <div className="ov-card">
+              <nav aria-label="当前目录" className="ov-chips">
+                {crumbs.map((c, i) => (
+                  <button type="button" key={c} className="text-btn" onClick={() => void browse(c)}>
+                    {i === 0 ? prefix : pieces[i - 1] + sep}
+                  </button>
+                ))}
+              </nav>
+              <div key={root} className="ov-ws-list scroll-thin" style={{ maxHeight: 190, overflow: "auto" }}>
+                {folders.map((f, i) => (
+                  <button
+                    key={f}
+                    type="button"
+                    disabled={loading || root === f}
+                    className="ov-ws-item"
+                    onClick={() => void browse(f)}
+                  >
+                    {i === 0 ? "上级目录" : f.split(sep).at(-1)}
+                  </button>
+                ))}
+                {folders.length === 1 && <span className="ov-hint">没有子目录</span>}
+              </div>
+              <div className="ov-foot-bar">
                 <button
-                  key={f}
-                  className="ov-ws-item"
+                  type="button"
+                  className="text-btn"
                   onClick={() => {
-                    setCustomPath(f);
-                    setFolders([]);
+                    request.current++;
+                    setLoading(false);
+                    setRoot("");
                   }}
                 >
-                  {i === 0 ? "上级目录" : f}
+                  取消
                 </button>
-              ))}
+                <button
+                  type="button"
+                  disabled={loading}
+                  className="text-btn primary"
+                  onClick={() => {
+                    setCustomPath(root);
+                    setRoot("");
+                    requestAnimationFrame(() =>
+                      document.querySelector<HTMLInputElement>('[aria-label="自定义工作区目录"]')?.focus(),
+                    );
+                  }}
+                >
+                  选择此目录
+                </button>
+              </div>
             </div>
           )}
           <form className="ov-card" onSubmit={(event) => void handleSubmitCustom(event)}>

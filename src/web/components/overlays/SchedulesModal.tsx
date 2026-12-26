@@ -6,6 +6,7 @@ import type { ScheduleFrequency, ScheduledTask } from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
 import { IconClock, IconPlus, IconTrash } from "../ui/Icons";
+import { InlineEditor } from "../ui/InlineEditor";
 import { Modal } from "../ui/Modal";
 
 export interface SchedulesModalProps {
@@ -95,6 +96,42 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const original = scheduleItems.find((t) => t.id === editing);
+  const modified =
+    name !== (original?.name ?? "") ||
+    prompt !== (original?.prompt ?? "") ||
+    writable !== !!original?.writable ||
+    frequency !== (original?.frequency ?? "daily") ||
+    timeOfDay !== (original?.timeOfDay ?? "09:00") ||
+    weekday !== (original?.weekday ?? 1) ||
+    intervalMinutes !== (original?.intervalMinutes ?? 30) ||
+    workspacePath !== (original?.workspacePath ?? activeSession?.cwd ?? workspaces[0]?.path ?? "") ||
+    onceDate !==
+      (original?.runAt
+        ? new Date(Date.parse(original.runAt) + 8 * 3600000).toISOString().slice(0, 10)
+        : defaultOnceDate());
+  function discard() {
+    return !modified || confirm("放弃未保存的任务修改？");
+  }
+  function close() {
+    if (!submitting && discard()) onClose();
+  }
+  const reset = useCallback(() => {
+    setEditing(undefined);
+    setFormError(null);
+    setWritable(false);
+    setName("");
+    setPrompt("");
+    setWorkspacePath(activeSession?.cwd || workspaces[0]?.path || "");
+    setFrequency("daily");
+    setTimeOfDay("09:00");
+    setWeekday(1);
+    setIntervalMinutes(30);
+    setOnceDate(defaultOnceDate());
+  }, [activeSession?.cwd, workspaces]);
+  useEffect(() => {
+    if (!open) reset();
+  }, [open, reset]);
   useEffect(() => {
     if (!open) {
       setFormError(null);
@@ -139,6 +176,7 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
       setBusyId(task.id);
       try {
         await transport.deleteSchedule(task.id);
+        if (editing === task.id) reset();
         await refreshSchedules();
         pushToast(`已删除任务：${task.name}`, "warn");
       } catch (error) {
@@ -147,7 +185,7 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
         setBusyId(null);
       }
     },
-    [busyId, transport, refreshSchedules, pushToast],
+    [busyId, transport, refreshSchedules, pushToast, editing, reset],
   );
 
   const handleRunNow = useCallback(
@@ -218,22 +256,21 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
           weekday: frequency === "weekly" ? weekday : null,
           intervalMinutes: frequency === "interval" ? Math.round(intervalMinutes) : null,
           runAt,
-          enabled: true,
+          enabled: scheduleItems.find((t) => t.id === editing)?.enabled ?? true,
         });
         await refreshSchedules();
-        setEditing(undefined);
-        setWritable(false);
-        setName("");
-        setPrompt("");
-        pushToast(`已保存并启用：${trimmedName}`);
+        reset();
+        pushToast("任务已保存");
       } catch (error) {
-        setFormError(error instanceof Error ? error.message : "创建定时任务失败");
+        setFormError(error instanceof Error ? error.message : "保存任务失败");
       } finally {
         setSubmitting(false);
       }
     },
     [
       submitting,
+      reset,
+      scheduleItems,
       editing,
       writable,
       name,
@@ -250,21 +287,244 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
     ],
   );
 
+  const form = (
+    <section className="ov-section inline-edit">
+      <h3 className="ov-section-title">{editing ? "编辑任务" : "新建定时任务"}</h3>
+      {editing && (
+        <button className="text-btn" onClick={reset}>
+          取消编辑
+        </button>
+      )}
+      <label className="ov-label">
+        <input type="checkbox" checked={writable} onChange={(e) => setWritable(e.target.checked)} />{" "}
+        允许修改文件和运行命令
+      </label>
+      <form className="ov-card" onSubmit={(event) => void handleCreate(event)}>
+        <div className="ov-field">
+          <label className="ov-label" htmlFor="sched-name">
+            任务名称
+          </label>
+          <input
+            id="sched-name"
+            className="ov-input"
+            type="text"
+            value={name}
+            placeholder="例如 每日依赖安全巡检"
+            autoComplete="off"
+            onChange={(event) => {
+              setName(event.target.value);
+              if (formError) setFormError(null);
+            }}
+          />
+        </div>
+
+        <div className="ov-field">
+          <span className="ov-label">目标工作区</span>
+          {workspaces.length === 0 ? (
+            <p className="ov-hint">暂无可选工作区</p>
+          ) : (
+            <div className="ov-chips" role="radiogroup" aria-label="选择工作区">
+              {workspaces.map((ws) => (
+                <button
+                  key={ws.path}
+                  type="button"
+                  className={`ov-chip${workspacePath === ws.path ? " is-active" : ""}`}
+                  aria-pressed={workspacePath === ws.path}
+                  onClick={() => setWorkspacePath(ws.path)}
+                >
+                  {ws.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="ov-field">
+          <span className="ov-label">执行频率</span>
+          <div className="ov-seg-wrap" role="tablist" aria-label="选择执行频率">
+            {FREQUENCIES.map((item) => (
+              <button
+                key={item.value}
+                type="button"
+                role="tab"
+                className="seg-tab"
+                aria-selected={frequency === item.value}
+                onClick={() => setFrequency(item.value)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {frequency === "daily" && (
+          <div className="ov-field">
+            <label className="ov-label" htmlFor="sched-time-daily">
+              执行时间
+            </label>
+            <div className="ov-chips">
+              <input
+                id="sched-time-daily"
+                className="ov-input tnum"
+                style={{ width: 132 }}
+                type="time"
+                value={timeOfDay}
+                onChange={(event) => setTimeOfDay(event.target.value || "09:00")}
+              />
+              {["09:00", "12:00", "18:00", "22:00"].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className={`ov-chip tnum${timeOfDay === preset ? " is-active" : ""}`}
+                  onClick={() => setTimeOfDay(preset)}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {frequency === "weekly" && (
+          <div className="ov-stack" inert={submitting}>
+            <div className="ov-field">
+              <span className="ov-label">星期</span>
+              <div className="ov-chips">
+                {WEEKDAYS.map((item) => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    className={`ov-chip${weekday === item.value ? " is-active" : ""}`}
+                    onClick={() => setWeekday(item.value)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="ov-field">
+              <label className="ov-label" htmlFor="sched-time-weekly">
+                执行时间
+              </label>
+              <input
+                id="sched-time-weekly"
+                className="ov-input tnum"
+                style={{ width: 132 }}
+                type="time"
+                value={timeOfDay}
+                onChange={(event) => setTimeOfDay(event.target.value || "09:00")}
+              />
+            </div>
+          </div>
+        )}
+
+        {frequency === "interval" && (
+          <div className="ov-field">
+            <label className="ov-label" htmlFor="sched-interval-min">
+              间隔时长（分钟）
+            </label>
+            <div className="ov-chips">
+              <input
+                id="sched-interval-min"
+                className="ov-input tnum"
+                style={{ width: 108 }}
+                type="number"
+                min={1}
+                max={1440}
+                value={intervalMinutes}
+                onChange={(event) => setIntervalMinutes(Number(event.target.value) || 1)}
+              />
+              {INTERVAL_PRESETS.map((mins) => (
+                <button
+                  key={mins}
+                  type="button"
+                  className={`ov-chip tnum${intervalMinutes === mins ? " is-active" : ""}`}
+                  onClick={() => setIntervalMinutes(mins)}
+                >
+                  {mins >= 60 ? `${mins / 60} 小时` : `${mins} 分钟`}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {frequency === "once" && (
+          <div className="ov-grid-2">
+            <div className="ov-field">
+              <label className="ov-label" htmlFor="sched-once-date">
+                日期
+              </label>
+              <input
+                id="sched-once-date"
+                className="ov-input tnum"
+                type="date"
+                value={onceDate}
+                onChange={(event) => setOnceDate(event.target.value || defaultOnceDate())}
+              />
+            </div>
+            <div className="ov-field">
+              <label className="ov-label" htmlFor="sched-once-time">
+                时间
+              </label>
+              <input
+                id="sched-once-time"
+                className="ov-input tnum"
+                type="time"
+                value={timeOfDay}
+                onChange={(event) => setTimeOfDay(event.target.value || "09:00")}
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="ov-preview-pill tnum">
+          <IconClock style={{ width: 14, height: 14 }} />
+          <span>{previewText}</span>
+        </div>
+
+        <div className="ov-field">
+          <label className="ov-label" htmlFor="sched-prompt">
+            执行指令
+          </label>
+          <textarea
+            id="sched-prompt"
+            className="ov-textarea"
+            value={prompt}
+            placeholder="输入到点时要自动发送给会话的指令内容"
+            onChange={(event) => {
+              setPrompt(event.target.value);
+              if (formError) setFormError(null);
+            }}
+          />
+        </div>
+
+        {formError && <p className="ov-error">{formError}</p>}
+
+        <div className="ov-foot-bar">
+          <button className="text-btn primary" type="submit" disabled={submitting}>
+            <IconPlus />
+            <span>{submitting ? "保存中..." : editing ? "保存任务" : "保存并启用"}</span>
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+
   return (
     <Modal
       open={open}
-      onClose={onClose}
+      onClose={close}
       title="定时任务"
       className="ov-modal-wide"
       footer={
         <div className="ov-foot-bar">
-          <button className="text-btn bordered" type="button" onClick={onClose}>
+          <button className="text-btn bordered" type="button" onClick={close}>
             关闭
           </button>
         </div>
       }
     >
-      <div className="ov-stack">
+      <div className="ov-stack" inert={submitting}>
         <section className="ov-section">
           <div className="ov-section-head">
             <h3 className="ov-section-title">已配置任务 · 北京时间</h3>
@@ -276,325 +536,122 @@ export function SchedulesModal({ open, onClose }: SchedulesModalProps) {
           ) : (
             <div className="ov-schedule-list">
               {scheduleItems.map((task) => (
-                <div className="ov-row-card" key={task.id}>
-                  <div className="ov-row-main">
-                    <div className="ov-row-title">
-                      <span>{task.name}</span>
-                      <small>{task.writable ? "可写及命令" : "只读"}</small>
-                      <span className="ov-badge tnum">{formatFrequencySummary(task)}</span>
-                      <span className="ov-badge mono">{workspaceLabel(task.workspacePath)}</span>
+                <div key={task.id} className="task-entry">
+                  <div className="ov-row-card">
+                    <div className="ov-row-main">
+                      <div className="ov-row-title">
+                        <span>{task.name}</span>
+                        <small>{task.writable ? "可写及命令" : "只读"}</small>
+                        <span className="ov-badge tnum">{formatFrequencySummary(task)}</span>
+                        <span className="ov-badge mono">{workspaceLabel(task.workspacePath)}</span>
+                      </div>
+                      <div
+                        className="ov-prompt-quote"
+                        style={{ maxHeight: editing === task.id ? 64 : undefined, overflow: "auto" }}
+                      >
+                        {task.prompt}
+                      </div>
+                      {!!task.runs?.length && (
+                        <details>
+                          <summary>执行记录 · {task.runs[0].status}</summary>
+                          {task.runs.map((r) => (
+                            <div key={r.started}>
+                              {formatTimestamp(r.started)} · {r.status}
+                              {r.sessionId && (
+                                <button
+                                  className="text-btn"
+                                  onClick={() => {
+                                    if (!discard()) return;
+                                    selectSession(r.sessionId!);
+                                    onClose();
+                                  }}
+                                >
+                                  查看会话
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </details>
+                      )}
+                      <div className="ov-row-meta tnum">
+                        <span>
+                          北京时间 · 下次：{task.enabled ? formatTimestamp(task.nextRunAt) : "已暂停"}
+                        </span>
+                        <span>上次：{formatTimestamp(task.lastRunAt)}</span>
+                      </div>
                     </div>
-                    <div className="ov-prompt-quote">{task.prompt}</div>
-                    {!!task.runs?.length && (
-                      <details>
-                        <summary>执行记录 · {task.runs[0].status}</summary>
-                        {task.runs.map((r) => (
-                          <div key={r.started}>
-                            {formatTimestamp(r.started)} · {r.status}
-                            {r.sessionId && (
-                              <button
-                                className="text-btn"
-                                onClick={() => {
-                                  selectSession(r.sessionId!);
-                                  onClose();
-                                }}
-                              >
-                                查看会话
-                              </button>
-                            )}
-                          </div>
-                        ))}
-                      </details>
-                    )}
-                    <div className="ov-row-meta tnum">
-                      <span>下次：{task.enabled ? formatTimestamp(task.nextRunAt) : "已暂停"}</span>
-                      <span>上次：{formatTimestamp(task.lastRunAt)}</span>
+                    <div className="ov-row-actions">
+                      <button
+                        className="text-btn"
+                        onClick={() => {
+                          if (editing === task.id) {
+                            document.getElementById("sched-name")?.focus();
+                            return;
+                          }
+                          if (!discard()) return;
+                          setFormError(null);
+                          setEditing(task.id);
+                          setName(task.name);
+                          setPrompt(task.prompt);
+                          setFrequency(task.frequency);
+                          setWorkspacePath(task.workspacePath);
+                          setWritable(!!task.writable);
+                          setTimeOfDay(task.timeOfDay ?? "09:00");
+                          setWeekday(task.weekday ?? 1);
+                          setIntervalMinutes(task.intervalMinutes ?? 30);
+                          setOnceDate(defaultOnceDate());
+                          if (task.runAt)
+                            setOnceDate(
+                              new Date(Date.parse(task.runAt) + 8 * 3600000).toISOString().slice(0, 10),
+                            );
+                          requestAnimationFrame(() => {
+                            const input = document.getElementById("sched-name");
+                            input?.focus({ preventScroll: true });
+                            input?.closest(".task-entry")?.scrollIntoView({ block: "start" });
+                          });
+                        }}
+                      >
+                        编辑
+                      </button>
+                      <button
+                        className="text-btn bordered"
+                        type="button"
+                        disabled={busyId === task.id}
+                        onClick={() => {
+                          if (discard()) void handleRunNow(task);
+                        }}
+                      >
+                        立即试跑
+                      </button>
+                      <button
+                        type="button"
+                        role="switch"
+                        className="switch"
+                        aria-checked={task.enabled}
+                        aria-label={`切换任务 ${task.name}`}
+                        disabled={busyId === task.id}
+                        onClick={() => void handleToggle(task)}
+                      />
+                      <button
+                        className="icon-btn"
+                        type="button"
+                        aria-label={`删除任务 ${task.name}`}
+                        title="删除任务"
+                        disabled={busyId === task.id}
+                        onClick={() => void handleDelete(task)}
+                      >
+                        <IconTrash />
+                      </button>
                     </div>
                   </div>
-                  <div className="ov-row-actions">
-                    <button
-                      className="text-btn"
-                      onClick={() => {
-                        setEditing(task.id);
-                        setName(task.name);
-                        setPrompt(task.prompt);
-                        setFrequency(task.frequency);
-                        setWorkspacePath(task.workspacePath);
-                        setWritable(!!task.writable);
-                        setTimeOfDay(task.timeOfDay ?? "09:00");
-                        setWeekday(task.weekday ?? 1);
-                        setIntervalMinutes(task.intervalMinutes ?? 30);
-                        if (task.runAt)
-                          setOnceDate(
-                            new Date(Date.parse(task.runAt) + 8 * 3600000).toISOString().slice(0, 10),
-                          );
-                        document.getElementById("sched-name")?.focus();
-                      }}
-                    >
-                      编辑
-                    </button>
-                    <button
-                      className="text-btn bordered"
-                      type="button"
-                      disabled={busyId === task.id}
-                      onClick={() => void handleRunNow(task)}
-                    >
-                      立即试跑
-                    </button>
-                    <button
-                      type="button"
-                      role="switch"
-                      className="switch"
-                      aria-checked={task.enabled}
-                      aria-label={`切换任务 ${task.name}`}
-                      disabled={busyId === task.id}
-                      onClick={() => void handleToggle(task)}
-                    />
-                    <button
-                      className="icon-btn"
-                      type="button"
-                      aria-label={`删除任务 ${task.name}`}
-                      title="删除任务"
-                      disabled={busyId === task.id}
-                      onClick={() => void handleDelete(task)}
-                    >
-                      <IconTrash />
-                    </button>
-                  </div>
+                  <InlineEditor>{editing === task.id && form}</InlineEditor>
                 </div>
               ))}
             </div>
           )}
         </section>
 
-        <section className="ov-section">
-          <h3 className="ov-section-title">{editing ? "编辑任务" : "新建定时任务"}</h3>
-          {editing && (
-            <button
-              className="text-btn"
-              onClick={() => {
-                setEditing(undefined);
-                setName("");
-                setPrompt("");
-                setWritable(false);
-              }}
-            >
-              取消编辑
-            </button>
-          )}
-          <label className="ov-label">
-            <input type="checkbox" checked={writable} onChange={(e) => setWritable(e.target.checked)} />{" "}
-            允许修改文件和运行命令
-          </label>
-          <form className="ov-card" onSubmit={(event) => void handleCreate(event)}>
-            <div className="ov-field">
-              <label className="ov-label" htmlFor="sched-name">
-                任务名称
-              </label>
-              <input
-                id="sched-name"
-                className="ov-input"
-                type="text"
-                value={name}
-                placeholder="例如 每日依赖安全巡检"
-                autoComplete="off"
-                onChange={(event) => {
-                  setName(event.target.value);
-                  if (formError) setFormError(null);
-                }}
-              />
-            </div>
-
-            <div className="ov-field">
-              <span className="ov-label">目标工作区</span>
-              {workspaces.length === 0 ? (
-                <p className="ov-hint">暂无可选工作区</p>
-              ) : (
-                <div className="ov-chips" role="radiogroup" aria-label="选择工作区">
-                  {workspaces.map((ws) => (
-                    <button
-                      key={ws.path}
-                      type="button"
-                      className={`ov-chip${workspacePath === ws.path ? " is-active" : ""}`}
-                      aria-pressed={workspacePath === ws.path}
-                      onClick={() => setWorkspacePath(ws.path)}
-                    >
-                      {ws.name}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="ov-field">
-              <span className="ov-label">执行频率</span>
-              <div className="ov-seg-wrap" role="tablist" aria-label="选择执行频率">
-                {FREQUENCIES.map((item) => (
-                  <button
-                    key={item.value}
-                    type="button"
-                    role="tab"
-                    className="seg-tab"
-                    aria-selected={frequency === item.value}
-                    onClick={() => setFrequency(item.value)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {frequency === "daily" && (
-              <div className="ov-field">
-                <label className="ov-label" htmlFor="sched-time-daily">
-                  执行时间
-                </label>
-                <div className="ov-chips">
-                  <input
-                    id="sched-time-daily"
-                    className="ov-input tnum"
-                    style={{ width: 132 }}
-                    type="time"
-                    value={timeOfDay}
-                    onChange={(event) => setTimeOfDay(event.target.value || "09:00")}
-                  />
-                  {["09:00", "12:00", "18:00", "22:00"].map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      className={`ov-chip tnum${timeOfDay === preset ? " is-active" : ""}`}
-                      onClick={() => setTimeOfDay(preset)}
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {frequency === "weekly" && (
-              <div className="ov-stack">
-                <div className="ov-field">
-                  <span className="ov-label">星期</span>
-                  <div className="ov-chips">
-                    {WEEKDAYS.map((item) => (
-                      <button
-                        key={item.value}
-                        type="button"
-                        className={`ov-chip${weekday === item.value ? " is-active" : ""}`}
-                        onClick={() => setWeekday(item.value)}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="ov-field">
-                  <label className="ov-label" htmlFor="sched-time-weekly">
-                    执行时间
-                  </label>
-                  <input
-                    id="sched-time-weekly"
-                    className="ov-input tnum"
-                    style={{ width: 132 }}
-                    type="time"
-                    value={timeOfDay}
-                    onChange={(event) => setTimeOfDay(event.target.value || "09:00")}
-                  />
-                </div>
-              </div>
-            )}
-
-            {frequency === "interval" && (
-              <div className="ov-field">
-                <label className="ov-label" htmlFor="sched-interval-min">
-                  间隔时长（分钟）
-                </label>
-                <div className="ov-chips">
-                  <input
-                    id="sched-interval-min"
-                    className="ov-input tnum"
-                    style={{ width: 108 }}
-                    type="number"
-                    min={1}
-                    max={1440}
-                    value={intervalMinutes}
-                    onChange={(event) => setIntervalMinutes(Number(event.target.value) || 1)}
-                  />
-                  {INTERVAL_PRESETS.map((mins) => (
-                    <button
-                      key={mins}
-                      type="button"
-                      className={`ov-chip tnum${intervalMinutes === mins ? " is-active" : ""}`}
-                      onClick={() => setIntervalMinutes(mins)}
-                    >
-                      {mins >= 60 ? `${mins / 60} 小时` : `${mins} 分钟`}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {frequency === "once" && (
-              <div className="ov-grid-2">
-                <div className="ov-field">
-                  <label className="ov-label" htmlFor="sched-once-date">
-                    日期
-                  </label>
-                  <input
-                    id="sched-once-date"
-                    className="ov-input tnum"
-                    type="date"
-                    value={onceDate}
-                    onChange={(event) => setOnceDate(event.target.value || defaultOnceDate())}
-                  />
-                </div>
-                <div className="ov-field">
-                  <label className="ov-label" htmlFor="sched-once-time">
-                    时间
-                  </label>
-                  <input
-                    id="sched-once-time"
-                    className="ov-input tnum"
-                    type="time"
-                    value={timeOfDay}
-                    onChange={(event) => setTimeOfDay(event.target.value || "09:00")}
-                  />
-                </div>
-              </div>
-            )}
-
-            <div className="ov-preview-pill tnum">
-              <IconClock style={{ width: 14, height: 14 }} />
-              <span>{previewText}</span>
-            </div>
-
-            <div className="ov-field">
-              <label className="ov-label" htmlFor="sched-prompt">
-                执行指令
-              </label>
-              <textarea
-                id="sched-prompt"
-                className="ov-textarea"
-                value={prompt}
-                placeholder="输入到点时要自动发送给会话的指令内容"
-                onChange={(event) => {
-                  setPrompt(event.target.value);
-                  if (formError) setFormError(null);
-                }}
-              />
-            </div>
-
-            {formError && <p className="ov-error">{formError}</p>}
-
-            <div className="ov-foot-bar">
-              <button className="text-btn primary" type="submit" disabled={submitting}>
-                <IconPlus />
-                <span>{submitting ? "保存中..." : "保存并启用"}</span>
-              </button>
-            </div>
-          </form>
-        </section>
+        {!editing && form}
       </div>
     </Modal>
   );

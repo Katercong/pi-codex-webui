@@ -17,6 +17,11 @@ export function InlineEditor({ children }: { children: ReactNode }) {
       observer.observe(node);
       return () => observer.disconnect();
     }
+    // Skip the outgoing animation when another editor needs the space immediately.
+    if (node.closest(".modal-body")?.querySelector(".inline-edit")) {
+      height.current = 0;
+      return;
+    }
     if (height.current > 0 && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
       const animation = node.animate([{ height: height.current + "px" }, { height: "0px" }], {
         duration: 170,
