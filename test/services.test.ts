@@ -597,3 +597,13 @@ describe("GitService", () => {
     assert.equal(await fs.readFile(untrackedPath, "utf8"), untrackedContent);
   });
 });
+
+it("失败的助手消息可见且不泄漏原始错误", async () => {
+  const file = path.join(await makeTempDir("failure-"), "chat.jsonl");
+  await fs.writeFile(file, JSON.stringify({type:"message",id:"a",message:{
+    role:"assistant",content:[],stopReason:"error",errorMessage:"403 secret-value"
+  }})+"\n");
+  const { messages } = await readSessionHistory(file, "session");
+  assert.match(JSON.stringify(messages), /模型权限/);
+  assert.doesNotMatch(JSON.stringify(messages), /secret-value/);
+});

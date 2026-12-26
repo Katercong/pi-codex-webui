@@ -644,6 +644,19 @@ export async function readSessionHistory(
           }
         }
 
+        if (msg.stopReason === "error") {
+          const detail = String(msg.errorMessage ?? "");
+          const reason = [
+            [/401|invalid api key/i, "鉴权失败，请检查密钥"],
+            [/403|permission denied/i, "服务商拒绝访问，请检查模型权限"],
+            [/404|route not found|model not found/i, "接口或模型不存在，请检查服务地址和模型"],
+            [/429|rate limit/i, "请求过于频繁，请稍后重试"],
+            [/timeout|timed out/i, "响应超时，请稍后重试"],
+            [/fetch failed|network|econn/i, "网络连接失败，请检查网络"],
+          ] as const;
+          textParts.push((textParts.length ? "\n\n" : "") + "模型请求失败，" +
+            (reason.find(([pattern]) => pattern.test(detail))?.[1] ?? "请检查服务商配置后重试"));
+        }
         const fullText = textParts.join("");
         const { tokens, costUsd } = parseUsageMetrics(msg.usage);
         if (tokens !== null) {
