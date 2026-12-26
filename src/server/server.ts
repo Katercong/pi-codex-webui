@@ -793,6 +793,34 @@ export async function createWebUiServer(
     }
   };
 
+  let piAvailabilityCache: {
+    value: { piAvailable: boolean; piVersion: string | null };
+    expiresAt: number;
+  } | null = null;
+  let piAvailabilityInFlight: Promise<{ piAvailable: boolean; piVersion: string | null }> | null = null;
+
+  const getCachedPiAvailability = (): Promise<{ piAvailable: boolean; piVersion: string | null }> => {
+    const now = Date.now();
+    if (piAvailabilityCache && now < piAvailabilityCache.expiresAt) {
+      return Promise.resolve(piAvailabilityCache.value);
+    }
+    if (piAvailabilityInFlight) {
+      return piAvailabilityInFlight;
+    }
+    piAvailabilityInFlight = checkPiAvailability(options.piBin)
+      .then((value) => {
+        piAvailabilityCache = {
+          value,
+          expiresAt: Date.now() + (value.piAvailable ? 60_000 : 10_000),
+        };
+        return value;
+      })
+      .finally(() => {
+        piAvailabilityInFlight = null;
+      });
+    return piAvailabilityInFlight;
+  };
+
   const handleApiRequest = async (
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -803,7 +831,7 @@ export async function createWebUiServer(
 
     if (method === "GET" && pathname === "/api/health") {
       const [availability, hasConfiguredProvider] = await Promise.all([
-        checkPiAvailability(options.piBin),
+        getCachedPiAvailability(),
         modelsService.hasConfiguredProvider(),
       ]);
       const health: HealthResponse = {

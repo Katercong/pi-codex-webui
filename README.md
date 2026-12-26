@@ -75,14 +75,20 @@ pi --web
 
 - **自动化测试（`pnpm test`）**：12 个测试套件 / **27 项测试全部通过**（0 失败、0 跳过），覆盖 `LfJsonlDecoder`（`U+2028`/`U+2029` 与分片 UTF-8）、请求 ID 乱序关联、自适应 `WorkerPool` 档位/LRU 驱逐/`WORKER_LIMIT_REACHED`、`agent_settled` 状态机、`clear_queue → abort` 交互停止、`lastSeq` 增量重放与快照回退、`PathGuard` 路径与符号链接越界拦截、SVG `sandbox` CSP、`models.json` 原子脱敏读写、`node:sqlite` WAL 索引自动重建、Git Diff/Discard/Undo、RFC 6455 分片帧与鉴权、以及真实 `pi v1.12.0` `--mode rpc` 握手。
 - **浏览器端到端验收**：桌面 `1440×900`（深/浅双主题）与移动端 `390×844` 全交互通过（含 Mock 模式流式 `ProcessPanel` 自动收起、合并 4 档滑块、Lightbox 与 Diff 回滚撤销，以及 Live 生产服务直连 `~/.pi/agent` 真实工作区与脱敏 Provider 列表，0 控制台报错）。
-- **资源基线（Windows Node v24.15.0 空闲独立进程实测）**：`activeWorkerCount = 0`（严格懒启动），`heapUsed = 8.27 MB`，进程总 `RSS = 67.12 MB`；Linux 1GB VPS 环境下的常驻 RSS 压测将在后续部署环节补测。
+- **资源基线与 1GB Linux VPS 实机压测（`aws-vps`：Ubuntu 24.04，909.4 MB RAM，Node `v22.24.0`，`pi 1.11.0`）**：
+  - 零运行时依赖安装包（`213.8 kB` / 23 个文件）`npm install --omit=dev` **1s 内完成**，`node_modules/` 仅含 `pi-codex-webui`。
+  - **并发 HTTP 压测（300 次 / 20 并发）**：**0 失败**，吞吐 **`308.9 req/s`**，延迟 **`p50 = 56.45 ms` / `p95 = 133.71 ms` / `max = 179.91 ms`**（修复前因 `/api/health` 每次拉起 `pi --version` 导致 `p95 = 15.8s` 与 2 次超时；加入 single-flight TTL 缓存后提速 23.4×），SVG `Content-Security-Policy: sandbox` 与 `X-Content-Type-Options: nosniff` 均生效，全程 `activeWorkerCount = 0`。
+  - **20 路并发 WebSocket（2 轮重连）**：全部 `ping/pong` 与订阅正常通过。
+  - **真实 `pi 1.11.0` Worker 治理**：`memoryTier = "low"`、`maxWorkers = 2`；连续触发 3 个会话按预期执行 LRU 驱逐（`1 → 2 → 2`）；`--idle-timeout 10` 后 **`17.5s` 内自动回收至 `0`**；双真实 Worker 并发峰值下宿主机仍剩 **`276.6 MB`** 可用物理内存。
+  - **内存与鉴权**：`heapUsed` 空闲 **`8.76 MB`** / 压测后 **`11.48 MB`**；Node v22 V8 `VmRSS` 空闲 **`64.41 MB`** / 峰值 **`79.09 MB`**（换页稳态可回落至 `38.5–41.6 MB`）；非回环 `--host 0.0.0.0` 未带令牌返回 `401`、带 Bearer Token 返回 `200`。
+  - **Windows 本地空闲基线（Node `v24.15.0`）**：`activeWorkerCount = 0`，`heapUsed = 8.27 MB`，`RSS = 67.12 MB`。
 
 ## 开发里程碑
 
 - **M1**：✅ 工程骨架、共享契约、`src/server/` 核心后端（LF 分帧 Client、自适应 Worker Pool、SQLite 索引、HTTP+RFC 6455 WS 服务）与单元/集成测试
 - **M2**：✅ Codex 风格前端壳与核心对话流（双主题、三栏浮层卡片、统一 `ProcessPanel` 自动收起、Composer、Steer/Queue、Stop、断线续接）
 - **M3**：✅ 完整 `pi` 生态特性与右侧 Diff / 文件图片预览（Extension UI 四形态、Fork、`@`/`/`/图片、Compact、Model 管理器、Git Diff + 全屏 Lightbox）
-- **M4**：✅ 双入口预编译打包（`bin/pi-codex-webui.mjs` 与 `index.ts` `pi --web`）与本机 `pi v1.12.0` Live 联调验收（待补 Linux 1GB VPS 实机压测与 npm 发布）
+- **M4**：✅ 双入口预编译打包（`bin/pi-codex-webui.mjs` 与 `index.ts` `pi --web`）、零运行时依赖包验证、本机 `pi v1.12.0` Live 联调及真实 909 MB Linux VPS 全量压测通过（待完成 npm 登录发布）
 
 ## 文档与协议
 
