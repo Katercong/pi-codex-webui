@@ -649,6 +649,13 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       }
       const res = await workerPool.sendCommand(sessionId, command, payload);
       if (res.success) {
+        if (command === "set_thinking_level" || command === "set_model") {
+          const state = await workerPool.sendCommand(sessionId, "get_state");
+          const level = (state.data as { thinkingLevel?: string } | undefined)?.thinkingLevel;
+          if (state.success && typeof level === "string") {
+            res.data = { ...(res.data as object), thinkingLevel: level };
+          } else if (command === "set_thinking_level") throw Error("无法确认思考强度");
+        }
         conn.sendJson({
           type: "commandResult",
           requestId,
@@ -1060,7 +1067,10 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
           history.cwd = session.cwd;
         }
         const snapshot = workerPool.getSnapshot(sessionId);
-        if (snapshot && snapshot.pendingUiRequests.length > 0) {
+        if (snapshot) {
+          if (snapshot.thinkingLevel) history.thinkingLevel = snapshot.thinkingLevel;
+          const liveModel = snapshot.model as { id?: string } | null;
+          if (liveModel?.id) history.model = liveModel.id;
           sendJson(res, 200, {
             ...history,
             pendingUiRequests: snapshot.pendingUiRequests,

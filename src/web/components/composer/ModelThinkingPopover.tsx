@@ -23,7 +23,8 @@ const THINKING_STEPS: { level: ThinkingLevel; label: string }[] = [
   { level: "high", label: "深度" },
 ];
 
-const TICK_RATIOS = [0.25, 0.5, 0.75];
+const TICK_RATIOS = THINKING_STEPS.map((_, i) => i / (THINKING_STEPS.length - 1));
+const position = (ratio: number) => `calc(16px + (100% - 32px) * ${ratio})`;
 
 function formatContextWindow(tokens: number | null): string | null {
   if (!tokens || tokens <= 0) return null;
@@ -80,8 +81,8 @@ export function ModelThinkingPopover({
     const rail = railRef.current;
     if (!rail) return 0;
     const rect = rail.getBoundingClientRect();
-    const usable = Math.max(1, rect.width - 26);
-    const raw = (clientX - (rect.left + 13)) / usable;
+    const usable = Math.max(1, rect.width - 32);
+    const raw = (clientX - (rect.left + 16)) / usable;
     return Math.max(0, Math.min(1, raw));
   }, []);
 
@@ -99,19 +100,20 @@ export function ModelThinkingPopover({
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!reasoningSupported) return;
     event.preventDefault();
-    event.currentTarget.focus();
+    if (!event.isPrimary || event.button !== 0) return;
+    event.currentTarget.focus({ preventScroll: true });
     event.currentTarget.setPointerCapture(event.pointerId);
     setIsDragging(true);
     setDragRatio(computeRatioFromClientX(event.clientX));
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (!isDragging || !reasoningSupported) return;
+    if (!event.isPrimary || !isDragging || !reasoningSupported) return;
     setDragRatio(computeRatioFromClientX(event.clientX));
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
-    if (!isDragging) return;
+    if (!event.isPrimary || !isDragging) return;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
@@ -122,7 +124,7 @@ export function ModelThinkingPopover({
   };
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
-    if (!isDragging) return;
+    if (!event.isPrimary || !isDragging) return;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId);
     }
@@ -149,8 +151,8 @@ export function ModelThinkingPopover({
     }
   };
 
-  const thumbLeft = `calc(13px + (100% - 26px) * ${displayRatio})`;
-  const fillWidth = displayRatio <= 0 ? "0px" : `calc(13px + (100% - 26px) * ${displayRatio})`;
+  const thumbLeft = position(displayRatio);
+  const fillWidth = thumbLeft;
 
   return (
     <div
@@ -167,7 +169,9 @@ export function ModelThinkingPopover({
               onClick={() => setView("models")}
               title="切换模型"
             >
-              <span className="mt-model-switch-label">{activeModel?.name ?? activeModelId ?? "选择模型"}</span>
+              <span className="mt-model-switch-label">
+                {activeModel?.name ?? activeModelId ?? "选择模型"}
+              </span>
               <IconChevronRight width={14} height={14} />
             </button>
           </div>
@@ -197,6 +201,7 @@ export function ModelThinkingPopover({
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerCancel}
+              onLostPointerCapture={handlePointerCancel}
               onKeyDown={handleSliderKeyDown}
             >
               <div className="effort-track">
@@ -204,8 +209,8 @@ export function ModelThinkingPopover({
                 {TICK_RATIOS.map((ratio) => (
                   <span
                     key={ratio}
-                    className="effort-tick"
-                    style={{ left: `${ratio * 100}%` }}
+                    className={ratio <= displayRatio ? "effort-tick passed" : "effort-tick"}
+                    style={{ left: position(ratio) }}
                     aria-hidden="true"
                   />
                 ))}
@@ -220,6 +225,7 @@ export function ModelThinkingPopover({
                   <button
                     key={step.level}
                     type="button"
+                    style={{ left: position(TICK_RATIOS[index]) }}
                     className={`effort-step-btn${isSelected ? " is-active" : ""}`}
                     disabled={!reasoningSupported}
                     onClick={() => onSelectThinking(step.level)}

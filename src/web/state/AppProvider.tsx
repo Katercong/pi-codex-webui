@@ -393,6 +393,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [pushToast]);
 
   const queued = useRef(new Map<string, { sessionId: string; text: string; files: PendingAttachment[] }>());
+  const latestLevel = useRef(new Map<string, string>());
   const modelRequests = useRef(new Map<string, { model?: string; level?: ThinkingLevel }>());
   const drafts = useRef(new Map<string, { text: string; files: PendingAttachment[] }>());
   const previousId = useRef<string | null>(null);
@@ -433,7 +434,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ),
           ];
         });
-        if (h.thinkingLevel) setActiveThinkingLevel(h.thinkingLevel);
+        if (h.thinkingLevel && !latestLevel.current.has(id)) setActiveThinkingLevel(h.thinkingLevel);
         if (h.model) setActiveModelId(h.model);
         setPendingUi((h as typeof h & { pendingUiRequests?: ExtensionUiRequest[] }).pendingUiRequests ?? []);
       } catch {
@@ -455,6 +456,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const draft = activeSessionId ? drafts.current.get(activeSessionId) : null;
     setComposerText(draft?.text ?? "");
     setComposerAttachments(draft?.files ?? []);
+    setActiveThinkingLevel(activeSessionRef.current?.lastThinkingLevel ?? "medium");
     setActiveModelId(activeSessionRef.current?.lastModel ?? null);
     setStreamingStatus(activeSessionRef.current?.workerStatus ?? null);
     if (!transport || !activeSessionId) return;
@@ -478,6 +480,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         queued.current.delete(key);
       }
+      latestLevel.current.clear();
+      modelRequests.current.clear();
       for (const item of pending.current.values())
         if (item.bubble.delivery === "pending") item.bubble = { ...item.bubble, delivery: "unknown" };
       setMessagesState((ms) =>
@@ -534,12 +538,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (message.error?.code === "WORKER_LIMIT_REACHED") window.dispatchEvent(new Event("workerLimit"));
         const change = modelRequests.current.get(message.requestId);
         modelRequests.current.delete(message.requestId);
+        if (change?.level) {
+          if (latestLevel.current.get(message.sessionId) !== message.requestId) return;
+          latestLevel.current.delete(message.sessionId);
+          if (!message.success && message.sessionId === activeSessionId) {
+            setActiveThinkingLevel(activeSessionRef.current?.lastThinkingLevel ?? "medium");
+            void refreshActiveHistory(message.sessionId);
+          }
+        }
         if (change && message.success && message.sessionId === activeSessionId) {
           if (change.model) {
             setActiveModelId(change.model);
             pushToast("已切换模型");
           }
-          if (change.level) setActiveThinkingLevel(change.level);
+          const actual = (message.data as { thinkingLevel?: string } | undefined)?.thinkingLevel;
+          if (actual && !latestLevel.current.has(message.sessionId)) {
+            setActiveThinkingLevel(actual);
+            if (change.level && actual !== change.level) pushToast("模型已自动调整思考强度", "warn");
+          }
         }
         const item = pending.current.get(message.requestId);
         if (item) {
@@ -599,7 +615,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         void refreshActiveHistory(message.sessionId);
         setQueue(mergeQueueState(message.queue.steering, message.queue.followUp));
         setStreamingStatus(message.isStreaming ? "running" : message.status);
-        if (message.thinkingLevel) setActiveThinkingLevel(message.thinkingLevel);
+        if (message.thinkingLevel && !latestLevel.current.has(message.sessionId))
+          setActiveThinkingLevel(message.thinkingLevel);
         return;
       }
       if (message.type === "rpcEvent") {
@@ -1112,6 +1129,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (level: ThinkingLevel) => {
       if (!transport || !activeSession) return;
       const requestId = nextRequestId();
+      if (connectionState !== "connected") {
+        pushToast("连接中断，请重新连接", "warn");
+        return;
+      }
+      latestLevel.current.set(activeSession.id, requestId);
+      setActiveThinkingLevel(level);
       modelRequests.current.set(requestId, { level });
       transport.send({
         type: "setThinkingLevel",
@@ -1120,7 +1143,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         level,
       });
     },
-    [transport, activeSession],
+    [transport, activeSession, connectionState, pushToast],
   );
 
   /* ------------------------------ Git 与文件 ------------------------------ */
