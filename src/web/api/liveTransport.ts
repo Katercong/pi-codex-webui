@@ -67,7 +67,7 @@ export class LiveTransport implements CodexTransport {
     this.baseUrl = (options.baseUrl ?? "").replace(/\/$/, "");
     this.token = options.token ?? readTokenFromLocation();
     this.socketImpl = options.WebSocketImpl ?? WebSocket;
-    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   getMode(): "live" {

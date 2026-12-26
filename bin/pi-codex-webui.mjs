@@ -10,7 +10,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -140,7 +140,7 @@ async function main() {
     return;
   }
 
-  const { createWebUiServer } = await import(serverEntry);
+  const { createWebUiServer } = await import(pathToFileURL(serverEntry).href);
   const started = await createWebUiServer({
     host: opts.host,
     port: opts.port,
