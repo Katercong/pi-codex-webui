@@ -659,7 +659,7 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - WebUI 模式下通过 `pi --mode rpc` 原生 `ctx.ui.input` 的 `placeholder` 传输带前缀 `__pi_webui_ask_question_v1__:` 的 JSON 信封（上限 `64 KB`）；`WorkerPool` 的 `normalizePendingUiRequest` 解码后填充 `kind: "askQuestion"` 与 `askQuestion` 并清空原始 `placeholder`，同步应用于 `threadSnapshot.pendingUiRequests` 与广播 `rpcEvent`。纯终端 CLI 环境自动回退为逐题 `ctx.ui.select` / `ctx.ui.input`。
   - **可重放完成事件**：`WorkerPool.sendExtensionUiResponse` 在确实移除对应 `pendingUiRequests` 项后追加并广播幂等同步事件 `{ type: "extension_ui_resolved", id }`（递增 `seq` 并写入环形缓冲），确保断线重连 `replay` 与多标签页不会重新弹出已回答的问答卡或确认框。
   - 前端在输入框正上方内联渲染 `AskQuestionCard`（不遮挡历史对话、不弹出 `ExtensionUiModal`、零额外 `[role="timer"]`），支持多题进度、推荐徽标、单/多选、「其他」自定义输入、非编辑态快捷键与 `Map` 原型键安全草稿索引。提交回传 JSON 字符串 `{ answers: AskQuestionAnswer[] }`，取消回传 `{ cancelled: true }`。
-- **`/grill-me` 命令**：扩展注册 `grill-me` 斜杠命令（前端 `SlashCommandPopover` 内建预置并按名称去重，冷启动新会话立即可见），引导 Agent 先只读查代码再逐分支调用 `ask_question` 对齐设计方案。
+- **`/grill-me` 命令**：扩展注册 `grill-me` 斜杠命令（前端 `SlashCommandPopover` 内建预置并按名称去重，冷启动新会话立即可见），引导 Agent 先只读查代码再逐分支调用 `ask_question` 对齐设计方案。`v0.11.1` 起用户消息仅保留简洁的 `/grill-me` 或 `/grill-me <主题>`（单轮投递、无残留队列状态），内部访谈指令通过无状态 `context` 钩子在发往模型前于内存副本中展开，不写入磁盘 JSONL、不出现在前端对话栏中。
 - **轻量联网工具与搜索配置（`src/server/web-tools-core.ts`、`src/server/web-search-config.ts`）**：
   - `web_fetch`：基于 Node 原生 `fetch`，内置 SSRF 校验（拦截本机、内网、链路本地、保留段、IPv4-mapped IPv6 及 DNS 解析命中受限地址，最多 `5` 跳 `redirect: "manual"` 逐跳复检）、`15s` 超时、`2 MB` 流式读取硬上限、HTML 转干净 Markdown（剥离噪声标签并解码实体）与 `maxChars`（默认 `16000`，范围 `1000..40000`）截断。
   - `web_search`：支持 `"auto" | "duckduckgo" | "tavily" | "brave" | "searxng"`（默认 `"auto"`，按 `tavily` → `brave` → `searxng` → `duckduckgo` 优先选择；DuckDuckGo 支持 HTML/Lite 免 Key 解析与 `uddg=` 链接解包）。

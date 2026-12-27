@@ -14,6 +14,8 @@ import {
   parseAskQuestionResponse,
 } from "../src/server/ask-question-core.js";
 import { PiRpcClient, type RpcResponse } from "../src/server/rpc-client.js";
+import { readSessionHistory, readSessionIndexEntry } from "../src/server/session-reader.js";
+import registerWebUiTools, { expandGrillMeUserMessages } from "../src/server/webui-tools-extension.js";
 import { createWebUiServer } from "../src/server/server.js";
 import {
   clearWebSearchConfigCache,
@@ -60,6 +62,94 @@ class FakeRpcClient extends EventEmitter implements PiRpcClientLike {
     this.alive = false;
   }
 }
+
+describe("/grill-me", () => {
+  for (const idle of [true, false]) {
+    it(`sends only one compact user message when idle=${idle}`, async () => {
+      type Api = Parameters<typeof registerWebUiTools>[0];
+      const commands = new Map<string, Parameters<Api["registerCommand"]>[1]>();
+      const calls: unknown[] = [];
+      let context: Parameters<Api["on"]>[1] | undefined;
+      registerWebUiTools({
+        registerTool() {},
+        registerCommand(name, command) {
+          commands.set(name, command);
+        },
+        on(name, handler) {
+          assert.equal(name, "context");
+          context = handler;
+        },
+        sendUserMessage(content, options) {
+          calls.push(["user", content, options]);
+        },
+      });
+      const command = commands.get("grill-me");
+      assert.ok(command);
+      const topic = idle ? "权限设计" : "";
+      await command.handler(`  ${topic}  `, { isIdle: () => idle });
+      const displayText = idle ? "/grill-me 权限设计" : "/grill-me";
+      assert.deepEqual(calls, [[
+        "user",
+        displayText,
+        idle ? { expandPromptTemplates: false } : { deliverAs: "followUp", expandPromptTemplates: false },
+      ]]);
+      assert.ok(context);
+      assert.equal(context({ messages: [{ role: "user", content: "你好" }] }), undefined);
+      const result = context({ messages: [{ role: "user", content: displayText }] });
+      assert.match(String(result?.messages[0]?.content), /^请进入 \/grill-me 深度访谈模式/);
+    });
+  }
+
+  it("expands only the first text block or string without mutating history", () => {
+    const image = { type: "image", data: "abc" };
+    const tail = { type: "text", text: "补充" };
+    const messages = [
+      { role: "user", content: "/grill-me 权限设计" },
+      { role: "user", content: [image, { type: "text", text: "/grill-me\n权限设计" }, tail] },
+    ];
+    const original = structuredClone(messages);
+    const result = expandGrillMeUserMessages(messages);
+    assert.equal(result.changed, true);
+    assert.deepEqual(messages, original);
+    const prompt = result.messages[0]?.content;
+    assert.ok(typeof prompt === "string");
+    assert.match(prompt, /^请进入 \/grill-me 深度访谈模式/);
+    assert.ok(prompt.includes("本次讨论主题：权限设计"));
+    assert.deepEqual(result.messages[1]?.content, [image, { type: "text", text: prompt }, tail]);
+    assert.deepEqual(expandGrillMeUserMessages(result.messages), { changed: false, messages: result.messages });
+  });
+
+  it("leaves unrelated and already expanded messages alone", () => {
+    const messages = [
+      { role: "user", content: "你好" },
+      { role: "user", content: "/grill-mefoo" },
+      { role: "assistant", content: "/grill-me" },
+      { role: "user", content: "/grill-me 请进入 /grill-me 深度访谈模式" },
+    ];
+    assert.deepEqual(expandGrillMeUserMessages(messages), { changed: false, messages });
+  });
+
+  it("excludes hidden interview messages from history and search", async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "grill-me-"));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "session.jsonl");
+    const content = "请进入 /grill-me 深度访谈模式";
+    const hidden = { customType: "webui-grill-me", display: false, content };
+    const text = "/grill-me 权限设计";
+    const entries = [
+      { type: "session", id: "session", version: 3, cwd: dir },
+      { type: "custom_message", id: "a", parentId: null, ...hidden },
+      { type: "message", id: "b", parentId: "a", message: { role: "custom", ...hidden } },
+      { type: "message", id: "c", parentId: "b", message: { role: "user", content: text } },
+    ];
+    await fs.writeFile(file, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+    const history = await readSessionHistory(file);
+    assert.deepEqual(history.messages.map(({ role }) => role), ["user"]);
+    assert.equal(history.messages[0]?.role === "user" && history.messages[0].text, text);
+    assert.ok(!JSON.stringify(history).includes(content));
+    assert.equal((await readSessionIndexEntry(file))?.searchText, text);
+  });
+});
 
 describe("ask-question-core", () => {
   it("normalizes options, strips recommended prefix, and round-trips envelope", () => {

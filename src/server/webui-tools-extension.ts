@@ -56,9 +56,14 @@ interface PiExtensionApi {
       handler(args: string, ctx: PiToolContext): Promise<void>;
     },
   ): void;
+  on(
+    name: "context",
+    handler: (event: { messages: Array<{ role?: string; content?: unknown }> }) =>
+      { messages: Array<{ role?: string; content?: unknown }> } | undefined,
+  ): void;
   sendUserMessage(
     content: string,
-    options?: { deliverAs?: "steer" | "followUp" },
+    options?: { deliverAs?: "steer" | "followUp"; expandPromptTemplates?: boolean },
   ): void;
 }
 
@@ -75,6 +80,32 @@ const GRILL_ME_PROMPT_TEMPLATE = (topic: string) =>
     "3. 根据我的回答继续推进下一个存在依赖关系的决策分支，直到所有关键需求、架构边界与验收标准都达成共识。",
     "4. 全部对齐后，输出一份简洁清晰的设计方案汇总，并询问我是否开始实施。",
   ].join("\n");
+
+export function expandGrillMeUserMessages<T extends { role?: string; content?: unknown }>(
+  messages: T[],
+): { changed: boolean; messages: T[] } {
+  let changed = false;
+  const expanded = messages.map((message) => {
+    if (message.role !== "user") return message;
+    const { content } = message;
+    const blocks = Array.isArray(content) ? content : undefined;
+    const index = blocks?.findIndex((block) => block?.type === "text") ?? -1;
+    const text = blocks ? blocks[index]?.text : content;
+    if (
+      typeof text !== "string" ||
+      !(text === "/grill-me" || text.startsWith("/grill-me ") || text.startsWith("/grill-me\n")) ||
+      text.includes("请进入 /grill-me 深度访谈模式")
+    ) return message;
+
+    const prompt = GRILL_ME_PROMPT_TEMPLATE(text.slice("/grill-me".length).trim());
+    changed = true;
+    if (!blocks) return { ...message, content: prompt };
+    const copy = blocks.slice();
+    copy[index] = { ...blocks[index], text: prompt };
+    return { ...message, content: copy };
+  });
+  return { changed, messages: changed ? expanded : messages };
+}
 
 async function runAskQuestionCliFallback(
   payload: ReturnType<typeof normalizeAskQuestionInput>,
@@ -165,6 +196,11 @@ async function runAskQuestionCliFallback(
 }
 
 export default function registerWebUiTools(pi: PiExtensionApi): void {
+  pi.on("context", (event) => {
+    const res = expandGrillMeUserMessages(event.messages);
+    return res.changed ? { messages: res.messages } : undefined;
+  });
+
   pi.registerTool({
     name: "ask_question",
     label: "结构化提问",
@@ -382,9 +418,12 @@ export default function registerWebUiTools(pi: PiExtensionApi): void {
     description: "深度访谈对齐方案：先查代码再逐分支用问答卡提问并给出推荐项",
     async handler(args, ctx) {
       const topic = args.trim();
-      const prompt = GRILL_ME_PROMPT_TEMPLATE(topic);
-      const idle = typeof ctx.isIdle === "function" ? ctx.isIdle() : true;
-      pi.sendUserMessage(prompt, idle ? undefined : { deliverAs: "followUp" });
+      const displayText = topic ? `/grill-me ${topic}` : "/grill-me";
+      const idle = ctx.isIdle?.() ?? true;
+      pi.sendUserMessage(
+        displayText,
+        idle ? { expandPromptTemplates: false } : { deliverAs: "followUp", expandPromptTemplates: false },
+      );
     },
   });
 }

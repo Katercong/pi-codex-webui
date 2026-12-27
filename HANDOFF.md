@@ -1,4 +1,4 @@
-# v0.11.0 开发交接
+# v0.11.1 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,11 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览与灯箱 A/B 对比、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **隐藏 `/grill-me` 内部引导提示词（v0.11.1，由 Codex CLI 修复与审查）**：
+  - `src/server/webui-tools-extension.ts`：导出纯函数 `expandGrillMeUserMessages`，改用无状态 `context` 钩子在发往模型前于内存副本中展开 `/grill-me` 访谈指令（支持字符串与含图片数组消息，幂等且不修改原记录）；`/grill-me` 命令在空闲与流式态均仅调用一次 `pi.sendUserMessage(displayText, { expandPromptTemplates: false, ... })`，彻底消除前端大段内部提示词气泡以及双消息入队竞态/残留 `nextTurn` 问题。
+  - `test/ask-question-and-web.test.ts`：补充 5 项 `/grill-me` 回归单测，覆盖空闲/流式单次投递、数组消息展开、幂等性、不修改原输入、普通消息保护以及历史/搜索隔离。
+  - 验证：`typecheck`、`build`、**103/103** 单测与 `browser-ask-web.mjs` 双视口通过。
 
 - **结构化问答卡 `ask_question`、`/grill-me` 与轻量联网工具（v0.11.0）**：
   - 在 `AGENTS.md` §1.1 明确「后端优先 Codex CLI、前端优先 Gemini」协作分工规范。
