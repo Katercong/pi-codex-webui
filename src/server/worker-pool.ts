@@ -879,7 +879,8 @@ export class WorkerPool extends EventEmitter {
           break;
         }
         case "text_end": {
-          const content = typeof sub.content === "string" ? sub.content : "";
+          if (typeof sub.content !== "string" || !sub.content.length) break;
+          const content = sub.content;
           partial.blocks[idx] = { type: "text", text: content };
           partial.text = this.joinBlocksText(partial.blocks, "text", "text");
           break;
@@ -897,7 +898,8 @@ export class WorkerPool extends EventEmitter {
           break;
         }
         case "thinking_end": {
-          const content = typeof sub.content === "string" ? sub.content : "";
+          if (typeof sub.content !== "string" || !sub.content.length) break;
+          const content = sub.content;
           partial.blocks[idx] = { type: "thinking", thinking: content };
           partial.thinking = this.joinBlocksText(partial.blocks, "thinking", "thinking");
           break;

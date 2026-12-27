@@ -204,7 +204,11 @@ export const ProcessPanel = memo(function ProcessPanel({
                   <Thinking text={part.thinking} live={part.phase === "thinking" && part.isStreaming} />
                 )}
                 {(part !== message || part.phase === "tools" || preamble) && (
-                  <MarkdownRenderer text={part.text} codeBlocks={part.codeBlocks} />
+                  <MarkdownRenderer
+                    text={part.text}
+                    codeBlocks={part.codeBlocks}
+                    isStreaming={part.isStreaming && part.phase === "answering"}
+                  />
                 )}
                 {part !== message &&
                   part.images.map((asset, i) => (

@@ -88,6 +88,17 @@ function resultText(result: unknown) {
       ? r.content.map((c) => c.text ?? "").join("\n")
       : "";
 }
+function assistantIndex(ms: ChatMessage[], targetId: string | null, toolCallId?: string) {
+  let last = -1;
+  for (let i = ms.length - 1; i >= 0; i--) {
+    const m = ms[i];
+    if (m.role !== "assistant") continue;
+    if (last < 0) last = i;
+    if (m.id === targetId || (toolCallId && m.tools.some((t) => t.toolCallId === toolCallId))) return i;
+  }
+  return last;
+}
+
 function emptyReply(): Extract<ChatMessage, { role: "assistant" }> {
   return {
     id: crypto.randomUUID(),
@@ -188,6 +199,7 @@ export interface AppState {
 
   /* 消息与流式状态 */
   messages: ChatMessage[];
+  isLiveReveal: (id: string) => boolean;
   setMessages: (updater: (prev: ChatMessage[]) => ChatMessage[]) => void;
   patchStreamingMessage: (messageId: string, patch: (message: ChatMessage) => ChatMessage) => void;
   processUi: ProcessUiMap;
@@ -326,7 +338,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [messages, setMessagesState] = useState<ChatMessage[]>([]);
+  const [messages, publishMessages] = useState<ChatMessage[]>([]);
+  // WebSocket events can arrive in the same React batch. Keep their order before rendering.
+  const messagesRef = useRef(messages);
+  const setMessagesState = useCallback((update: ChatMessage[] | ((ms: ChatMessage[]) => ChatMessage[])) => {
+    const next = typeof update === "function" ? update(messagesRef.current) : update;
+    messagesRef.current = next;
+    publishMessages(next);
+  }, []);
+  const liveRevealIdsRef = useRef(new Set<string>());
+  const isLiveReveal = useCallback((id: string) => liveRevealIdsRef.current.has(id), []);
   const [processUi, setProcessUi] = useState<ProcessUiMap>({});
   const [streamingStatus, setStreamingStatus] = useState<WorkerStatus | null>(null);
   const [runStage, setRunStage] = useState<RunStage | null>(null);
@@ -338,6 +359,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const runStartBySessionRef = useRef(new Map<string, number>());
 
   const setSessionRun = useCallback((sessionId: string, stage: RunStage, ensureStart = true) => {
+    if (
+      stage === runStageBySessionRef.current.get(sessionId) &&
+      activeSessionRef.current?.id === sessionId &&
+      runStartBySessionRef.current.has(sessionId)
+    ) return;
     runStageBySessionRef.current.set(sessionId, stage);
     if (ensureStart && !runStartBySessionRef.current.has(sessionId)) {
       runStartBySessionRef.current.set(sessionId, performance.now());
@@ -532,10 +558,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
           } else restored.push(item.bubble);
         }
         setMessagesState((ms) => {
-          const partial = ms.filter((m) => m.role === "assistant" && m.isStreaming);
-          if (!partial.length) return restored;
+          // Match the final reply within each user turn, even if history folds tool steps.
+          const localTurns = new Map<number, ChatMessage>();
+          const prompts: string[] = [];
+          for (const m of ms) {
+            if (m.role === "user") prompts.push(m.text);
+            if (m.role === "assistant") localTurns.set(prompts.length, m);
+          }
+          let turn = 0;
+          let samePrompt = true;
+          const matched = new Set<string>();
+          const merged = restored.map((m, i) => {
+            if (m.role === "user") samePrompt = prompts[turn++] === m.text;
+            if (!samePrompt || m.role !== "assistant" || restored[i + 1]?.role === "assistant") return m;
+            const local = localTurns.get(turn);
+            if (local?.role !== "assistant" || !isLiveReveal(local.id) || !local.text ||
+                !m.text.startsWith(local.text)) return m;
+            matched.add(local.id);
+            return { ...m, id: local.id, isStreaming: local.isStreaming, phase: local.phase };
+          });
+          const partial = ms.filter((m) => m.role === "assistant" && m.isStreaming && !matched.has(m.id));
+          if (!partial.length) return merged;
           return [
-            ...restored,
+            ...merged,
             ...partial.filter(
               (p) =>
                 p.role === "assistant" &&
@@ -582,6 +627,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, []);
   useEffect(() => {
+    liveRevealIdsRef.current.clear();
     setMessagesState([]);
     setQueue([]);
     setPendingUi([]);
@@ -646,15 +692,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!pendingDelta) return;
       const { field, targetId, delta } = pendingDelta;
       pendingDelta = null;
+      const stage = field === "thinking_delta" ? "thinking" : field === "text_delta" ? "answering" : "tools";
+      if (activeSessionId && runStageBySessionRef.current.get(activeSessionId) !== stage) {
+        setSessionRun(activeSessionId, stage);
+      }
       setMessagesState((prev) => {
-        const idx = targetId
-          ? prev.findIndex((item) => item.id === targetId && item.role === "assistant")
-          : (() => {
-              for (let i = prev.length - 1; i >= 0; i -= 1) {
-                if (prev[i].role === "assistant") return i;
-              }
-              return -1;
-            })();
+        const idx = assistantIndex(prev, targetId);
         if (idx === -1) return prev;
         const current = prev[idx];
         if (current.role !== "assistant") return prev;
@@ -669,11 +712,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
             : field === "text_delta"
               ? { ...current, text: current.text + delta, phase: "answering" as const, isStreaming: true }
               : { ...current, phase: "tools" as const, isStreaming: true };
-        if (activeSessionId) {
-          if (field === "thinking_delta") setSessionRun(activeSessionId, "thinking", true);
-          else if (field === "text_delta") setSessionRun(activeSessionId, "answering", true);
-          else setSessionRun(activeSessionId, "tools", true);
-        }
         const copy = prev.slice();
         copy[idx] = next;
         return copy;
@@ -794,14 +832,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const curStage = runStageBySessionRef.current.get(message.sessionId);
           if (disposition === "handled") {
             if (curStage === "connecting" || curStage === "starting" || !curStage) {
-              setMessagesState((ms) => {
-                const hasLiveAssistant = ms.some((m) => m.role === "assistant" && m.isStreaming);
-                if (!hasLiveAssistant) {
-                  clearSessionRun(message.sessionId);
-                  setStreamingStatus("idle");
-                }
-                return ms;
-              });
+              if (!messagesRef.current.some((m) => m.role === "assistant" && m.isStreaming)) {
+                clearSessionRun(message.sessionId);
+                setStreamingStatus("idle");
+              }
             }
           } else if (curStage === "connecting" || curStage === "starting") {
             setSessionRun(message.sessionId, "waiting", true);
@@ -914,6 +948,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               }
             }
             const reply = emptyReply();
+            liveRevealIdsRef.current.add(reply.id);
             reply.model = m.model ?? null;
             reply.provider = m.provider ?? null;
             setMessagesState((ms) => [...ms, reply]);
@@ -1007,6 +1042,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const targetId = typeof event.messageId === "string" ? event.messageId : null;
           const field = update.field ?? update.type;
           const delta = typeof update.delta === "string" ? update.delta : "";
+          if (field === "text_end") {
+            flush();
+            const content = update.content;
+            if (typeof content !== "string" || !content.length) return;
+            const ms = messagesRef.current;
+            const idx = assistantIndex(ms, targetId);
+            const current = ms[idx];
+            if (current?.role !== "assistant" || current.text.startsWith(content)) return;
+            const next = ms.slice();
+            next[idx] = { ...current, text: content, phase: "answering" };
+            setMessagesState(next);
+            setSessionRun(message.sessionId, "answering");
+            return;
+          }
           if (!delta && field !== "toolcall_start") return;
           if (field !== "text_delta" && field !== "thinking_delta" && field !== "toolcall_start") return;
           if (pendingDelta && (pendingDelta.field !== field || pendingDelta.targetId !== targetId)) flush();
@@ -1021,15 +1070,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
           const args = (event.args as Record<string, unknown> | undefined) ?? {};
           if (!toolCallId) return;
-          setSessionRun(message.sessionId, "tools", true);
+          setSessionRun(message.sessionId, "tools");
           setMessagesState((prev) => {
-            let idx = -1;
-            for (let i = prev.length - 1; i >= 0; i -= 1) {
-              if (prev[i].role === "assistant") {
-                idx = i;
-                break;
-              }
-            }
+            const idx = assistantIndex(prev, null, toolCallId);
             if (idx === -1) return prev;
             const current = prev[idx];
             if (current.role !== "assistant") return prev;
@@ -1063,15 +1106,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : "";
           const partial = typeof event.partial === "string" ? event.partial : resultText(event.partialResult);
           if (!toolCallId) return;
-          setSessionRun(message.sessionId, "tools", true);
           setMessagesState((prev) => {
-            let idx = -1;
-            for (let i = prev.length - 1; i >= 0; i -= 1) {
-              if (prev[i].role === "assistant") {
-                idx = i;
-                break;
-              }
-            }
+            const idx = assistantIndex(prev, null, toolCallId);
             if (idx === -1) return prev;
             const current = prev[idx];
             if (current.role !== "assistant") return prev;
@@ -1090,15 +1126,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const isError = Boolean(event.isError);
           const durationMs = typeof event.durationMs === "number" ? event.durationMs : null;
           if (!toolCallId) return;
-          setSessionRun(message.sessionId, "tools", true);
           setMessagesState((prev) => {
-            let idx = -1;
-            for (let i = prev.length - 1; i >= 0; i -= 1) {
-              if (prev[i].role === "assistant") {
-                idx = i;
-                break;
-              }
-            }
+            const idx = assistantIndex(prev, null, toolCallId);
             if (idx === -1) return prev;
             const current = prev[idx];
             if (current.role !== "assistant") return prev;
@@ -1115,10 +1144,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
             };
             const copy = prev.slice();
             copy[idx] = { ...current, tools: nextTools };
-            const stillRunning = nextTools.some((t) => t.status === "running");
-            if (!stillRunning) setSessionRun(message.sessionId, "waiting", true);
             return copy;
           });
+          const latest = messagesRef.current;
+          const owner = assistantIndex(latest, null, toolCallId);
+          const current = latest[owner];
+          if (current?.role === "assistant" && current.tools.some((t) => t.toolCallId === toolCallId) &&
+              runStageBySessionRef.current.get(message.sessionId) === "tools") {
+            const stillRunning = latest.some((m) =>
+              m.role === "assistant" && m.tools.some((t) => t.status === "running"),
+            );
+            if (!stillRunning) setSessionRun(message.sessionId, "waiting");
+          }
           return;
         }
         if (event.type === "agent_settled") {
@@ -1145,7 +1182,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (text && text !== "连接已恢复") {
           pushToast(text, message.error.code === "WORKER_LIMIT_REACHED" ? "err" : "warn");
           const errSessionId = activeSessionId;
-          if (errSessionId && errSessionId === activeSessionId) {
+          if (errSessionId && ["INTERNAL_ERROR", "WORKER_LIMIT_REACHED", "PI_UNAVAILABLE", "TIMEOUT", "ABORTED"]
+            .includes(message.error.code)) {
             const hasActiveRun =
               runStageBySessionRef.current.has(errSessionId) ||
               Array.from(pending.current.values()).some(
@@ -1794,6 +1832,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       addWorkspace,
       removeWorkspace,
 
+      isLiveReveal,
       messages: previousId.current === activeSessionId ? messages : [],
       setMessages,
       patchStreamingMessage,

@@ -45,10 +45,30 @@ try {
     }),
   );
   const reply = async (text) => {
+    const before = await p.locator(".assistant-col > .md-content").count();
     start();
     delta(text);
     emit("message_end", { message: { role: "assistant", stopReason: "stop" } });
-    await p.waitForTimeout(650);
+    await p.waitForFunction((n) => document.querySelectorAll(".assistant-col > .md-content").length > n, before);
+    let prevLen = -1;
+    let stable = 0;
+    for (let i = 0; i < 40; i++) {
+      await p.waitForTimeout(100);
+      const cur = await p.evaluate(() => {
+        const list = document.querySelectorAll(".assistant-col > .md-content");
+        const last = list[list.length - 1];
+        return {
+          len: last?.textContent?.length ?? 0,
+          caret: document.querySelectorAll(".stream-caret").length,
+        };
+      });
+      if (cur.len > 0 && cur.len === prevLen && cur.caret === 0) {
+        if (++stable >= 2) break;
+      } else {
+        stable = 0;
+        prevLen = cur.len;
+      }
+    }
   };
   const shell = "train run demo.py --device gpu --input ./data --output ./results";
   const sample = [

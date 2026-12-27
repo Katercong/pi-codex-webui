@@ -469,14 +469,16 @@ export interface MarkdownRendererProps {
   text: string;
   codeBlocks?: ChatCodeBlock[];
   isStreaming?: boolean;
+  paceOnMount?: boolean;
 }
 
 export const MarkdownRenderer = memo(function MarkdownRenderer({
   text,
   codeBlocks,
   isStreaming = false,
+  paceOnMount = false,
 }: MarkdownRendererProps) {
-  const shown = usePacedText(text, isStreaming);
+  const shown = usePacedText(text, isStreaming, paceOnMount);
   const live = isStreaming || shown !== text;
   const blocks = useMemo(() => parseBlocks(shown, live), [shown, live]);
   // History also includes code extracted from the same Markdown. Nested fences may be de-indented.

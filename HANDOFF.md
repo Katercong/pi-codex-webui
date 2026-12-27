@@ -1,4 +1,4 @@
-# v0.3.1 开发交接
+# v0.3.2 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -14,6 +14,12 @@
 
 ## 近期更新记录
 
+- **修复思考与工具调用后的流式文字逐帧输出（v0.3.2，与 Codex 联调）**：
+  - 解耦 `usePacedText` 的网络完成态与逐帧展示完成态（新增 `paceOnMount`），移除 `360ms` 硬截断并改为自适应平滑流速（基础 `120` 字/秒，大包文本温和加速封顶约 `1.6s`），支持历史刷新衔接不中断动画与 UTF-16 代理对安全。
+  - 移除 `MessageBubble` 中前 `32` 字 / `280ms` 正文隐藏机制，移除会随工具步数重挂载的 `MarkdownRenderer` `key`，并让 `ProcessPanel` 内实时前言同步传入 `isStreaming`。
+  - 在 `AppProvider` 中维护运行时 `liveRevealIds` 并在 `refreshActiveHistory` 合并时保留本地正在播完的消息身份；将 `setSessionRun`、`clearSessionRun`、`setStreamingStatus` 全部移出 `setMessagesState` 更新函数，修复工具事件归属匹配、未知 `targetId` 回退与 `text_end` 补全兜底，收窄 `error` 清理错误码范围。
+  - 服务端 `worker-pool.ts` 的 `text_end` / `thinking_end` 仅在携带非空 `content` 时覆盖对应 block，防止空结束事件清空已累积正文。
+  - 扩充 `test/browser-stream.mjs` 覆盖同帧 400 字突发、15 字短回复与工具链结束后 `agent_settled` 历史刷新场景；更新 `test/browser-markdown.mjs` 等待流式排版稳定后再断言最终 DOM。
 - **对话等待状态机、流光动效与双主题视觉体验升级（v0.3.1）**：
   - 在 `AppProvider` 新增按会话持久化的 8 态运行阶段（`connecting` / `starting` / `waiting` / `thinking` / `tools` / `answering` / `stopping` / `compacting`）与轮次起始时间，修复冷启动 `starting` 被隐藏、`thinking=off` 误闪「思考中」、多轮工具间隙停留旧状态、`threadSnapshot` 缺少 `partialAssistant` 时无占位、`stopping` 缺少中间态防重复点击与 `error` 事件不清理残留流式态等边界问题。
   - 新增 `RunStatusRow` 组件在对话流尾部无缝展示真实阶段小字与同行紧凑耗时（如 `6s`、`1m 12s`，全局唯一 `[role="timer"]`，切会话不归零）；顶栏 `ChatHeader` 瘦身为纯连接状态，消除移动端发送时顶栏宽度跳变。

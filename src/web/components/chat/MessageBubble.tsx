@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useState, useCallback, useMemo, type ReactNode } from "react";
+import { memo, useCallback, useMemo, type ReactNode } from "react";
 
 import type { AssistantMessage, ChatMessage, ImageAttachment, UserMessage } from "@shared/index";
 
@@ -252,7 +252,7 @@ const AssistantBubble = memo(function AssistantBubble({
   turn?: number;
   onOpenDiff?: (path: string) => void;
 }) {
-  const { forkSessionAt, messages, sendPrompt, streamingStatus } = useApp();
+  const { forkSessionAt, isLiveReveal, messages, sendPrompt, streamingStatus } = useApp();
   const failedPrompt = message.failed
     ? messages
         .slice(0, messages.indexOf(message))
@@ -265,16 +265,7 @@ const AssistantBubble = memo(function AssistantBubble({
     void forkSessionAt(message.entryId);
   }, [forkSessionAt, message.entryId]);
 
-  // Brief tool preambles often arrive just before the tool call. Keep them in the disclosure.
-  const [released, setReleased] = useState("");
-  const short = message.isStreaming && message.phase === "answering" && message.text.length < 32;
-  useEffect(() => {
-    if (!short) return;
-    const timer = setTimeout(() => setReleased(message.id), 280);
-    return () => clearTimeout(timer);
-  }, [short, message.id]);
-  const preamble = short && released !== message.id;
-  const working = message.phase === "tools" || preamble;
+  const working = message.phase === "tools";
   const tokens = (steps ?? []).reduce((sum, m) => sum + (m.usageTokens ?? 0), message.usageTokens ?? 0);
   const tokenLabel = formatTokens(tokens || null);
   const durLabel = formatDurationSec(message.durationMs);
@@ -289,7 +280,7 @@ const AssistantBubble = memo(function AssistantBubble({
     <article data-message-id={message.entryId ?? message.id} className="msg-row is-assistant">
       <div className="assistant-col">
         <ProcessPanel
-          preamble={preamble}
+          preamble={false}
           steps={steps}
           turn={turn}
           sessionId={sessionId}
@@ -299,7 +290,7 @@ const AssistantBubble = memo(function AssistantBubble({
 
         {!working && (
           <MarkdownRenderer
-            key={steps?.length ?? 0}
+            paceOnMount={isLiveReveal(message.id)}
             text={message.text}
             codeBlocks={message.codeBlocks}
             isStreaming={message.isStreaming && message.phase === "answering"}

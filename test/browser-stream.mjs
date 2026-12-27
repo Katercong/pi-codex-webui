@@ -181,6 +181,71 @@ try {
   await panel.press("Enter");
   await p.waitForTimeout(400);
   assert.ok((await p.locator(".process-stream").boundingBox()).height <= 240);
+  // Keep these replays separate from the original link and eight-step assertions.
+  await p.setViewportSize({ width: 1400, height: 800 });
+  const reset = p.waitForResponse((r) => r.url().endsWith("/" + id + "/history"));
+  await p.reload();
+  await reset;
+  const answers = p.locator(".assistant-col > .md-content");
+  const stop = () => emit("message_end", { message: { role: "assistant", stopReason: "stop" } });
+  const replay = async (text, index, settle = false) => {
+    await p.evaluate(({ index, text }) => {
+      const started = performance.now();
+      window.framesSeen = [];
+      const sample = () => {
+        const nodes = document.querySelectorAll(".assistant-col > .md-content");
+        const value = nodes[index]?.textContent ?? "";
+        const restored = nodes[index]?.closest("article")?.dataset.messageId === "entry-" + index;
+        window.framesSeen.push({ value, restored, count: nodes.length, elapsed: performance.now() - started });
+        if (value !== text) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    }, { index, text });
+    start();
+    delta(text);
+    stop();
+    if (settle) emit("agent_settled");
+    await p.waitForFunction((text) => window.framesSeen.at(-1)?.value === text, text);
+    const frames = await p.evaluate(() => window.framesSeen);
+    const first = frames.findIndex((f) => f.value.length);
+    const visible = frames.slice(first);
+    assert.ok(visible.every((f, i) => f.count === index + 1 && text.startsWith(f.value) &&
+      (!i || f.value.length >= visible[i - 1].value.length)));
+    const lengths = [...new Set(visible.map((f) => f.value.length))];
+    assert.ok(lengths.length >= (text.length === 15 ? 2 : 4), JSON.stringify(lengths));
+    if (settle) {
+      const before = visible.filter((f) => !f.restored);
+      const after = visible.filter((f) => f.restored);
+      assert.ok(before.length && new Set(after.map((f) => f.value.length)).size >= 4);
+    }
+    if (text.length === 15) assert.ok(visible[0].elapsed < 280, JSON.stringify(visible[0]));
+    assert.equal(await answers.nth(index).textContent(), text);
+  };
+  const replies = ["长".repeat(400), "短".repeat(15), "终".repeat(400)];
+  await replay(replies[0], 0);
+  await replay(replies[1], 1);
+  start();
+  delta("检查文件");
+  emit("message_end", { message: { role: "assistant", stopReason: "toolUse" } });
+  emit("tool_execution_start", { toolName: "read", toolCallId: "last", args: { path: "sample.txt" } });
+  emit("tool_execution_end", { toolCallId: "last", result: "ok" });
+  await panel.waitFor();
+  const historyPath = "**/" + id + "/history";
+  await p.route(historyPath, async (route) => {
+    await p.waitForFunction(() => window.framesSeen.some((f) => f.value.length > 0));
+    await route.fulfill({ json: {
+        messages: replies.map((text, i) => ({
+          id: "restored-" + i, entryId: "entry-" + i, role: "assistant", text,
+          timestamp: new Date().toISOString(), tools: [], images: [], codeBlocks: [],
+          thinking: "", isStreaming: false, phase: "done",
+        })),
+    } });
+  });
+  const refreshed = p.waitForResponse(historyPath);
+  await replay(replies[2], 2, true);
+  await refreshed;
+  await panel.waitFor({ state: "detached" });
+  assert.deepEqual(await answers.allTextContents(), replies);
   console.log("stream frames", sizes.length, "tool chain and link replay passed");
 } finally {
   await b.close();
