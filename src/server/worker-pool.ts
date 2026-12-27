@@ -7,6 +7,8 @@ import fs from "node:fs";
 import os from "node:os";
 import type {
   ContextUsage,
+  ExtensionUiMethod,
+  ExtensionUiRequest,
   MemoryTier,
   QueueState,
   RetryNotice,
@@ -16,6 +18,7 @@ import type {
   WorkerStatus,
   WorkerSummary,
 } from "../shared/index.js";
+import { decodeAskQuestionEnvelope } from "./ask-question-core.js";
 import { PiRpcClient, type RpcResponse } from "./rpc-client.js";
 
 const GB = 1024 * 1024 * 1024;
@@ -46,7 +49,65 @@ const TIER_POLICIES: Record<MemoryTier, TierPolicy> = {
   },
 };
 
-const DIALOG_UI_METHODS = new Set(["select", "confirm", "input", "editor"]);
+const DIALOG_UI_METHODS = new Set<ExtensionUiMethod>(["select", "confirm", "input", "editor"]);
+
+/**
+ * 将 `pi --mode rpc` 推送的原始阻塞型 `extension_ui_request` 规范化为共享 `ExtensionUiRequest`。
+ * 若 `method === "input"` 且 `placeholder` 携带 `ask_question` 协议信封，自动解码并清空原始 `placeholder`。
+ */
+export function normalizePendingUiRequest(event: Record<string, unknown>): ExtensionUiRequest {
+  const id = typeof event.id === "string" ? event.id : "";
+  const rawMethod = typeof event.method === "string" ? event.method : "input";
+  const method: ExtensionUiMethod = DIALOG_UI_METHODS.has(rawMethod as ExtensionUiMethod)
+    ? (rawMethod as ExtensionUiMethod)
+    : "input";
+  const title = typeof event.title === "string" && event.title.trim() ? event.title : "扩展确认";
+  const message = typeof event.message === "string" ? event.message : null;
+  const options = Array.isArray(event.options) ? event.options.map((item) => String(item)) : null;
+  const rawPlaceholder = typeof event.placeholder === "string" ? event.placeholder : null;
+  const prefill = typeof event.prefill === "string" ? event.prefill : null;
+  const timeoutRaw =
+    typeof event.timeoutMs === "number"
+      ? event.timeoutMs
+      : typeof event.timeout === "number"
+        ? event.timeout
+        : null;
+  const timeoutMs = timeoutRaw !== null && Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : null;
+  const receivedAt = typeof event.receivedAt === "string" ? event.receivedAt : new Date().toISOString();
+
+  if (method === "input") {
+    const decoded = decodeAskQuestionEnvelope(rawPlaceholder);
+    if (decoded) {
+      return {
+        id,
+        method,
+        title: decoded.title || title,
+        message,
+        options: null,
+        placeholder: null,
+        prefill,
+        timeoutMs,
+        receivedAt,
+        kind: "askQuestion",
+        askQuestion: decoded,
+      };
+    }
+  }
+
+  return {
+    id,
+    method,
+    title,
+    message,
+    options,
+    placeholder: rawPlaceholder,
+    prefill,
+    timeoutMs,
+    receivedAt,
+    kind: "standard",
+    askQuestion: null,
+  };
+}
 
 export interface TierPolicy {
   memoryTier: MemoryTier;
@@ -127,7 +188,7 @@ interface WorkerRecord {
   partialAssistant: PartialAssistantState | Record<string, unknown> | null;
   activeTools: Record<string, unknown>;
   queue: QueueState;
-  pendingUiRequests: Record<string, unknown>[];
+  pendingUiRequests: ExtensionUiRequest[];
   statusMap: Record<string, string>;
   widgets: Record<string, WidgetPayload>;
   seq: number;
@@ -466,9 +527,6 @@ export class WorkerPool extends EventEmitter {
     }
 
     worker.lastActiveAt = Date.now();
-    worker.pendingUiRequests = worker.pendingUiRequests.filter((item) => item.id !== payload.id);
-    this.updateWorkerStatus(worker);
-
     const record: Record<string, unknown> = {
       type: "extension_ui_response",
       id: payload.id,
@@ -478,6 +536,12 @@ export class WorkerPool extends EventEmitter {
     if (payload.cancelled !== undefined) record.cancelled = payload.cancelled;
 
     await worker.client.sendRaw(record);
+    if (this.workers.get(sessionId) !== worker || !worker.pendingUiRequests.some((item) => item.id === payload.id)) {
+      return;
+    }
+    worker.pendingUiRequests = worker.pendingUiRequests.filter((item) => item.id !== payload.id);
+    this.updateWorkerStatus(worker);
+    this.handleRpcEvent(worker, { type: "extension_ui_resolved", id: payload.id });
   }
 
   async stopInteractive(sessionId: string): Promise<{ steering: string[]; followUp: string[] }> {
@@ -684,11 +748,21 @@ export class WorkerPool extends EventEmitter {
       }
     }
 
-    this.applyEventToSnapshot(worker, event);
-    this.emit("rpcEvent", { sessionId: worker.sessionId, runId: worker.runId, seq, event });
+    const normalizedEvent = this.applyEventToSnapshot(worker, event) ?? event;
+    const finalByteLength =
+      normalizedEvent === event ? byteLength : Buffer.byteLength(JSON.stringify(normalizedEvent), "utf8");
+    if (normalizedEvent !== event) {
+      entry.event = normalizedEvent;
+      worker.totalEventBytes += finalByteLength - byteLength;
+      entry.byteLength = finalByteLength;
+    }
+    this.emit("rpcEvent", { sessionId: worker.sessionId, runId: worker.runId, seq, event: normalizedEvent });
   }
 
-  private applyEventToSnapshot(worker: WorkerRecord, event: Record<string, unknown>): void {
+  private applyEventToSnapshot(
+    worker: WorkerRecord,
+    event: Record<string, unknown>,
+  ): Record<string, unknown> | void {
     const type = typeof event.type === "string" ? event.type : "";
 
     switch (type) {
@@ -904,8 +978,7 @@ export class WorkerPool extends EventEmitter {
         break;
       }
       case "extension_ui_request": {
-        this.applyExtensionUiEvent(worker, event);
-        break;
+        return this.applyExtensionUiEvent(worker, event);
       }
       default:
         break;
@@ -1023,15 +1096,33 @@ export class WorkerPool extends EventEmitter {
       .join("");
   }
 
-  private applyExtensionUiEvent(worker: WorkerRecord, event: Record<string, unknown>): void {
+  private applyExtensionUiEvent(
+    worker: WorkerRecord,
+    event: Record<string, unknown>,
+  ): Record<string, unknown> | void {
     const method = typeof event.method === "string" ? event.method : "";
-    if (DIALOG_UI_METHODS.has(method)) {
-      const id = typeof event.id === "string" ? event.id : "";
-      if (id && !worker.pendingUiRequests.some((req) => req.id === id)) {
-        worker.pendingUiRequests.push(event);
+    if (DIALOG_UI_METHODS.has(method as ExtensionUiMethod)) {
+      const normalized = normalizePendingUiRequest(event);
+      if (normalized.id && !worker.pendingUiRequests.some((req) => req.id === normalized.id)) {
+        worker.pendingUiRequests.push(normalized);
       }
       this.updateWorkerStatus(worker);
-      return;
+      if (normalized.kind === "askQuestion") {
+        return {
+          ...event,
+          title: normalized.title,
+          placeholder: null,
+          kind: normalized.kind,
+          askQuestion: normalized.askQuestion,
+          receivedAt: normalized.receivedAt,
+        };
+      }
+      return {
+        ...event,
+        kind: normalized.kind,
+        timeoutMs: normalized.timeoutMs,
+        receivedAt: normalized.receivedAt,
+      };
     }
 
     if (method === "setStatus") {
@@ -1165,7 +1256,7 @@ export class WorkerPool extends EventEmitter {
         steering: [...worker.queue.steering],
         followUp: [...worker.queue.followUp],
       },
-      pendingUiRequests: worker.pendingUiRequests.map((item) => ({ ...item })),
+      pendingUiRequests: worker.pendingUiRequests.map((item) => structuredClone(item)) as unknown as Record<string, unknown>[],
       statusMap: { ...worker.statusMap },
       widgets: widgetsCopy,
     };

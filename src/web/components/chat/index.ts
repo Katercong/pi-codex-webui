@@ -1,4 +1,5 @@
 export { AgentImageCard, type AgentImageCardProps } from "./AgentImageCard";
+export { AskQuestionCard, type AskQuestionCardProps } from "./AskQuestionCard";
 export { ChatHeader, type ChatHeaderProps } from "./ChatHeader";
 export { ChatPane, type ChatPaneProps } from "./ChatPane";
 export { EmptyState, type EmptyStateProps } from "./EmptyState";

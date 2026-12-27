@@ -456,6 +456,46 @@ function mergeQueueState(steering: string[], followUp: string[]): QueueEntry[] {
 /* Provider                                                                   */
 /* -------------------------------------------------------------------------- */
 
+const DIALOG_UI_METHOD_SET = new Set(["select", "confirm", "input", "editor"]);
+function normalizeClientUiRequests(raw: unknown): ExtensionUiRequest[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ExtensionUiRequest[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id : "";
+    const method = typeof rec.method === "string" && DIALOG_UI_METHOD_SET.has(rec.method)
+      ? (rec.method as ExtensionUiRequest["method"])
+      : "input";
+    if (!id) continue;
+    const askQuestion =
+      rec.askQuestion && typeof rec.askQuestion === "object"
+        ? (rec.askQuestion as ExtensionUiRequest["askQuestion"])
+        : null;
+    const kind: ExtensionUiRequest["kind"] =
+      rec.kind === "askQuestion" && askQuestion ? "askQuestion" : "standard";
+    out.push({
+      id,
+      method,
+      title: typeof rec.title === "string" && rec.title.trim() ? rec.title : "扩展确认",
+      message: typeof rec.message === "string" ? rec.message : null,
+      options: Array.isArray(rec.options) ? rec.options.map(String) : null,
+      placeholder: kind === "askQuestion" ? null : typeof rec.placeholder === "string" ? rec.placeholder : null,
+      prefill: typeof rec.prefill === "string" ? rec.prefill : null,
+      timeoutMs:
+        typeof rec.timeoutMs === "number" && Number.isFinite(rec.timeoutMs)
+          ? rec.timeoutMs
+          : typeof rec.timeout === "number" && Number.isFinite(rec.timeout)
+            ? rec.timeout
+            : null,
+      receivedAt: typeof rec.receivedAt === "string" ? rec.receivedAt : new Date().toISOString(),
+      kind,
+      askQuestion,
+    });
+  }
+  return out;
+}
+
 export function AppProvider({ children }: { children: ReactNode }) {
   const { preference: themePreference, theme, setPreference, toggleTheme } = useTheme();
 
@@ -798,7 +838,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
         if (h.thinkingLevel && !latestLevel.current.has(id)) setActiveThinkingLevel(h.thinkingLevel);
         if (h.model) setActiveModelId(h.model);
-        setPendingUi((h as typeof h & { pendingUiRequests?: ExtensionUiRequest[] }).pendingUiRequests ?? []);
+        setPendingUi(normalizeClientUiRequests((h as typeof h & { pendingUiRequests?: unknown }).pendingUiRequests));
       } catch {
         if (activeSessionRef.current?.id === id) pushToast("历史加载失败，可重新连接", "err");
       }
@@ -1080,6 +1120,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (message.sessionId !== activeSessionId) return;
         setWidgets(message.widgets);
         setStatusItems(message.statusMap);
+        setPendingUi(normalizeClientUiRequests(message.pendingUiRequests));
         setSessionRetry(message.sessionId, message.retryState ?? null);
         setSessionCompactionReason(message.sessionId, message.compactionReason ?? null);
         const hasPendingPrompt = Array.from(pending.current.values()).some(
@@ -1291,6 +1332,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (!toolTurn) clearSessionRun(message.sessionId);
           return;
         }
+        if (event.type === "extension_ui_resolved" && typeof event.id === "string") {
+          const resolvedId = event.id;
+          setPendingUi((prev) => prev.filter((item) => item.id !== resolvedId));
+          return;
+        }
         if (event.type === "extension_ui_request") {
           if (event.method === "notify" && typeof event.message === "string") {
             pushToast(
@@ -1325,10 +1371,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
             });
             return;
           }
+          if (typeof event.method === "string" && DIALOG_UI_METHOD_SET.has(event.method)) {
+            const [incoming] = normalizeClientUiRequests([event]);
+            if (incoming) {
+              setPendingUi((prev) =>
+                prev.some((item) => item.id === incoming.id) ? prev : [...prev, incoming],
+              );
+              return;
+            }
+          }
           void transport
             .getPendingUiRequests(message.sessionId)
             .then((ui) => {
-              if (activeSessionRef.current?.id === message.sessionId) setPendingUi(ui);
+              if (activeSessionRef.current?.id === message.sessionId) setPendingUi(normalizeClientUiRequests(ui));
             })
             .catch(() => {});
         }
@@ -2262,8 +2317,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       response: { value?: string; confirmed?: boolean; cancelled?: boolean },
     ) => {
       if (!transport || !activeSession) return;
-      await transport.respondExtensionUi(activeSession.id, request.id, response);
-      setPendingUi((prev) => prev.filter((item) => item.id !== request.id));
+      const sessionId = activeSession.id;
+      await transport.respondExtensionUi(sessionId, request.id, response);
+      if (activeSessionRef.current?.id === sessionId) {
+        setPendingUi((prev) => prev.filter((item) => item.id !== request.id));
+      }
     },
     [transport, activeSession],
   );

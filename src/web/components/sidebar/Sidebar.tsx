@@ -19,6 +19,7 @@ export interface SidebarProps {
   onOpenSchedules?: () => void;
   onOpenModelManager?: () => void;
   onOpenFeedback?: () => void;
+  onOpenWebSearch?: () => void;
 }
 
 /**
@@ -32,6 +33,7 @@ export function Sidebar({
   onOpenSchedules,
   onOpenModelManager,
   onOpenFeedback,
+  onOpenWebSearch,
 }: SidebarProps = {}) {
   const {
     sidebarOpen,
@@ -243,7 +245,7 @@ export function Sidebar({
         )}
       </div>
       <footer className="sidebar-foot">
-        <SystemCapsule />
+        <SystemCapsule onOpenWebSearch={onOpenWebSearch} />
         <div className="foot-actions">
           <button className="text-btn" type="button" title="切换浅色或深色外观" onClick={toggleTheme}>
             {theme === "dark" ? <IconSun /> : <IconMoon />}

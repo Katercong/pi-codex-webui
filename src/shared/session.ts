@@ -181,6 +181,39 @@ export interface SessionHistoryResponse {
 /** Extension UI 阻塞弹窗方法（SPEC §4.4）。 */
 export type ExtensionUiMethod = "select" | "confirm" | "input" | "editor";
 
+/** 结构化问答选项。 */
+export interface AskQuestionOption {
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+/** 结构化问答单题定义。 */
+export interface AskQuestionItem {
+  id: string;
+  question: string;
+  description?: string;
+  options: AskQuestionOption[];
+  multiSelect: boolean;
+  allowCustom: boolean;
+}
+
+/** 结构化问答载荷。 */
+export interface AskQuestionPayload {
+  version: 1;
+  title: string;
+  mode?: "ask" | "grill";
+  questions: AskQuestionItem[];
+}
+
+/** 结构化问答单题答案。 */
+export interface AskQuestionAnswer {
+  id: string;
+  question: string;
+  selected: string[];
+  customText?: string;
+}
+
 /** 等待前端回执的 Extension UI 请求。 */
 export interface ExtensionUiRequest {
   id: string;
@@ -192,6 +225,8 @@ export interface ExtensionUiRequest {
   prefill: string | null;
   timeoutMs: number | null;
   receivedAt: string;
+  kind?: "standard" | "askQuestion";
+  askQuestion?: AskQuestionPayload | null;
 }
 
 /** 插件与扩展分组。 */

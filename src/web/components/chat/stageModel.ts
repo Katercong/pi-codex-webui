@@ -183,6 +183,37 @@ export function classifyTool(tool: ToolExecutionItem): ToolClassification {
       shortTarget,
     };
   }
+  if (lower === "ask_question") {
+    const title = typeof tool.args.title === "string" ? tool.args.title.trim() : "";
+    return {
+      kind: "other",
+      verb: "提问",
+      activeLabel: "等待你的回答",
+      doneVerb: "完成了问答",
+      target: title,
+      shortTarget: title.length > 48 ? title.slice(0, 46) + "…" : title,
+    };
+  }
+  if (lower === "web_search") {
+    return {
+      kind: "grep",
+      verb: "联网搜索",
+      activeLabel: "正在联网搜索",
+      doneVerb: "联网搜索了",
+      target,
+      shortTarget,
+    };
+  }
+  if (lower === "web_fetch") {
+    return {
+      kind: "read_file",
+      verb: "读取网页",
+      activeLabel: "正在读取网页",
+      doneVerb: "读取了网页",
+      target,
+      shortTarget,
+    };
+  }
   const mcp = parseMcpToolName(tool.toolName);
   if (mcp) {
     return {
@@ -214,6 +245,9 @@ export function classifyToolName(toolName: string | null | undefined): string {
   if (lower === "grep" || lower === "search") return "检索内容";
   if (lower === "find" || lower === "glob") return "查找文件";
   if (lower === "ls") return "浏览目录";
+  if (lower === "ask_question") return "结构化提问";
+  if (lower === "web_search") return "联网搜索";
+  if (lower === "web_fetch") return "读取网页";
   const mcp = parseMcpToolName(toolName);
   if (mcp) return `${mcp.server} · ${mcp.action}`;
   return toolName;

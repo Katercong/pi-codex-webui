@@ -7,5 +7,6 @@ export { ModelManagerModal, type ModelManagerModalProps } from "./ModelManagerMo
 export { ExtensionUiModal, type ExtensionUiModalProps } from "./ExtensionUiModal";
 export { WorkerLimitModal, type WorkerLimitModalProps } from "./WorkerLimitModal";
 export { FeedbackModal, type FeedbackModalProps } from "./FeedbackModal";
+export { WebSearchSettingsModal, type WebSearchSettingsModalProps } from "./WebSearchSettingsModal";
 export { ToastContainer } from "./ToastContainer";
 export { ReconnectBanner } from "./ReconnectBanner";

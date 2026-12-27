@@ -515,3 +515,35 @@ export interface ExtensionAutoUpdateConfig {
   lastSummary: string | null;
   availableCount: number;
 }
+
+/* -------------------------------------------------------------------------- */
+/* 联网搜索配置                                                                 */
+/* -------------------------------------------------------------------------- */
+
+export type WebSearchProvider = "auto" | "duckduckgo" | "tavily" | "brave" | "searxng";
+
+export interface MaskedWebSearchConfig {
+  provider: WebSearchProvider;
+  hasTavilyKey: boolean;
+  maskedTavilyKey: string | null;
+  hasBraveKey: boolean;
+  maskedBraveKey: string | null;
+  searxngUrl: string | null;
+}
+
+export interface WebSearchConfigUpdateRequest {
+  provider?: WebSearchProvider;
+  tavilyApiKey?: string;
+  clearTavilyKey?: boolean;
+  braveApiKey?: string;
+  clearBraveKey?: boolean;
+  searxngUrl?: string | null;
+}
+
+export interface WebSearchTestResponse {
+  ok: boolean;
+  provider: Exclude<WebSearchProvider, "auto">;
+  latencyMs: number;
+  resultCount: number;
+  error?: string;
+}

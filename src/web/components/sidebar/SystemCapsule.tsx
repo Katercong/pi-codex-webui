@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { ImageBudgetMb, MemoryTier, WorkerSummary, WorkerStatus } from "@shared/index";
+import type { ImageBudgetMb, MemoryTier, WebSearchProvider, WorkerSummary, WorkerStatus } from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
 import { IconClose } from "../ui/Icons";
@@ -49,10 +49,23 @@ export function formatMemory(bytes: number): string {
 /* 系统胶囊                                                                     */
 /* -------------------------------------------------------------------------- */
 
-export function SystemCapsule() {
+const SEARCH_PROVIDER_LABELS: Record<WebSearchProvider, string> = {
+  auto: "自动",
+  duckduckgo: "DuckDuckGo",
+  tavily: "Tavily",
+  brave: "Brave",
+  searxng: "SearXNG",
+};
+
+export interface SystemCapsuleProps {
+  onOpenWebSearch?: () => void;
+}
+
+export function SystemCapsule({ onOpenWebSearch }: SystemCapsuleProps = {}) {
   const { metrics, setTier, transport, pushToast, activeSessionId, selectSession } = useApp();
   const [open, setOpen] = useState(false);
   const [imageBudgetMb, setImageBudgetMb] = useState<ImageBudgetMb>(4);
+  const [searchProvider, setSearchProvider] = useState<WebSearchProvider>("auto");
   const anchorRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -62,6 +75,12 @@ export function SystemCapsule() {
       .getImageBudget()
       .then((cfg) => {
         if (active) setImageBudgetMb(cfg.budgetMb);
+      })
+      .catch(() => {});
+    void transport
+      .getWebSearchConfig()
+      .then((cfg) => {
+        if (active) setSearchProvider(cfg.provider);
       })
       .catch(() => {});
     return () => {
@@ -195,6 +214,21 @@ export function SystemCapsule() {
         </div>
 
         <div className="vps-kv-list">
+          {onOpenWebSearch && (
+            <div className="kv-row">
+              <span>联网搜索</span>
+              <button
+                className="text-btn"
+                type="button"
+                onClick={() => {
+                  close();
+                  onOpenWebSearch();
+                }}
+              >
+                {SEARCH_PROVIDER_LABELS[searchProvider] ?? "自动"} · 配置
+              </button>
+            </div>
+          )}
           <div className="kv-row">
             <span>服务端 RSS</span>
             <strong className="tnum">{formatMemory(metrics?.serverRssBytes ?? 0)}</strong>

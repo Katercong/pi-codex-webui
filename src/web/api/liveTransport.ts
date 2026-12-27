@@ -31,6 +31,9 @@ import type {
   HealthResponse,
   ImageBudgetConfig,
   ImageBudgetMb,
+  MaskedWebSearchConfig,
+  WebSearchConfigUpdateRequest,
+  WebSearchTestResponse,
   PanelDescriptor,
   PanelMcpResourceResponse,
   PanelMcpToolCallRequest,
@@ -568,6 +571,9 @@ export class LiveTransport implements CodexTransport {
     id: string,
     response: { value?: string; confirmed?: boolean; cancelled?: boolean },
   ): Promise<{ handled: boolean }> {
+    if (!this.ws || this.ws.readyState !== 1) {
+      throw new Error("连接尚未就绪，请等待重连后再提交");
+    }
     this.sendRaw({
       type: "extensionUiResponse",
       sessionId,
@@ -690,6 +696,26 @@ export class LiveTransport implements CodexTransport {
     return this.request<ImageBudgetConfig>("/api/system/image-budget", {
       method: "POST",
       body: JSON.stringify({ budgetMb }),
+    });
+  }
+
+  getWebSearchConfig(): Promise<MaskedWebSearchConfig> {
+    return this.request<MaskedWebSearchConfig>("/api/system/web-search");
+  }
+
+  setWebSearchConfig(body: WebSearchConfigUpdateRequest): Promise<MaskedWebSearchConfig> {
+    return this.request<MaskedWebSearchConfig>("/api/system/web-search", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  testWebSearchConfig(
+    body: WebSearchConfigUpdateRequest & { query?: string } = {},
+  ): Promise<WebSearchTestResponse> {
+    return this.request<WebSearchTestResponse>("/api/system/web-search/test", {
+      method: "POST",
+      body: JSON.stringify(body),
     });
   }
 

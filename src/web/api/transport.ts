@@ -24,6 +24,7 @@ import type {
   GitDiscardRequest,
   GitStatusResponse,
   HealthResponse,
+  MaskedWebSearchConfig,
   ProbeProviderRequest,
   ProbeProviderResponse,
   ProviderUpsertRequest,
@@ -32,6 +33,8 @@ import type {
   ServerWsMessage,
   SessionMutationResponse,
   UploadedFileItem,
+  WebSearchConfigUpdateRequest,
+  WebSearchTestResponse,
 } from "@shared/index";
 import type {
   ExtensionItem,
@@ -206,6 +209,11 @@ export interface CodexTransport {
   /** 图片上下文预算上限（2 / 4 / 8 MB）。 */
   getImageBudget(): Promise<ImageBudgetConfig>;
   setImageBudget(budgetMb: ImageBudgetMb): Promise<ImageBudgetConfig>;
+
+  /** 联网搜索配置与连通测试。 */
+  getWebSearchConfig(): Promise<MaskedWebSearchConfig>;
+  setWebSearchConfig(body: WebSearchConfigUpdateRequest): Promise<MaskedWebSearchConfig>;
+  testWebSearchConfig(body?: WebSearchConfigUpdateRequest & { query?: string }): Promise<WebSearchTestResponse>;
 
   /* ------------------------------ 插件侧栏面板与 MCP App ------------------------------ */
 

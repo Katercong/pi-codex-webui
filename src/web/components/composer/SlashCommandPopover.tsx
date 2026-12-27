@@ -7,6 +7,12 @@ import type { SlashCommandItem } from "@shared/index";
 
 export const BUILTIN_SLASH_COMMANDS: SlashCommandItem[] = [
   {
+    name: "grill-me",
+    source: "extension",
+    description: "深度访谈对齐方案，先查代码再逐分支提问",
+    argumentHint: "可选主题",
+  },
+  {
     name: "compact",
     source: "builtin",
     description: "压缩当前会话上下文",
@@ -46,14 +52,20 @@ export function SlashCommandPopover({
     const off = transport.onMessage((m) => {
       if (m.type !== "commandResult" || m.requestId !== requestId || !m.success) return;
       const items = (m.data as { commands?: SlashCommandItem[] })?.commands ?? [];
-      setCommands([
-        ...BUILTIN_SLASH_COMMANDS,
-        ...items.map((item) => ({
+      const merged = new Map<string, SlashCommandItem>();
+      for (const item of BUILTIN_SLASH_COMMANDS) {
+        merged.set(item.name, item);
+      }
+      for (const item of items) {
+        const name = item.name.replace(/^\//, "");
+        if (!name) continue;
+        merged.set(name, {
           ...item,
-          name: item.name.replace(/^\//, ""),
+          name,
           description: item.description ?? "",
-        })),
-      ]);
+        });
+      }
+      setCommands([...merged.values()]);
     });
     transport.send({ type: "getCommands", sessionId: activeSessionId, requestId });
     return off;

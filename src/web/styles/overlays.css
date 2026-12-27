@@ -776,3 +776,36 @@
   .modal .modal-body { padding: 12px; }
   .modal .modal-foot { padding: 8px 12px; }
 }
+
+.ov-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ws-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  font-size: 13px;
+  color: var(--ink-1);
+  overflow-wrap: anywhere;
+}
+
+.ws-status-banner.is-ok {
+  border-color: var(--status-ok);
+  background: var(--status-ok-soft);
+  color: var(--status-ok);
+}
+
+.ws-status-banner.is-err {
+  border-color: var(--status-err);
+  background: var(--status-err-soft);
+  color: var(--status-err);
+}

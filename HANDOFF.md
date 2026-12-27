@@ -1,4 +1,4 @@
-# v0.10.1 开发交接
+# v0.11.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,14 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览与灯箱 A/B 对比、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **结构化问答卡 `ask_question`、`/grill-me` 与轻量联网工具（v0.11.0）**：
+  - 在 `AGENTS.md` §1.1 明确「后端优先 Codex CLI、前端优先 Gemini」协作分工规范。
+  - 共享契约（`src/shared/session.ts`、`src/shared/protocol.ts`）：新增 `AskQuestionOption` / `AskQuestionItem` / `AskQuestionPayload` / `AskQuestionAnswer`，扩展 `ExtensionUiRequest.kind` / `askQuestion`；新增 `WebSearchProvider`、`MaskedWebSearchConfig`、`WebSearchConfigUpdateRequest`、`WebSearchTestResponse`。
+  - 服务端核心与内置扩展（`src/server/ask-question-core.ts`、`web-search-config.ts`、`web-tools-core.ts`、`webui-tools-extension.ts`）：复用 `ctx.ui.input` 通道传输结构化问答信封（纯 CLI 自动回退 `select` / `input`），注册 `ask_question`、`web_fetch`（SSRF 全地址/逐跳重定向拦截、`15s` 超时、`2 MB` 流式限长、HTML 转干净 Markdown）、`web_search`（DuckDuckGo 免 Key + Tavily/Brave/SearXNG）与 `/grill-me` 命令。
+  - `WorkerPool` 与 `server.ts`：新增 `normalizePendingUiRequest` 清理原始占位符并在 `sendExtensionUiResponse` 中广播幂等可重放的 `extension_ui_resolved` 事件（由 Codex CLI 修复与补测）；`buildInteractiveWorkerArgs` 支持多扩展数组并自动挂载内置扩展；新增 `GET/POST /api/system/web-search` 与 `POST /api/system/web-search/test`（`0o600` 原子写盘、严格脱敏、损坏拒写）。
+  - 前端体验（Gemini 实现与修复）：新增输入框上方内联问答卡 `AskQuestionCard.tsx`（多题进度、推荐徽标、单/多选、自定义输入、`Map` 防原型键冲突、非编辑态快捷键）、联网搜索设置弹窗 `WebSearchSettingsModal.tsx`（接入 `SystemCapsule`）、`SlashCommandPopover.tsx` 预置 `/grill-me` 并去重、`AppProvider.tsx` 支持 `extension_ui_resolved` 并修复失败回滚串会话问题、`stageModel.ts` 补齐语义标签。
+  - 验证：`typecheck`、`build`、**98/98** 单测（含真实 `pi --mode rpc` 扩展加载与 `/grill-me` 命令烟雾测试）及全部 **10 组**隔离浏览器回归测试通过；经 Codex CLI（`gpt-6.3-astra`）两轮交叉互审并闭环全部 P1/P2 问题（`extension_ui_resolved` 重放与 `sendRaw` 成功后再提交、DNS 重绑定地址绑定、CLI 多选回退、WS 断线保留草稿、`Map` 原型键安全草稿、非编辑态快捷键、自定义文本 2000 字上限对齐与契约文档同步）。
 
 - **Codex CLI 与 `pi` 子代理交叉互审加固（v0.10.1）**：
   - `src/server/resources.ts`：`applyUpdates` 在首次 `await` 前获取操作锁防止并发覆盖；区分 `ids: undefined`（全量）与显式 `ids: []`（零更新）；新增 `canContinue` 逐包空闲检查；`webui-plugin-updates.json` 内部按 `availableByScope` 汇总 `availableCount` 且不对外暴露，兼容仅含 `availableCount` 的旧版配置迁移（含部分更新递减）。

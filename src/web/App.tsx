@@ -15,6 +15,7 @@ import {
   ReconnectBanner,
   SchedulesModal,
   ToastContainer,
+  WebSearchSettingsModal,
   WorkerLimitModal,
 } from "./components/overlays";
 
@@ -39,6 +40,7 @@ function Workbench() {
   const [schedulesOpen, setSchedulesOpen] = useState(false);
   const [modelManagerOpen, setModelManagerOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [webSearchOpen, setWebSearchOpen] = useState(false);
   const [workerLimitOpen, setWorkerLimitOpen] = useState(false);
   useEffect(() => {
     const show = () => setWorkerLimitOpen(true);
@@ -47,7 +49,8 @@ function Workbench() {
   }, []);
   const [extUiOpen, setExtUiOpen] = useState(false);
 
-  const activeExtUiRequest = pendingUi[0] ?? null;
+  const standardPendingUi = pendingUi.filter((item) => item.kind !== "askQuestion");
+  const activeExtUiRequest = standardPendingUi[0] ?? null;
 
   const openModelManager = useCallback(() => {
     void refreshProviders();
@@ -57,8 +60,8 @@ function Workbench() {
   const openExtUi = useCallback(() => setExtUiOpen(true), []);
   const closeExtUi = useCallback(() => setExtUiOpen(false), []);
   useEffect(() => {
-    setExtUiOpen(pendingUi.length > 0);
-  }, [activeSessionId, pendingUi.length]);
+    setExtUiOpen(standardPendingUi.length > 0);
+  }, [activeSessionId, standardPendingUi.length]);
 
   /* 全局快捷键：Alt+N 新建会话、Ctrl/Cmd+K 搜索、Escape 分层收起。 */
   useEffect(() => {
@@ -98,6 +101,10 @@ function Workbench() {
       }
       if (modelManagerOpen) {
         setModelManagerOpen(false);
+        return;
+      }
+      if (webSearchOpen) {
+        setWebSearchOpen(false);
         return;
       }
       if (feedbackOpen) {
@@ -145,6 +152,7 @@ function Workbench() {
     setDrawerOpen,
     setSidebarOpen,
     sidebarOpen,
+    webSearchOpen,
     workerLimitOpen,
   ]);
 
@@ -161,6 +169,7 @@ function Workbench() {
             onOpenSchedules={() => setSchedulesOpen(true)}
             onOpenModelManager={openModelManager}
             onOpenFeedback={() => setFeedbackOpen(true)}
+            onOpenWebSearch={() => setWebSearchOpen(true)}
           />
         }
         drawer={<ReviewDrawer />}
@@ -189,6 +198,7 @@ function Workbench() {
       <SchedulesModal open={schedulesOpen} onClose={() => setSchedulesOpen(false)} />
       <ModelManagerModal open={modelManagerOpen} onClose={() => setModelManagerOpen(false)} />
       <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
+      <WebSearchSettingsModal open={webSearchOpen} onClose={() => setWebSearchOpen(false)} />
       <ExtensionUiModal open={extUiOpen} request={activeExtUiRequest} onClose={closeExtUi} />
       <WorkerLimitModal open={workerLimitOpen} onClose={() => setWorkerLimitOpen(false)} />
       <Lightbox />

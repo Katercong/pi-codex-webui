@@ -37,6 +37,8 @@ import type {
   RenameSessionRequest,
   ScheduledTask,
   SystemMetrics,
+  WebSearchConfigUpdateRequest,
+  WebSearchTestResponse,
   WorkerStatus,
 } from "../shared/index.js";
 import { ImagePreviewService, isRasterImage, snapPreviewWidth } from "./image-preview-service.js";
@@ -53,6 +55,13 @@ import {
   readImageBudgetConfig,
   writeImageBudgetConfig,
 } from "./image-budget-core.js";
+import {
+  maskWebSearchConfig,
+  mergeWebSearchConfig,
+  readWebSearchConfig,
+  writeWebSearchConfig,
+} from "./web-search-config.js";
+import { resolveEffectiveSearchProvider, webSearch } from "./web-tools-core.js";
 import { WorkerPool } from "./worker-pool.js";
 import { WsHub, type WsConnection } from "./ws.js";
 
@@ -65,13 +74,20 @@ export const INTERACTIVE_EFFICIENCY_PROMPT =
   "When using bash, combine related read-only checks or dependent shell steps (&& or ;) to minimize round-trips. " +
   "Avoid re-reading unchanged files already present in the current conversation.";
 
-export function buildInteractiveWorkerArgs(imageBudgetExtensionPath?: string): string[] {
+export function buildInteractiveWorkerArgs(extensionPaths?: string | string[]): string[] {
   const args = ["--tools", INTERACTIVE_TOOL_ADDITIONS, "--append-system-prompt", INTERACTIVE_EFFICIENCY_PROMPT];
-  if (imageBudgetExtensionPath) args.push("-e", imageBudgetExtensionPath);
+  const paths = Array.isArray(extensionPaths)
+    ? extensionPaths
+    : extensionPaths
+      ? [extensionPaths]
+      : [];
+  for (const extPath of paths) {
+    if (extPath) args.push("-e", extPath);
+  }
   return args;
 }
 
-const DEFAULT_VERSION = "0.10.1";
+const DEFAULT_VERSION = "0.11.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -682,7 +698,10 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   };
 
   const imageBudgetExtensionPath = path.resolve(currentFileDir, "image-budget-extension.js");
-  const hasImageBudgetExtension = fsSync.existsSync(imageBudgetExtensionPath);
+  const webuiToolsExtensionPath = path.resolve(currentFileDir, "webui-tools-extension.js");
+  const builtinExtensions: string[] = [];
+  if (fsSync.existsSync(imageBudgetExtensionPath)) builtinExtensions.push(imageBudgetExtensionPath);
+  if (fsSync.existsSync(webuiToolsExtensionPath)) builtinExtensions.push(webuiToolsExtensionPath);
 
   const ensureWorkerForSession = async (sessionId: string): Promise<void> => {
     const session = sessionIndex.getSession(sessionId);
@@ -690,10 +709,8 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       throw new ServerApiError("NOT_FOUND", "会话不存在或缺少工作区路径", 404);
     }
     const cwd = await pathGuard.assertAllowedWorkspace(session.cwd);
-    const extraArgs = buildInteractiveWorkerArgs(hasImageBudgetExtension ? imageBudgetExtensionPath : undefined);
-    const extraEnv = hasImageBudgetExtension
-      ? { PI_WEBUI_AGENT_DIR: agentDir, PI_WEBUI_SESSION_ID: sessionId }
-      : undefined;
+    const extraArgs = buildInteractiveWorkerArgs(builtinExtensions);
+    const extraEnv = { PI_WEBUI_AGENT_DIR: agentDir, PI_WEBUI_SESSION_ID: sessionId };
     await workerPool.ensureWorker(sessionId, cwd, session.filePath, session.title, extraArgs, extraEnv);
   };
 
@@ -1098,6 +1115,51 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       }
       const saved = await writeImageBudgetConfig(agentDir, { budgetMb: body.budgetMb });
       sendJson(res, 200, { budgetMb: saved.budgetMb });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/system/web-search") {
+      const cfg = await readWebSearchConfig(agentDir);
+      sendJson(res, 200, maskWebSearchConfig(cfg));
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/system/web-search") {
+      const body = await readJsonBody<WebSearchConfigUpdateRequest & Record<string, unknown>>(req);
+      const saved = await writeWebSearchConfig(agentDir, body);
+      sendJson(res, 200, saved);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/system/web-search/test") {
+      const body = await readJsonBody<
+        WebSearchConfigUpdateRequest & { query?: unknown } & Record<string, unknown>
+      >(req);
+      const current = await readWebSearchConfig(agentDir);
+      const effective = mergeWebSearchConfig(current, body);
+      const provider = resolveEffectiveSearchProvider(effective);
+      const query = typeof body.query === "string" && body.query.trim() ? body.query.trim() : "OpenAI";
+      const started = Date.now();
+      try {
+        const result = await webSearch({ query, limit: 3 }, effective, { timeoutMs: 10_000 });
+        const payload: WebSearchTestResponse = {
+          ok: result.results.length > 0,
+          provider: result.provider,
+          latencyMs: Date.now() - started,
+          resultCount: result.results.length,
+          ...(result.results.length === 0 ? { error: "未返回有效结果，可能受限于网络或引擎限流" } : {}),
+        };
+        sendJson(res, 200, payload);
+      } catch (err) {
+        const payload: WebSearchTestResponse = {
+          ok: false,
+          provider,
+          latencyMs: Date.now() - started,
+          resultCount: 0,
+          error: err instanceof Error ? err.message : String(err),
+        };
+        sendJson(res, 200, payload);
+      }
       return;
     }
 

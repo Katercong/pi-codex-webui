@@ -48,6 +48,10 @@ brew install poppler unzip
   - **图文结合结论与有序混排**：修复图片路径提取排序为单遍原文偏移顺序；结论落定后按正文段落/列表/表格提及位置就近渲染图片卡（全轮去重），未提路径时兜底展示本轮非 `read` 工具产出图（纯过程读图留在折叠过程阶段与灯箱胶片条），单组画廊超过 6 张默认折叠为「展开全部 N 张图片」。
   - **问题反馈接口与界面**：新增 `GET/POST /api/feedback`、`DELETE /api/feedback/:id`（原子持久化至 `~/.pi/agent/feedback/items.json`，自动脱敏诊断摘要中的密钥/令牌），侧栏底部新增「反馈」入口，支持提交反馈、查看/删除历史记录、一键复制 Issue Markdown 与跳转 GitHub 提交。
   - **插件更新检查与自动更新**：新增 `POST /api/extensions/updates/check`、`POST /api/extensions/updates/apply` 与 `GET/POST /api/extensions/auto-update`（严格遵守项目 `trust.json` 门禁，更新时保留自定义名称、技能分组与停用状态），支持手动批量/单项更新与可配置的后台空闲自动更新（默认开启定期检查、关闭自动安装）。`v0.10.1` 经 Codex CLI 与 `pi` 子代理交叉互审加固：提前加锁、空 `ids: []` 拒绝全量安装、按作用域汇总 `availableCount` 并兼容旧配置迁移、JSON 及截断凭据与含特殊字符密码脱敏、反馈存储损坏拒写、后台自动更新逐包空闲检查并延迟回收。
+- 结构化问答、深度访谈 `/grill-me` 与轻量联网工具（v0.11.0）：
+  - **结构化问答卡（`ask_question`）**：交互式 Worker 自动挂载内置工具扩展。Agent 发起选择题时，WebUI 在输入框正上方内联渲染问答卡片（不遮挡上下文与代码），支持推荐徽标、单/多选、「其他」自定义输入、多题进度与非编辑态数字快捷键；断线重连与多标签页通过可重放的 `extension_ui_resolved` 事件同步关闭已回答请求；纯终端 CLI 自动回退原生 `select` / `input`。
+  - **`/grill-me` 深度访谈**：冷启动即可在 `/` 命令菜单选择 `/grill-me`，驱动 Agent 先只读查阅代码，再逐分支通过问答卡对齐方案并给出推荐项。
+  - **轻量联网工具（`web_fetch` & `web_search`）**：`web_fetch` 内置 SSRF 防护、逐跳重定向校验、`2 MB` 体积上限与 HTML 转干净 Markdown 截断；`web_search` 默认开箱支持免 Key DuckDuckGo 搜索，也可在左下角系统状态浮层的「联网搜索」设置中可选配置 Tavily / Brave / 自建 SearXNG（密钥全程脱敏落盘，支持在线测试连通）。
 
 详见 [接口规范](SPEC.md)、[升级与验收](HANDOFF.md)。
 

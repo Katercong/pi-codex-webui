@@ -6,6 +6,7 @@ import { useMemo, useLayoutEffect, useCallback, useEffect, useRef, useState, typ
 
 import { useApp, processKeyFor } from "../../state/AppProvider";
 import { IconChevronDown } from "../ui/Icons";
+import { AskQuestionCard } from "./AskQuestionCard";
 import { ChatHeader } from "./ChatHeader";
 import { EmptyState } from "./EmptyState";
 import { MessageBubble } from "./MessageBubble";
@@ -181,7 +182,15 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
   );
 
   const rows = useMemo(() => conversationRows(messages), [messages]);
-  const firstUi = pendingUi[0] ?? null;
+  const activeAskQuestion = useMemo(
+    () => pendingUi.find((item) => item.kind === "askQuestion" && item.askQuestion) ?? null,
+    [pendingUi],
+  );
+  const standardPendingUi = useMemo(
+    () => pendingUi.filter((item) => item.kind !== "askQuestion"),
+    [pendingUi],
+  );
+  const firstUi = standardPendingUi[0] ?? null;
   const busy =
     streamingStatus === "running" ||
     streamingStatus === "compacting" ||
@@ -200,8 +209,8 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
           <div className="ext-ui-banner-info">
             <span className="status-dot waitingUi" aria-hidden="true" />
             <span className="ext-ui-banner-title">{firstUi.title}</span>
-            {pendingUi.length > 1 && (
-              <span className="ext-ui-banner-count tnum">+{pendingUi.length - 1}</span>
+            {standardPendingUi.length > 1 && (
+              <span className="ext-ui-banner-count tnum">+{standardPendingUi.length - 1}</span>
             )}
           </div>
           {onOpenExtUi && (
@@ -273,6 +282,8 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
       </div>
 
       {showLiveActivityBar && <LiveActivityBar onJumpToActive={scrollToBottom} />}
+
+      {activeAskQuestion && <AskQuestionCard request={activeAskQuestion} />}
 
       {composerSlot}
     </section>

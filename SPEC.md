@@ -650,3 +650,19 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - `GET /api/extensions/auto-update` 与 `POST /api/extensions/auto-update` 读写 `<agentDir>/webui-plugin-updates.json`（对外返回 `{ checkEnabled, autoApply, intervalHours: 6 | 12 | 24, lastCheckedAt, lastUpdatedAt, lastSummary, availableCount }`；内部维护 `availableByScope` 按作用域汇总 `availableCount` 且不对外暴露，兼容仅含 `availableCount` 的旧版配置迁移；默认 `checkEnabled: true`、`autoApply: false`、`intervalHours: 12`）。开启 `autoApply: true` 时必须携带 `X-Webui-Action: confirm`。
   - `POST /api/extensions/updates/check` 接收 `{ cwd? }`，并发对比已安装 Git/npm 插件与远端最新版本（未信任项目返回 `status: "unsupported"` 且不执行外部命令），返回 `ExtensionUpdateCheckResponse`。
   - `POST /api/extensions/updates/apply`（需 `X-Webui-Action: confirm`）接收 `{ cwd?, ids? }`（省略 `ids` 更新全部，显式空数组 `ids: []` 返回零更新而不触发全量安装），在异步校验前获取操作锁防止并发覆盖，严格执行项目 `trust.json` 门禁，更新后保留 `webuiPackageNames`、`webuiGroup` 与 `webuiDisabled`（同步更新停用条目来源）并清理重复旧条目；有更新时回收空闲 Worker 与 MCP 连接池（若后台更新期间 Worker 转为繁忙，则标记待回收并延迟 MCP 释放直至空闲）。后台定时任务仅在 `autoApply === true` 且所有活跃 Worker 均处于 `idle` 时逐包执行自动升级。
+
+### 结构化问答 `ask_question`、`/grill-me` 与联网工具（v0.11.0）
+
+- **内置工具扩展自动挂载**：`buildInteractiveWorkerArgs(extensionPaths?: string | string[])` 兼容单路径与数组，交互式会话自动挂载 `image-budget-extension.js` 与 `webui-tools-extension.js`，并始终注入 `PI_WEBUI_AGENT_DIR` 与 `PI_WEBUI_SESSION_ID`。
+- **结构化问答契约（`src/shared/session.ts`、`src/server/ask-question-core.ts`）**：
+  - `ExtensionUiRequest` 新增可选 `kind?: "standard" | "askQuestion"` 与 `askQuestion?: AskQuestionPayload | null`（含 `version: 1`、`title`、`mode?: "ask" | "grill"`、`questions: AskQuestionItem[]`）。
+  - WebUI 模式下通过 `pi --mode rpc` 原生 `ctx.ui.input` 的 `placeholder` 传输带前缀 `__pi_webui_ask_question_v1__:` 的 JSON 信封（上限 `64 KB`）；`WorkerPool` 的 `normalizePendingUiRequest` 解码后填充 `kind: "askQuestion"` 与 `askQuestion` 并清空原始 `placeholder`，同步应用于 `threadSnapshot.pendingUiRequests` 与广播 `rpcEvent`。纯终端 CLI 环境自动回退为逐题 `ctx.ui.select` / `ctx.ui.input`。
+  - **可重放完成事件**：`WorkerPool.sendExtensionUiResponse` 在确实移除对应 `pendingUiRequests` 项后追加并广播幂等同步事件 `{ type: "extension_ui_resolved", id }`（递增 `seq` 并写入环形缓冲），确保断线重连 `replay` 与多标签页不会重新弹出已回答的问答卡或确认框。
+  - 前端在输入框正上方内联渲染 `AskQuestionCard`（不遮挡历史对话、不弹出 `ExtensionUiModal`、零额外 `[role="timer"]`），支持多题进度、推荐徽标、单/多选、「其他」自定义输入、非编辑态快捷键与 `Map` 原型键安全草稿索引。提交回传 JSON 字符串 `{ answers: AskQuestionAnswer[] }`，取消回传 `{ cancelled: true }`。
+- **`/grill-me` 命令**：扩展注册 `grill-me` 斜杠命令（前端 `SlashCommandPopover` 内建预置并按名称去重，冷启动新会话立即可见），引导 Agent 先只读查代码再逐分支调用 `ask_question` 对齐设计方案。
+- **轻量联网工具与搜索配置（`src/server/web-tools-core.ts`、`src/server/web-search-config.ts`）**：
+  - `web_fetch`：基于 Node 原生 `fetch`，内置 SSRF 校验（拦截本机、内网、链路本地、保留段、IPv4-mapped IPv6 及 DNS 解析命中受限地址，最多 `5` 跳 `redirect: "manual"` 逐跳复检）、`15s` 超时、`2 MB` 流式读取硬上限、HTML 转干净 Markdown（剥离噪声标签并解码实体）与 `maxChars`（默认 `16000`，范围 `1000..40000`）截断。
+  - `web_search`：支持 `"auto" | "duckduckgo" | "tavily" | "brave" | "searxng"`（默认 `"auto"`，按 `tavily` → `brave` → `searxng` → `duckduckgo` 优先选择；DuckDuckGo 支持 HTML/Lite 免 Key 解析与 `uddg=` 链接解包）。
+  - `GET /api/system/web-search`：返回脱敏后的 `MaskedWebSearchConfig`（`{ provider, hasTavilyKey, maskedTavilyKey, hasBraveKey, maskedBraveKey, searxngUrl }`，永不返回明文密钥）。
+  - `POST /api/system/web-search`：接收 `WebSearchConfigUpdateRequest`（留空保留旧密钥，仅 `clearTavilyKey: true` / `clearBraveKey: true` 清空，校验密钥格式与 `http(s)` 地址，文件损坏拒绝覆写），原子写入 `<agentDir>/webui-web-search.json`（`0o600`），实时生效无需重启 Worker。
+  - `POST /api/system/web-search/test`：基于当前配置与可选草稿补丁执行轻量连通测试（支持可选 `query`），返回 `WebSearchTestResponse`（`{ ok, provider, latencyMs, resultCount, error? }`）。
