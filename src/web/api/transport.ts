@@ -6,6 +6,13 @@ import type {
   CreateWorkspaceRequest,
   DiscoverModelsRequest,
   DiscoverModelsResponse,
+  ExtensionAutoUpdateConfig,
+  ExtensionUpdateApplyRequest,
+  ExtensionUpdateApplyResponse,
+  ExtensionUpdateCheckResponse,
+  FeedbackCreateRequest,
+  FeedbackEntry,
+  FeedbackListResponse,
   ForkSessionRequest,
   FsFilePreviewResponse,
   FsExistsResponse,
@@ -168,6 +175,19 @@ export interface CodexTransport {
   /** 更新项目信任状态（true 信任，false 不信任，null 清除）。 */
   setProjectTrust(cwd: string, trusted: boolean | null): Promise<ProjectTrustStatus>;
   manage<T>(path: string, data: unknown): Promise<T>;
+
+  /** 插件更新检查、批量更新与自动更新设置。 */
+  getExtensionAutoUpdate(): Promise<ExtensionAutoUpdateConfig>;
+  setExtensionAutoUpdate(
+    patch: Partial<Pick<ExtensionAutoUpdateConfig, "checkEnabled" | "autoApply" | "intervalHours">>,
+  ): Promise<ExtensionAutoUpdateConfig>;
+  checkExtensionUpdates(cwd?: string): Promise<ExtensionUpdateCheckResponse>;
+  applyExtensionUpdates(body: ExtensionUpdateApplyRequest): Promise<ExtensionUpdateApplyResponse>;
+
+  /** 用户反馈列表、提交与删除。 */
+  listFeedback(limit?: number): Promise<FeedbackListResponse>;
+  createFeedback(body: FeedbackCreateRequest): Promise<FeedbackEntry>;
+  deleteFeedback(id: string): Promise<{ deleted: boolean; id: string }>;
 
   /** 定时任务列表。 */
   listSchedules(): Promise<ScheduledTask[]>;

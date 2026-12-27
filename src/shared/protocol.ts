@@ -4,7 +4,7 @@
  */
 
 import type { ContextUsage, ImageAttachment, SessionSummary, ThinkingLevel } from "./session.js";
-import type { ApiError, SystemMetrics, WorkerStatus } from "./system.js";
+import type { ApiError, ConnectionState, SystemMetrics, WorkerStatus } from "./system.js";
 
 /* -------------------------------------------------------------------------- */
 /* 客户端 -> 服务端（SPEC §8.4）                                                */
@@ -92,6 +92,16 @@ export interface ModelRef {
   reasoning: boolean;
 }
 
+/** 模型接口或摘要自动重试状态。 */
+export interface RetryNotice {
+  kind: "model" | "summarization";
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  errorMessage: string;
+  startedAt: string;
+}
+
 /** 订阅活跃会话下发的运行态全量快照（SPEC §3.4 / §8.4）。 */
 export interface ThreadSnapshot {
   sessionId: string;
@@ -100,6 +110,8 @@ export interface ThreadSnapshot {
   status: WorkerStatus;
   isStreaming: boolean;
   isCompacting: boolean;
+  compactionReason?: "manual" | "threshold" | "overflow" | null;
+  retryState?: RetryNotice | null;
   model: unknown | null;
   thinkingLevel: string | null;
   availableThinkingLevels: string[];
@@ -398,4 +410,108 @@ export interface ProvidersResponse {
   providers: MaskedProviderConfig[];
   defaultProviderId: string | null;
   defaultModelId: string | null;
+}
+
+/* -------------------------------------------------------------------------- */
+/* REST：用户反馈（SPEC §8.3 /api/feedback）                                    */
+/* -------------------------------------------------------------------------- */
+
+export type FeedbackCategory = "bug" | "ux" | "feature" | "other";
+
+export interface FeedbackDiagnostics {
+  version: string | null;
+  modelId: string | null;
+  thinkingLevel: string | null;
+  connectionState: ConnectionState;
+  workerStatus: WorkerStatus | null;
+  viewport: string | null;
+  userAgent: string | null;
+  recentError: string | null;
+}
+
+export interface FeedbackCreateRequest {
+  category: FeedbackCategory;
+  title: string;
+  description: string;
+  steps?: string;
+  includeDiagnostics?: boolean;
+  diagnostics?: FeedbackDiagnostics;
+}
+
+export interface FeedbackEntry {
+  id: string;
+  category: FeedbackCategory;
+  title: string;
+  description: string;
+  steps: string;
+  createdAt: string;
+  diagnostics: FeedbackDiagnostics | null;
+}
+
+export interface FeedbackListResponse {
+  items: FeedbackEntry[];
+  total: number;
+}
+
+/* -------------------------------------------------------------------------- */
+/* REST：插件更新检查与自动更新（SPEC §8.3 /api/extensions/updates/*）            */
+/* -------------------------------------------------------------------------- */
+
+export type ExtensionUpdateStatus = "upToDate" | "updateAvailable" | "unsupported" | "error";
+
+export interface ExtensionUpdateItem {
+  id: string;
+  name: string;
+  group: "ext" | "skill";
+  scope: "global" | "project";
+  cwd?: string;
+  sourceKind: "git" | "npm" | "local";
+  currentSource: string;
+  currentVersion: string;
+  latestSource: string | null;
+  latestVersion: string | null;
+  status: ExtensionUpdateStatus;
+  message?: string;
+  enabled: boolean;
+}
+
+export interface ExtensionUpdateCheckRequest {
+  cwd?: string;
+}
+
+export interface ExtensionUpdateCheckResponse {
+  checkedAt: string;
+  items: ExtensionUpdateItem[];
+  updateCount: number;
+}
+
+export interface ExtensionUpdateApplyRequest {
+  cwd?: string;
+  ids?: string[];
+}
+
+export interface ExtensionUpdateApplyResultItem {
+  id: string;
+  name: string;
+  previousSource: string;
+  nextSource: string | null;
+  updated: boolean;
+  error?: string;
+}
+
+export interface ExtensionUpdateApplyResponse {
+  appliedAt: string;
+  updatedCount: number;
+  failedCount: number;
+  results: ExtensionUpdateApplyResultItem[];
+}
+
+export interface ExtensionAutoUpdateConfig {
+  checkEnabled: boolean;
+  autoApply: boolean;
+  intervalHours: 6 | 12 | 24;
+  lastCheckedAt: string | null;
+  lastUpdatedAt: string | null;
+  lastSummary: string | null;
+  availableCount: number;
 }

@@ -1,8 +1,8 @@
 "use client";
 
-import { memo, useRef, useCallback, useMemo, type ReactNode } from "react";
+import { memo, useRef, useCallback, useMemo, useState, type ReactNode } from "react";
 
-import type { AssistantMessage, ChatMessage, ImageAttachment, UserMessage } from "@shared/index";
+import type { AssistantMessage, ChatMessage, GeneratedImageAsset, ImageAttachment, UserMessage } from "@shared/index";
 
 import { stepsEqual } from "../../state/messageReconcile";
 import { type RunStage, useChatActions, type LightboxImage } from "../../state/AppProvider";
@@ -14,6 +14,7 @@ import { IconCopy, IconFork } from "../ui/Icons";
 import { useVerifiedAutoAssets } from "./useVerifiedAssets";
 import { AgentImageCard } from "./AgentImageCard";
 import { extractLocalImageAssets, imageSources, withImagePreviewWidth } from "./imagePaths";
+import { isReadToolName } from "./stageModel";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ProcessPanel } from "./ProcessPanel";
 import { TimelineMarker } from "./TimelineMarker";
@@ -23,11 +24,56 @@ export interface MessageBubbleProps {
   message: ChatMessage;
   steps?: AssistantMessage[];
   processOpen?: boolean;
+  processUserToggled?: boolean;
   failedPrompt?: UserMessage | null;
   runStage?: RunStage | null;
   runStartedAt?: number | null;
   turn?: number;
   onOpenDiff?: (path: string) => void;
+}
+
+const MAX_INLINE_GALLERY_VISIBLE = 6;
+
+function ImageGalleryGrid({
+  items,
+  allAssets,
+}: {
+  items: Array<{ asset: GeneratedImageAsset; optional: boolean }>;
+  allAssets: GeneratedImageAsset[];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  if (items.length === 0) return null;
+  const shouldFold = items.length > MAX_INLINE_GALLERY_VISIBLE;
+  const visible = shouldFold && !expanded ? items.slice(0, MAX_INLINE_GALLERY_VISIBLE) : items;
+  const countAttr = visible.length <= 1 ? "1" : visible.length === 2 ? "2" : "many";
+  const indexMap = new Map<string, number>();
+  allAssets.forEach((a, i) => indexMap.set(a.id, i));
+
+  return (
+    <div className="agent-img-section">
+      <div className="agent-img-grid" data-count={countAttr}>
+        {visible.map(({ asset, optional }, idx) => (
+          <AgentImageCard
+            key={asset.id}
+            asset={asset}
+            allAssets={allAssets}
+            index={indexMap.get(asset.id) ?? idx}
+            optional={optional}
+          />
+        ))}
+      </div>
+      {shouldFold && (
+        <button
+          type="button"
+          className="text-btn bordered agent-img-fold-btn tnum"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {expanded ? "收起多余图片" : `展开全部 ${items.length} 张图片`}
+        </button>
+      )}
+    </div>
+  );
 }
 
 function MessageActions({
@@ -273,6 +319,7 @@ function bubbleEqual(a: MessageBubbleProps, b: MessageBubbleProps) {
     a.sessionId === b.sessionId &&
     a.onOpenDiff === b.onOpenDiff &&
     a.processOpen === b.processOpen &&
+    a.processUserToggled === b.processUserToggled &&
     a.failedPrompt === b.failedPrompt &&
     a.runStage === b.runStage &&
     a.runStartedAt === b.runStartedAt
@@ -285,6 +332,7 @@ const AssistantBubble = memo(function AssistantBubble({
   turn,
   onOpenDiff,
   processOpen,
+  processUserToggled,
   failedPrompt,
   runStage,
   runStartedAt,
@@ -293,7 +341,8 @@ const AssistantBubble = memo(function AssistantBubble({
   const stepsRef = useRef(incoming);
   if (!stepsEqual(stepsRef.current, incoming)) stepsRef.current = incoming;
   const steps = stepsRef.current;
-  const direct = useMemo(
+
+  const directAll = useMemo(
     () => [...(steps ?? []).flatMap((p) => p.images), ...message.images],
     [steps, message.images],
   );
@@ -308,48 +357,145 @@ const AssistantBubble = memo(function AssistantBubble({
         : null,
     [activeCwd, transport],
   );
-  const toolAssets = useMemo(() => {
-    if (!options) return [];
+
+  // Extract tool-referenced image paths for stage thumbnails & non-read output fallbacks
+  const { allToolPathAssets, nonReadToolPathAssets } = useMemo(() => {
+    if (!options) return { allToolPathAssets: [] as GeneratedImageAsset[], nonReadToolPathAssets: [] as GeneratedImageAsset[] };
     const tools = [...(steps ?? []).flatMap((p) => p.tools), ...message.tools].filter(
       (t) => t.status !== "running",
     );
-    return extractLocalImageAssets(
-      { texts: [], toolArgs: tools.map((t) => t.args), toolOutputs: tools.map((t) => t.output ?? "") },
-      options,
-    );
+    const nonReadTools = tools.filter((t) => !isReadToolName(t.toolName));
+    return {
+      allToolPathAssets: extractLocalImageAssets(
+        { texts: [], toolArgs: tools.map((t) => t.args), toolOutputs: tools.map((t) => t.output ?? "") },
+        options,
+      ),
+      nonReadToolPathAssets: extractLocalImageAssets(
+        {
+          texts: [],
+          toolArgs: nonReadTools.map((t) => t.args),
+          toolOutputs: nonReadTools.map((t) => t.output ?? ""),
+        },
+        options,
+      ),
+    };
   }, [options, steps, message.tools]);
-  const settledText = message.isStreaming ? "" : message.text;
-  const textAssets = useMemo(
-    () =>
-      options && !message.isStreaming
-        ? extractLocalImageAssets({ texts: [...(steps ?? []).map((p) => p.text), settledText] }, options)
-        : [],
-    [options, steps, settledText, message.isStreaming],
-  );
-  const { directAssets, autoCandidates } = useMemo(() => {
-    const seenUrls = new Set<string>(),
-      seenPaths = new Set<string>();
-    const directAssets: typeof direct = [];
-    const autoCandidates: typeof direct = [];
-    for (const assets of [direct, toolAssets, textAssets]) {
-      for (const asset of assets) {
-        const path = asset.path?.replace(/\\/g, "/").toLowerCase();
-        if (seenUrls.has(asset.data) || (path && seenPaths.has(path))) continue;
-        seenUrls.add(asset.data);
-        if (path) seenPaths.add(path);
-        (assets === direct ? directAssets : autoCandidates).push(asset);
-      }
-    }
-    return { directAssets, autoCandidates };
-  }, [direct, toolAssets, textAssets]);
-  const verifiedAuto = useVerifiedAutoAssets(activeCwd, autoCandidates, transport, markImageFailed);
-  const galleryAssets = useMemo(() => [
-    ...directAssets.map((asset) => ({ asset, optional: false })),
-    ...verifiedAuto.map((asset) => ({ asset, optional: true })),
-  ], [directAssets, verifiedAuto]);
 
-  const galleryAllAssets = useMemo(() => galleryAssets.map((item) => item.asset), [galleryAssets]);
-  const galleryCountAttr = galleryAssets.length <= 1 ? "1" : galleryAssets.length === 2 ? "2" : "many";
+  const settledText = message.isStreaming ? "" : message.text;
+  const textCandidates = useMemo(
+    () => (options && !message.isStreaming ? extractLocalImageAssets({ texts: [settledText] }, options) : []),
+    [options, settledText, message.isStreaming],
+  );
+
+  const verifiedStageAssets = useVerifiedAutoAssets(activeCwd, allToolPathAssets, transport, markImageFailed);
+  const verifiedTextAssets = useVerifiedAutoAssets(activeCwd, textCandidates, transport, markImageFailed);
+  const verifiedNonReadToolAssets = useVerifiedAutoAssets(
+    activeCwd,
+    nonReadToolPathAssets,
+    transport,
+    markImageFailed,
+  );
+
+  const directOptionalMap = useMemo(() => {
+    const map = new Map<string, boolean>();
+    for (const img of directAll) map.set(img.data, false);
+    return map;
+  }, [directAll]);
+
+  // Decide conclusion images strictly AFTER streaming settles
+  const { inlineConclusionAssets, trailingConclusionItems, allConclusionAssets } = useMemo(() => {
+    if (message.isStreaming) {
+      return {
+        inlineConclusionAssets: [] as GeneratedImageAsset[],
+        trailingConclusionItems: [] as Array<{ asset: GeneratedImageAsset; optional: boolean }>,
+        allConclusionAssets: [] as GeneratedImageAsset[],
+      };
+    }
+
+    const dedupe = (items: Array<{ asset: GeneratedImageAsset; optional: boolean }>) => {
+      const seenUrls = new Set<string>();
+      const seenPaths = new Set<string>();
+      const out: Array<{ asset: GeneratedImageAsset; optional: boolean }> = [];
+      for (const item of items) {
+        const path = item.asset.path?.replace(/\\/g, "/").toLowerCase();
+        if (seenUrls.has(item.asset.data) || (path && seenPaths.has(path))) continue;
+        seenUrls.add(item.asset.data);
+        if (path) seenPaths.add(path);
+        out.push(item);
+      }
+      return out;
+    };
+
+    // Priority 1: images explicitly mentioned in final text (strict text appearance order)
+    if (verifiedTextAssets.length > 0) {
+      // If a direct asset matches the same path/url, prefer the direct asset so it doesn't show optional probe
+      const directByPath = new Map<string, GeneratedImageAsset>();
+      const directByUrl = new Map<string, GeneratedImageAsset>();
+      for (const d of directAll) {
+        directByUrl.set(d.data, d);
+        if (d.path) directByPath.set(d.path.replace(/\\/g, "/").toLowerCase(), d);
+      }
+      const ordered = dedupe(
+        verifiedTextAssets.map((v) => {
+          const pKey = v.path?.replace(/\\/g, "/").toLowerCase();
+          const matched = directByUrl.get(v.data) ?? (pKey ? directByPath.get(pKey) : undefined);
+          return matched ? { asset: matched, optional: false } : { asset: v, optional: true };
+        }),
+      );
+      const assetsOnly = ordered.map((item) => item.asset);
+      return {
+        inlineConclusionAssets: assetsOnly,
+        trailingConclusionItems: [] as Array<{ asset: GeneratedImageAsset; optional: boolean }>,
+        allConclusionAssets: assetsOnly,
+      };
+    }
+
+    // Priority 2: non-read generated direct images + verified non-read tool output paths
+    const nonReadDirect = directAll.filter((img) => !isReadToolName(img.sourceToolName));
+    const generatedFallback = dedupe([
+      ...nonReadDirect.map((asset) => ({ asset, optional: false })),
+      ...verifiedNonReadToolAssets.map((asset) => ({ asset, optional: true })),
+    ]);
+    if (generatedFallback.length > 0) {
+      return {
+        inlineConclusionAssets: [] as GeneratedImageAsset[],
+        trailingConclusionItems: generatedFallback,
+        allConclusionAssets: generatedFallback.map((item) => item.asset),
+      };
+    }
+
+    // Priority 3: tool-only turn with no conclusion text (keep direct images visible)
+    if (!message.text.trim() && directAll.length > 0) {
+      const toolOnlyItems = dedupe(directAll.map((asset) => ({ asset, optional: false })));
+      return {
+        inlineConclusionAssets: [] as GeneratedImageAsset[],
+        trailingConclusionItems: toolOnlyItems,
+        allConclusionAssets: toolOnlyItems.map((item) => item.asset),
+      };
+    }
+
+    // Otherwise: final text exists without image references and only read-tool old images were viewed.
+    // Those stay cleanly in the collapsed ProcessPanel stage and Lightbox filmstrip.
+    return {
+      inlineConclusionAssets: [] as GeneratedImageAsset[],
+      trailingConclusionItems: [] as Array<{ asset: GeneratedImageAsset; optional: boolean }>,
+      allConclusionAssets: [] as GeneratedImageAsset[],
+    };
+  }, [message.isStreaming, message.text, directAll, verifiedTextAssets, verifiedNonReadToolAssets]);
+
+  const renderInlineGallery = useCallback(
+    (items: GeneratedImageAsset[], fullAssets: GeneratedImageAsset[], galleryKey: string) => (
+      <ImageGalleryGrid
+        key={galleryKey}
+        items={items.map((asset) => ({
+          asset,
+          optional: directOptionalMap.has(asset.data) ? false : true,
+        }))}
+        allAssets={fullAssets}
+      />
+    ),
+    [directOptionalMap],
+  );
 
   const handleFork = useCallback(() => {
     if (!message.entryId) return;
@@ -372,8 +518,10 @@ const AssistantBubble = memo(function AssistantBubble({
       <div className="assistant-col">
         <ProcessPanel
           isOpen={processOpen}
+          userToggled={processUserToggled}
           runStage={runStage}
           runStartedAt={runStartedAt}
+          verifiedStageAssets={verifiedStageAssets}
           preamble={false}
           steps={steps}
           turn={turn}
@@ -388,21 +536,14 @@ const AssistantBubble = memo(function AssistantBubble({
             text={message.text}
             codeBlocks={message.codeBlocks}
             isStreaming={message.isStreaming && message.phase === "answering"}
+            inlineImages={inlineConclusionAssets.length > 0 ? inlineConclusionAssets : undefined}
+            allGalleryAssets={allConclusionAssets.length > 0 ? allConclusionAssets : undefined}
+            renderGallery={inlineConclusionAssets.length > 0 ? renderInlineGallery : undefined}
           />
         )}
 
-        {galleryAssets.length > 0 && (
-          <div className="agent-img-grid" data-count={galleryCountAttr}>
-            {galleryAssets.map(({ asset, optional }, index) => (
-              <AgentImageCard
-                key={asset.id}
-                asset={asset}
-                allAssets={galleryAllAssets}
-                index={index}
-                optional={optional}
-              />
-            ))}
-          </div>
+        {trailingConclusionItems.length > 0 && (
+          <ImageGalleryGrid items={trailingConclusionItems} allAssets={allConclusionAssets} />
         )}
 
         {failedPrompt?.role === "user" && (
@@ -447,6 +588,7 @@ export const MessageBubble = memo(function MessageBubble({
   message,
   steps,
   processOpen,
+  processUserToggled,
   failedPrompt,
   runStage,
   runStartedAt,
@@ -462,6 +604,7 @@ export const MessageBubble = memo(function MessageBubble({
   return (
     <AssistantBubble
       processOpen={processOpen}
+      processUserToggled={processUserToggled}
       failedPrompt={failedPrompt}
       runStage={runStage}
       runStartedAt={runStartedAt}

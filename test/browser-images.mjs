@@ -251,6 +251,105 @@ try {
       assert.equal(await page.locator(".lightbox-backdrop select").count(), 0);
       await page.getByRole("button", { name: "关闭预览" }).click();
 
+      // 5. v0.10.0: Inline ordered multimodal conclusion, read-only image exclusion, and >6 overflow fold
+      for (let i = 1; i <= 7; i += 1) {
+        await fs.writeFile(path.join(realWs, "renders", `batch_${i}.png`), i % 2 === 0 ? pngA : pngB);
+      }
+      const s4Res = await fetch(`${server.url}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: realWs, title: "Multimodal Order QA" }),
+      });
+      const s4 = await s4Res.json();
+      await fs.appendFile(
+        s4.filePath,
+        [
+          JSON.stringify({
+            type: "message",
+            id: "u1",
+            message: { role: "user", content: [{ type: "text", text: "对比并生成" }] },
+          }),
+          JSON.stringify({
+            type: "message",
+            id: "a1",
+            parentId: "u1",
+            message: {
+              role: "assistant",
+              content: [{ type: "toolCall", id: "read-old", name: "read", arguments: { path: "renders/old_ref.png" } }],
+            },
+          }),
+          JSON.stringify({
+            type: "message",
+            id: "t1",
+            parentId: "a1",
+            message: {
+              role: "toolResult",
+              toolCallId: "read-old",
+              content: [{ type: "image", data: tinyPngB64, mimeType: "image/png" }],
+            },
+          }),
+          JSON.stringify({
+            type: "message",
+            id: "a2",
+            parentId: "t1",
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "text",
+                  text: "第一段先展示 `renders/comfy_b.png`。\n\n第二段再展示 `renders/comfy_a.png`。",
+                },
+              ],
+            },
+          }),
+          JSON.stringify({
+            type: "message",
+            id: "u2",
+            parentId: "a2",
+            message: { role: "user", content: [{ type: "text", text: "给我七张" }] },
+          }),
+          JSON.stringify({
+            type: "message",
+            id: "a3",
+            parentId: "u2",
+            message: {
+              role: "assistant",
+              content: [
+                {
+                  type: "text",
+                  text: [1, 2, 3, 4, 5, 6, 7].map((i) => `\`renders/batch_${i}.png\``).join("、"),
+                },
+              ],
+            },
+          }),
+        ].join("\n") + "\n",
+      );
+
+      await page.goto(server.url);
+      if (width === 390 && (await btn("展开侧栏").isVisible())) await btn("展开侧栏").click();
+      await page.getByText("Multimodal Order QA", { exact: true }).first().click();
+      await page.locator('.agent-img-stage img[alt="comfy_b.png"]').waitFor();
+      await page.locator('.agent-img-stage img[alt="comfy_a.png"]').waitFor();
+
+      // Strict appearance ordering: comfy_b.png appears before comfy_a.png
+      const order = await page.evaluate(() => {
+        const imgs = Array.from(document.querySelectorAll(".md-content .agent-img-stage img")).map((el) =>
+          el.getAttribute("alt"),
+        );
+        return imgs.filter((a) => a === "comfy_b.png" || a === "comfy_a.png");
+      });
+      assert.deepEqual(order, ["comfy_b.png", "comfy_a.png"]);
+
+      // Pure read-only image old_ref.png is excluded from the conclusion gallery
+      assert.equal(await page.locator('.md-content .agent-img-card', { hasText: "old_ref.png" }).count(), 0);
+
+      // >6 overflow fold toggle
+      const foldBtn = page.getByRole("button", { name: "展开全部 7 张图片" });
+      await foldBtn.waitFor();
+      await foldBtn.click();
+      await page.getByRole("button", { name: "收起多余图片" }).waitFor();
+      await page.locator('.agent-img-stage img[alt="batch_7.png"]').waitFor();
+
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
       assert.equal(overflow, false);
       assert.deepEqual(errors, []);

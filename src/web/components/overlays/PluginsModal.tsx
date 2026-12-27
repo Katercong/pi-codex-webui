@@ -3,8 +3,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import type {
+  ExtensionAutoUpdateConfig,
   ExtensionItem,
   ExtensionItemGroup,
+  ExtensionUpdateItem,
   ProjectTrustStatus,
   ResourceChange,
 } from "@shared/index";
@@ -55,6 +57,11 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
   const [trustBusy, setTrustBusy] = useState(false);
   const [tokenEnv, setTokenEnv] = useState("");
   const [status, setStatus] = useState("");
+  const [autoUpdate, setAutoUpdate] = useState<ExtensionAutoUpdateConfig | null>(null);
+  const [autoUpdateOpen, setAutoUpdateOpen] = useState(false);
+  const [updatesById, setUpdatesById] = useState<Record<string, ExtensionUpdateItem>>({});
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [applyingUpdates, setApplyingUpdates] = useState(false);
   const cwd = global ? undefined : activeSession?.cwd;
   const [addGroup, setAddGroup] = useState<ExtensionItemGroup>("ext");
   const [addName, setAddName] = useState("");
@@ -107,7 +114,14 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
     let current = true;
     setItems([]);
     setStatus("");
+    setUpdatesById({});
     setFormError(null);
+    transport
+      .getExtensionAutoUpdate()
+      .then((cfg) => {
+        if (current) setAutoUpdate(cfg);
+      })
+      .catch(() => {});
     if (!global && !cwd) {
       setTrustState(null);
       setFormError("请先选择工作区会话");
@@ -148,6 +162,88 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
       });
     }
   }, [trustPrompt]);
+
+  async function handleCheckUpdates() {
+    if (!transport || checkingUpdates || applyingUpdates || (!global && !cwd)) return;
+    setCheckingUpdates(true);
+    setFormError(null);
+    try {
+      const res = await transport.checkExtensionUpdates(cwd);
+      const map: Record<string, ExtensionUpdateItem> = {};
+      for (const item of res.items) map[item.id] = item;
+      setUpdatesById(map);
+      setAutoUpdate((prev) =>
+        prev ? { ...prev, lastCheckedAt: res.checkedAt, availableCount: res.updateCount } : prev,
+      );
+      pushToast(res.updateCount > 0 ? `发现 ${res.updateCount} 项可更新插件` : "当前插件均为最新");
+    } catch (e) {
+      setFormError(e instanceof Error ? e.message : "检查更新失败");
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }
+
+  async function handleApplyUpdates(ids?: string[]) {
+    if (!transport || applyingUpdates || checkingUpdates || (!global && !cwd)) return;
+    const countLabel = ids?.length ? `${ids.length} 项` : "全部可更新";
+    if (!window.confirm(`确定更新${countLabel}插件？第三方代码可能以当前用户权限运行。`)) return;
+    setApplyingUpdates(true);
+    setFormError(null);
+    try {
+      const res = await transport.applyExtensionUpdates({ cwd, ids });
+      const msg =
+        res.updatedCount > 0
+          ? `已更新 ${res.updatedCount} 项${res.failedCount > 0 ? `，失败 ${res.failedCount} 项` : ""}`
+          : res.failedCount > 0
+            ? `更新失败 ${res.failedCount} 项`
+            : "暂无可更新插件";
+      setStatus(msg);
+      pushToast(msg, res.failedCount > 0 ? "warn" : "ok");
+      await reloadScopeList(cwd);
+      const refreshedCfg = await transport.getExtensionAutoUpdate().catch(() => null);
+      if (refreshedCfg) setAutoUpdate(refreshedCfg);
+      if (res.updatedCount > 0) {
+        setUpdatesById((prev) => {
+          const next = { ...prev };
+          for (const r of res.results) {
+            if (r.updated) delete next[r.id];
+          }
+          return next;
+        });
+      }
+    } catch (e) {
+      if (!global && cwd && isUntrustedError(e)) {
+        setFormError("请先信任当前项目后再更新");
+        return;
+      }
+      setFormError(e instanceof Error ? e.message : "更新失败");
+    } finally {
+      setApplyingUpdates(false);
+    }
+  }
+
+  async function handleUpdateAutoCfg(
+    patch: Partial<Pick<ExtensionAutoUpdateConfig, "checkEnabled" | "autoApply" | "intervalHours">>,
+  ) {
+    if (!transport) return;
+    if (
+      patch.autoApply === true &&
+      !window.confirm("开启后将在后台空闲时自动升级全局及已信任项目的插件。确定启用？")
+    ) {
+      return;
+    }
+    try {
+      const next = await transport.setExtensionAutoUpdate(patch);
+      setAutoUpdate(next);
+      pushToast("已保存自动更新设置");
+    } catch (e) {
+      setFormError(e instanceof Error ? e.message : "保存自动更新设置失败");
+    }
+  }
+
+  const updateAvailableIds = Object.values(updatesById)
+    .filter((item) => item.status === "updateAvailable")
+    .map((item) => item.id);
 
   async function reloadScopeList(targetCwd: string | undefined) {
     const items = await transport.listExtensions(targetCwd);
@@ -569,14 +665,88 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
           )
         )}
         {trustPanel}
-        <button
-          type="button"
-          className="text-btn bordered"
-          disabled={!!busyId || trustBusy}
-          onClick={() => void act("check")}
-        >
-          检查 MCP 连接
-        </button>
+        <div className="ov-update-toolbar">
+          <button
+            type="button"
+            className="text-btn bordered"
+            disabled={!!busyId || trustBusy || checkingUpdates || applyingUpdates || (!global && !cwd)}
+            onClick={() => void handleCheckUpdates()}
+          >
+            {checkingUpdates ? "检查中…" : "检查更新"}
+          </button>
+          {updateAvailableIds.length > 0 && (
+            <button
+              type="button"
+              className="text-btn primary tnum"
+              disabled={!!busyId || trustBusy || checkingUpdates || applyingUpdates}
+              onClick={() => void handleApplyUpdates(updateAvailableIds)}
+            >
+              {applyingUpdates ? "更新中…" : `全部更新 (${updateAvailableIds.length})`}
+            </button>
+          )}
+          <button
+            type="button"
+            className="text-btn bordered"
+            aria-expanded={autoUpdateOpen}
+            onClick={() => setAutoUpdateOpen((prev) => !prev)}
+          >
+            自动更新设置
+          </button>
+          <button
+            type="button"
+            className="text-btn bordered"
+            disabled={!!busyId || trustBusy}
+            onClick={() => void act("check")}
+          >
+            检查 MCP 连接
+          </button>
+        </div>
+        {autoUpdateOpen && autoUpdate && (
+          <div className="ov-card ov-stack">
+            <label className="ov-check-row">
+              <input
+                type="checkbox"
+                checked={autoUpdate.checkEnabled}
+                onChange={(e) => void handleUpdateAutoCfg({ checkEnabled: e.target.checked })}
+              />
+              <span>定期检查插件更新</span>
+            </label>
+            <label className="ov-check-row">
+              <input
+                type="checkbox"
+                checked={autoUpdate.autoApply}
+                onChange={(e) => void handleUpdateAutoCfg({ autoApply: e.target.checked })}
+              />
+              <span>自动安装已信任更新（仅在无活跃任务时执行）</span>
+            </label>
+            <div className="ov-field">
+              <span className="ov-label">检查间隔</span>
+              <div className="ov-seg-wrap" role="tablist" aria-label="插件更新检查间隔">
+                {([6, 12, 24] as const).map((hours) => (
+                  <button
+                    key={hours}
+                    type="button"
+                    role="tab"
+                    className="seg-tab tnum"
+                    aria-selected={autoUpdate.intervalHours === hours}
+                    onClick={() => void handleUpdateAutoCfg({ intervalHours: hours })}
+                  >
+                    {hours} 小时
+                  </button>
+                ))}
+              </div>
+            </div>
+            {(autoUpdate.lastCheckedAt || autoUpdate.lastSummary) && (
+              <div className="ov-hint tnum">
+                {autoUpdate.lastCheckedAt
+                  ? `上次检查 ${new Date(autoUpdate.lastCheckedAt).toLocaleString("zh-CN")}`
+                  : ""}
+                {autoUpdate.lastCheckedAt && autoUpdate.lastSummary ? " · " : ""}
+                {autoUpdate.lastSummary ?? ""}
+              </div>
+            )}
+          </div>
+        )}
         {status && (
           <div className="ov-hint" style={{ whiteSpace: "pre-wrap" }}>
             {status}
@@ -597,12 +767,26 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
                 <div className="ov-empty">暂无{group.label}</div>
               ) : (
                 items.map((item) => {
+                  const updateInfo = item.group !== "mcp" ? updatesById[item.id] : undefined;
                   return (
                     <div key={item.id} className="plugin-entry">
                       <div className="ov-row-card">
                         <div className="ov-row-main">
                           <div className="ov-row-title">
                             <span>{item.name}</span>
+                            {updateInfo?.status === "updateAvailable" && (
+                              <span className="ov-badge warn tnum">
+                                可更新 {updateInfo.currentVersion} → {updateInfo.latestVersion}
+                              </span>
+                            )}
+                            {updateInfo?.status === "upToDate" && (
+                              <span className="ov-badge ok">已是最新</span>
+                            )}
+                            {updateInfo?.status === "error" && (
+                              <span className="ov-badge" title={updateInfo.message}>
+                                检查失败
+                              </span>
+                            )}
                           </div>
                           <div className="ov-row-desc">{item.description}</div>
                           {item.source && item.source !== item.name && item.source !== item.description && (
@@ -610,6 +794,16 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
                           )}
                         </div>
                         <div className="ov-row-actions">
+                          {updateInfo?.status === "updateAvailable" && (
+                            <button
+                              type="button"
+                              className="text-btn primary"
+                              disabled={!!busyId || trustBusy || applyingUpdates}
+                              onClick={() => void handleApplyUpdates([item.id])}
+                            >
+                              更新
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="text-btn"

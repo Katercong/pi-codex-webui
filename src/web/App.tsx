@@ -8,6 +8,7 @@ import { Composer } from "./components/composer";
 import { Lightbox, ReviewDrawer } from "./components/drawer";
 import {
   ExtensionUiModal,
+  FeedbackModal,
   ModelManagerModal,
   NewSessionModal,
   PluginsModal,
@@ -37,6 +38,7 @@ function Workbench() {
   const [pluginsOpen, setPluginsOpen] = useState(false);
   const [schedulesOpen, setSchedulesOpen] = useState(false);
   const [modelManagerOpen, setModelManagerOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [workerLimitOpen, setWorkerLimitOpen] = useState(false);
   useEffect(() => {
     const show = () => setWorkerLimitOpen(true);
@@ -98,6 +100,10 @@ function Workbench() {
         setModelManagerOpen(false);
         return;
       }
+      if (feedbackOpen) {
+        setFeedbackOpen(false);
+        return;
+      }
       if (schedulesOpen) {
         setSchedulesOpen(false);
         return;
@@ -129,6 +135,7 @@ function Workbench() {
     closeExtUi,
     drawerOpen,
     extUiOpen,
+    feedbackOpen,
     lightbox.open,
     modelManagerOpen,
     newSessionOpen,
@@ -153,6 +160,7 @@ function Workbench() {
             onOpenPlugins={() => setPluginsOpen(true)}
             onOpenSchedules={() => setSchedulesOpen(true)}
             onOpenModelManager={openModelManager}
+            onOpenFeedback={() => setFeedbackOpen(true)}
           />
         }
         drawer={<ReviewDrawer />}
@@ -180,6 +188,7 @@ function Workbench() {
       <PluginsModal open={pluginsOpen} onClose={() => setPluginsOpen(false)} />
       <SchedulesModal open={schedulesOpen} onClose={() => setSchedulesOpen(false)} />
       <ModelManagerModal open={modelManagerOpen} onClose={() => setModelManagerOpen(false)} />
+      <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
       <ExtensionUiModal open={extUiOpen} request={activeExtUiRequest} onClose={closeExtUi} />
       <WorkerLimitModal open={workerLimitOpen} onClose={() => setWorkerLimitOpen(false)} />
       <Lightbox />

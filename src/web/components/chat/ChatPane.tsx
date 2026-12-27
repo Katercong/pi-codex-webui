@@ -9,7 +9,7 @@ import { IconChevronDown } from "../ui/Icons";
 import { ChatHeader } from "./ChatHeader";
 import { EmptyState } from "./EmptyState";
 import { MessageBubble } from "./MessageBubble";
-import { RunStatusRow } from "./RunStatusRow";
+import { LiveActivityBar } from "./RunStatusRow";
 
 export interface ChatPaneProps {
   onOpenModelManager: () => void;
@@ -58,6 +58,8 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
     streamingStatus,
     runStage,
     runStartedAt,
+    retryState,
+    connectionState,
     processUi,
     setSelectedChangePath,
     setDrawerTab,
@@ -180,24 +182,12 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
 
   const rows = useMemo(() => conversationRows(messages), [messages]);
   const firstUi = pendingUi[0] ?? null;
-  const busy = streamingStatus === "running" || streamingStatus === "compacting" || runStage !== null;
-  const lastRow = rows.at(-1);
-  const lastRowShowsProcessTimer = useMemo(() => {
-    if (!lastRow || lastRow.message.role !== "assistant" || !lastRow.message.isStreaming) return false;
-    const msg = lastRow.message;
-    const parts = [...(lastRow.steps ?? []), msg];
-    const tools = parts.flatMap((part) => part.tools);
-    const hasThinking = parts.some((part) => part.thinking.length > 0);
-    const hasRunningTool = tools.some((tool) => tool.status === "running");
-    const aborted = msg.phase === "aborted" || tools.some((tool) => tool.status === "aborted");
-    if (aborted) return false;
-    return (
-      hasRunningTool ||
-      (hasThinking && msg.phase === "thinking") ||
-      (tools.length > 0 && msg.phase === "tools")
-    );
-  }, [lastRow]);
-  const showRunStatusRow = busy && !lastRowShowsProcessTimer;
+  const busy =
+    streamingStatus === "running" ||
+    streamingStatus === "compacting" ||
+    runStage !== null ||
+    retryState !== null;
+  const showLiveActivityBar = busy || connectionState !== "connected";
 
   return (
     <section className="chat-pane" data-scrolled={scrolled ? "true" : "false"} aria-label="主对话区">
@@ -235,7 +225,7 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
             disclosureTimer.current = window.setTimeout(handleScroll, 300);
           }}
         >
-          {messages.length === 0 && !showRunStatusRow ? (
+          {messages.length === 0 && !busy ? (
             <EmptyState onOpenModelManager={onOpenModelManager} />
           ) : (
             <div className="chat-thread">
@@ -245,11 +235,16 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
                   message.role === "assistant"
                     ? (processUi[processKeyFor(activeSessionId, "turn-" + start)]?.open ?? false)
                     : false;
+                const processUserToggled =
+                  message.role === "assistant"
+                    ? (processUi[processKeyFor(activeSessionId, "turn-" + start)]?.userToggled ?? false)
+                    : false;
                 return (
                   <MessageBubble
                     key={message.role === "assistant" ? activeSessionId + ":turn:" + start : message.id}
                     failedPrompt={failedPrompt}
                     processOpen={processOpen}
+                    processUserToggled={processUserToggled}
                     runStage={isStreamingAssistant ? runStage : null}
                     runStartedAt={isStreamingAssistant ? runStartedAt : null}
                     steps={steps}
@@ -260,7 +255,6 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
                   />
                 );
               })}
-              {showRunStatusRow && <RunStatusRow />}
             </div>
           )}
         </div>
@@ -277,6 +271,8 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
           </button>
         )}
       </div>
+
+      {showLiveActivityBar && <LiveActivityBar onJumpToActive={scrollToBottom} />}
 
       {composerSlot}
     </section>

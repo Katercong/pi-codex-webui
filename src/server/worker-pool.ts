@@ -9,6 +9,7 @@ import type {
   ContextUsage,
   MemoryTier,
   QueueState,
+  RetryNotice,
   SystemMetrics,
   ThreadSnapshot,
   WidgetPayload,
@@ -117,6 +118,8 @@ interface WorkerRecord {
   status: WorkerStatus;
   isStreaming: boolean;
   isCompacting: boolean;
+  compactionReason: "manual" | "threshold" | "overflow" | null;
+  retryState: RetryNotice | null;
   model: unknown | null;
   thinkingLevel: string | null;
   availableThinkingLevels: string[];
@@ -321,6 +324,8 @@ export class WorkerPool extends EventEmitter {
         status: "starting",
         isStreaming: false,
         isCompacting: false,
+        compactionReason: null,
+        retryState: null,
         model: null,
         thinkingLevel: null,
         availableThinkingLevels: [],
@@ -693,14 +698,58 @@ export class WorkerPool extends EventEmitter {
         break;
       }
       case "agent_end": {
+        if (event.willRetry === true) {
+          worker.isStreaming = true;
+          this.updateWorkerStatus(worker);
+        }
         // 严格以 agent_settled 为准，agent_end 后仍可能有自动重试、压缩恢复或队列消息
         break;
       }
       case "agent_settled": {
         worker.isStreaming = false;
+        worker.retryState = null;
+        worker.compactionReason = null;
         worker.partialAssistant = null;
         worker.activeTools = {};
         this.updateWorkerStatus(worker);
+        break;
+      }
+      case "auto_retry_start": {
+        worker.isStreaming = true;
+        worker.retryState = {
+          kind: "model",
+          attempt: typeof event.attempt === "number" && Number.isFinite(event.attempt) ? event.attempt : 1,
+          maxAttempts:
+            typeof event.maxAttempts === "number" && Number.isFinite(event.maxAttempts)
+              ? event.maxAttempts
+              : 3,
+          delayMs: typeof event.delayMs === "number" && Number.isFinite(event.delayMs) ? event.delayMs : 0,
+          errorMessage: typeof event.errorMessage === "string" ? event.errorMessage : "",
+          startedAt: new Date().toISOString(),
+        };
+        this.updateWorkerStatus(worker);
+        break;
+      }
+      case "auto_retry_end": {
+        worker.retryState = null;
+        break;
+      }
+      case "summarization_retry_scheduled": {
+        worker.retryState = {
+          kind: "summarization",
+          attempt: typeof event.attempt === "number" && Number.isFinite(event.attempt) ? event.attempt : 1,
+          maxAttempts:
+            typeof event.maxAttempts === "number" && Number.isFinite(event.maxAttempts)
+              ? event.maxAttempts
+              : 3,
+          delayMs: typeof event.delayMs === "number" && Number.isFinite(event.delayMs) ? event.delayMs : 0,
+          errorMessage: typeof event.errorMessage === "string" ? event.errorMessage : "",
+          startedAt: new Date().toISOString(),
+        };
+        break;
+      }
+      case "summarization_retry_finished": {
+        worker.retryState = null;
         break;
       }
       case "message_start": {
@@ -800,11 +849,19 @@ export class WorkerPool extends EventEmitter {
       }
       case "compaction_start": {
         worker.isCompacting = true;
+        worker.compactionReason =
+          event.reason === "manual" || event.reason === "threshold" || event.reason === "overflow"
+            ? event.reason
+            : null;
         this.updateWorkerStatus(worker);
         break;
       }
       case "compaction_end": {
         worker.isCompacting = false;
+        worker.compactionReason = null;
+        if (event.willRetry === true) {
+          worker.isStreaming = true;
+        }
         const result = event.result;
         if (result && typeof result === "object") {
           const tokensAfter = (result as Record<string, unknown>).estimatedTokensAfter;
@@ -1096,6 +1153,8 @@ export class WorkerPool extends EventEmitter {
       status: worker.status,
       isStreaming: worker.isStreaming,
       isCompacting: worker.isCompacting,
+      compactionReason: worker.compactionReason,
+      retryState: worker.retryState ? { ...worker.retryState } : null,
       model: worker.model,
       thinkingLevel: worker.thinkingLevel,
       availableThinkingLevels: [...worker.availableThinkingLevels],

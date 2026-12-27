@@ -413,4 +413,46 @@ describe("WorkerPool", () => {
     assert.equal(boundaryReplay.events?.length, 512);
     assert.equal(boundaryReplay.events?.[0].seq, 14);
   });
+
+  it("tracks auto_retry, summarization retry, compaction reason, and willRetry in snapshots", async () => {
+    const client = new FakeRpcClient("s-retry");
+    const pool = new WorkerPool({
+      maxWorkers: 2,
+      reaperIntervalMs: 0,
+      clientFactory: () => client,
+    });
+    await pool.ensureWorker("s-retry", "/tmp", "/tmp/s-retry.jsonl", "Retry Session");
+
+    client.emitRpcEvent({
+      type: "auto_retry_start",
+      attempt: 2,
+      maxAttempts: 3,
+      delayMs: 4000,
+      errorMessage: "502 Bad Gateway",
+    });
+    let snap = pool.getSnapshot("s-retry");
+    assert.equal(snap?.isStreaming, true);
+    assert.equal(snap?.retryState?.kind, "model");
+    assert.equal(snap?.retryState?.attempt, 2);
+    assert.equal(snap?.retryState?.errorMessage, "502 Bad Gateway");
+
+    client.emitRpcEvent({ type: "auto_retry_end", success: true, attempt: 2 });
+    assert.equal(pool.getSnapshot("s-retry")?.retryState, null);
+
+    client.emitRpcEvent({ type: "compaction_start", reason: "overflow" });
+    snap = pool.getSnapshot("s-retry");
+    assert.equal(snap?.isCompacting, true);
+    assert.equal(snap?.compactionReason, "overflow");
+
+    client.emitRpcEvent({ type: "compaction_end", reason: "overflow", aborted: false, willRetry: true });
+    snap = pool.getSnapshot("s-retry");
+    assert.equal(snap?.isCompacting, false);
+    assert.equal(snap?.compactionReason, null);
+    assert.equal(snap?.isStreaming, true);
+
+    client.emitRpcEvent({ type: "agent_settled", aborted: false });
+    snap = pool.getSnapshot("s-retry");
+    assert.equal(snap?.isStreaming, false);
+    assert.equal(snap?.retryState, null);
+  });
 });

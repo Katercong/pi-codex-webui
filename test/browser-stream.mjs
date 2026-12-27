@@ -55,17 +55,17 @@ try {
   const pillWidthIdle = await p.locator(".ssh-pill").evaluate((el) => el.getBoundingClientRect().width);
   await input.fill("等待首字测试");
   await p.getByRole("button", { name: "发送消息" }).click();
-  const statusRow = p.locator(".chat-thread .run-status-row");
+  const statusRow = p.locator(".live-activity-bar");
   await statusRow.waitFor();
   assert.match(await statusRow.innerText(), /连接中/);
-  const clock = p.locator(".chat-thread [role='timer']");
+  const clock = p.locator(".chat-pane [role='timer']");
   await clock.waitFor();
   assert.equal(await p.locator(".chat-header [role='timer']").count(), 0);
   const pillWidthBusy = await p.locator(".ssh-pill").evaluate((el) => el.getBoundingClientRect().width);
   assert.ok(Math.abs(pillWidthBusy - pillWidthIdle) < 2, `ssh-pill jumped: ${pillWidthIdle} -> ${pillWidthBusy}`);
-  await p.waitForFunction(() => /^\d+s$/.test(document.querySelector(".chat-thread [role='timer']")?.textContent?.trim() || ""));
+  await p.waitForFunction(() => /^\d+s$/.test(document.querySelector(".chat-pane [role='timer']")?.textContent?.trim() || ""));
   await p.waitForFunction(() => {
-    const t = document.querySelector(".chat-thread [role='timer']")?.textContent?.trim() || "";
+    const t = document.querySelector(".chat-pane [role='timer']")?.textContent?.trim() || "";
     return parseInt(t, 10) >= 1;
   });
   assert.ok(await clock.isVisible());
@@ -82,17 +82,23 @@ try {
   });
   await p.emulateMedia({ reducedMotion: "no-preference" });
   socket.send(JSON.stringify({ type: "workerStateChanged", sessionId: id, status: "starting" }));
-  await p.waitForFunction(() => document.querySelector(".run-status-row")?.textContent?.includes("启动会话中"));
+  await p.waitForFunction(() => document.querySelector(".live-activity-bar")?.textContent?.includes("启动会话中"));
   assert.ok(await p.getByRole("button", { name: "停止生成" }).isVisible());
   start();
-  await p.waitForFunction(() => document.querySelector(".run-status-row")?.textContent?.includes("等待模型响应"));
+  await p.waitForFunction(() => document.querySelector(".live-activity-bar")?.textContent?.includes("等待模型响应"));
   assert.equal(await p.locator(".process-trigger").count(), 0);
+  // Test auto_retry_start -> amber warn banner with attempt & reason -> auto_retry_end
+  emit("auto_retry_start", { attempt: 2, maxAttempts: 3, delayMs: 4000, errorMessage: "502 Bad Gateway" });
+  await p.waitForFunction(() => document.querySelector(".live-activity-bar")?.textContent?.includes("接口重试 2/3"));
+  assert.equal(await statusRow.getAttribute("data-tone"), "warn");
+  assert.match(await statusRow.innerText(), /网关 502/);
+  emit("auto_retry_end", { success: true, attempt: 2 });
   thinkingDelta("分析需求");
   await p.waitForFunction(() => document.querySelector(".process-trigger")?.textContent?.includes("思考中"));
   assert.equal(await p.locator("[role='timer']").count(), 1);
   emit("message_end", { message: { role: "assistant", stopReason: "stop" } });
   socket.send(JSON.stringify({ type: "workerStateChanged", sessionId: id, status: "idle" }));
-  await p.waitForFunction(() => !document.querySelector(".run-status-row"));
+  await p.waitForFunction(() => !document.querySelector(".live-activity-bar"));
   socket.send(JSON.stringify({
     type: "threadSnapshot", sessionId: id, seq, status: "running", isStreaming: true,
     partialAssistant: null, activeTools: {}, widgets: {}, statusMap: {}, queue: { steering: [], followUp: [] },
@@ -102,7 +108,7 @@ try {
   socket.send(JSON.stringify({
     type: "error", error: { code: "INTERNAL_ERROR", message: "模拟错误" },
   }));
-  await p.waitForFunction(() => !document.querySelector(".run-status-row"));
+  await p.waitForFunction(() => !document.querySelector(".live-activity-bar"));
   await p.setViewportSize({ width: 1400, height: 800 });
   const reloaded = p.waitForResponse((r) => r.url().endsWith("/" + id + "/history"));
   await p.reload();
@@ -117,10 +123,10 @@ try {
     emit("tool_execution_start", { toolName: "read", toolCallId, args: { path: "sample.txt" } });
     if (i === 0) {
       await panel.waitFor();
-      assert.equal(await panel.getAttribute("aria-expanded"), "false");
+      // Active stage auto-expands live; completed earlier stages collapse into .stage-row
+      assert.equal(await panel.getAttribute("aria-expanded"), "true");
       assert.match(await panel.innerText(), /正在读取/);
       assert.match(await panel.innerText(), /sample\.txt/);
-      await panel.click();
       await p.locator(".tool-head").waitFor();
     }
     emit("tool_execution_end", { toolCallId, isError: i === 1, result: "sample ".repeat(5000) });
@@ -128,11 +134,26 @@ try {
       await p.waitForFunction(() => document.querySelector(".process-trigger")?.textContent?.includes("等待模型响应"));
     }
   }
-  await p.locator(".tool-head").nth(7).waitFor();
+  // Completed earlier stages are auto-collapsed into single-line .stage-row entries
+  await p.locator(".stage-row").nth(6).waitFor();
   assert.equal(await panel.count(), 1);
   assert.equal(await p.locator(".tool-pre").count(), 0);
+  // Expand stage 0 to inspect its tool output
+  await p.locator(".stage-row-trigger").first().click();
   await p.locator(".tool-head").first().click();
   await p.locator(".tool-pre").waitFor();
+  // Read an image file -> semantic "正在查看图片" + stage thumbnail strip
+  const tinyPngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVQIW2P8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC";
+  start();
+  emit("message_end", { message: { role: "assistant", stopReason: "toolUse" } });
+  emit("tool_execution_start", { toolName: "read", toolCallId: "img-read-1", args: { path: "preview.png" } });
+  await p.waitForFunction(() => document.querySelector(".live-activity-bar")?.textContent?.includes("正在查看图片"));
+  emit("tool_execution_end", {
+    toolCallId: "img-read-1",
+    result: { content: [{ type: "image", data: tinyPngB64, mimeType: "image/png" }] },
+  });
+  await p.locator(".stage-thumb-strip img").waitFor();
+  // Toggle panel collapsed & verify tool-pre unmounts
   await panel.click();
   await p.locator(".tool-pre").waitFor({ state: "detached" });
   start();
@@ -166,7 +187,7 @@ try {
   assert.equal(await link.getAttribute("target"), "_blank");
   assert.match(await link.getAttribute("rel"), /noopener/);
   assert.equal(await panel.getAttribute("aria-expanded"), "false");
-  assert.match(await panel.innerText(), /8 次工具/);
+  assert.match(await panel.innerText(), /9 次工具/);
   assert.match(await panel.innerText(), /1 项失败/);
   await p.context().route("https://example.invalid/**", (r) => r.fulfill({ body: "offline fixture" }));
   const popup = p.waitForEvent("popup");

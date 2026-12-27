@@ -108,6 +108,30 @@ try {
       await btn("个人全局").click();
       await page.getByText("pi-gemini-purge", { exact: true }).first().waitFor();
 
+      // 6. v0.10.0: Auto-update settings card persists interval cleanly without network errors
+      await btn("自动更新设置").click();
+      await page.getByRole("tab", { name: "6 小时", exact: true }).click();
+      await page.waitForTimeout(200);
+      const autoCfg = await (await fetch(`${server.url}/api/extensions/auto-update`)).json();
+      assert.equal(autoCfg.intervalHours, 6);
+      await btn("关闭").click();
+      await page.waitForTimeout(200);
+
+      // 7. v0.10.0: Feedback modal submit -> saved tab -> delete
+      if (width === 390 && (await btn("展开侧栏").isVisible())) await btn("展开侧栏").click();
+      await page.getByRole("button", { name: "反馈", exact: true }).click();
+      await page.getByRole("dialog", { name: "反馈与问题上报" }).waitFor();
+      await page.locator("#feedback-title").fill("状态栏优化反馈");
+      await page.locator("#feedback-desc").fill("测试反馈保存与删除流程");
+      await btn("保存反馈").click();
+      await page.getByText("状态栏优化反馈", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "删除", exact: true }).first().click();
+      await page.getByText("暂无已保存反馈", { exact: true }).waitFor();
+      await btn("关闭").click();
+
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      assert.equal(overflow, false);
+
       assert.deepEqual(errors, []);
       console.log(width, "plugins pass");
     } finally {

@@ -10,8 +10,15 @@ import type {
   CreateWorkspaceRequest,
   DiscoverModelsRequest,
   DiscoverModelsResponse,
+  ExtensionAutoUpdateConfig,
   ExtensionItem,
   ExtensionUiRequest,
+  ExtensionUpdateApplyRequest,
+  ExtensionUpdateApplyResponse,
+  ExtensionUpdateCheckResponse,
+  FeedbackCreateRequest,
+  FeedbackEntry,
+  FeedbackListResponse,
   ForkSessionRequest,
   FsFilePreviewResponse,
   FsExistsResponse,
@@ -594,6 +601,52 @@ export class LiveTransport implements CodexTransport {
       method: "POST",
       headers: { "X-Webui-Action": "confirm" },
       body: JSON.stringify({ cwd, trusted }),
+    });
+  }
+
+  getExtensionAutoUpdate(): Promise<ExtensionAutoUpdateConfig> {
+    return this.request<ExtensionAutoUpdateConfig>("/api/extensions/auto-update");
+  }
+
+  setExtensionAutoUpdate(
+    patch: Partial<Pick<ExtensionAutoUpdateConfig, "checkEnabled" | "autoApply" | "intervalHours">>,
+  ): Promise<ExtensionAutoUpdateConfig> {
+    return this.request<ExtensionAutoUpdateConfig>("/api/extensions/auto-update", {
+      method: "POST",
+      headers: patch.autoApply === true ? { "X-Webui-Action": "confirm" } : undefined,
+      body: JSON.stringify(patch),
+    });
+  }
+
+  checkExtensionUpdates(cwd?: string): Promise<ExtensionUpdateCheckResponse> {
+    return this.request<ExtensionUpdateCheckResponse>("/api/extensions/updates/check", {
+      method: "POST",
+      body: JSON.stringify({ cwd }),
+    });
+  }
+
+  applyExtensionUpdates(body: ExtensionUpdateApplyRequest): Promise<ExtensionUpdateApplyResponse> {
+    return this.request<ExtensionUpdateApplyResponse>("/api/extensions/updates/apply", {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  listFeedback(limit = 50): Promise<FeedbackListResponse> {
+    return this.request<FeedbackListResponse>("/api/feedback" + this.qs({ limit }));
+  }
+
+  createFeedback(body: FeedbackCreateRequest): Promise<FeedbackEntry> {
+    return this.request<FeedbackEntry>("/api/feedback", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  deleteFeedback(id: string): Promise<{ deleted: boolean; id: string }> {
+    return this.request<{ deleted: boolean; id: string }>(`/api/feedback/${encodeURIComponent(id)}`, {
+      method: "DELETE",
     });
   }
 

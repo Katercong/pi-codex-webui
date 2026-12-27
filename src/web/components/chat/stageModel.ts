@@ -1,0 +1,495 @@
+import type {
+  AssistantMessage,
+  ConnectionState,
+  GeneratedImageAsset,
+  RetryNotice,
+  ToolExecutionItem,
+  WorkerStatus,
+} from "../../../shared/index.js";
+
+import { isSafeRelativePath } from "./stagePathUtil.js";
+
+export type ToolSemanticKind =
+  | "read_image"
+  | "read_file"
+  | "edit"
+  | "write"
+  | "bash"
+  | "grep"
+  | "find"
+  | "ls"
+  | "mcp"
+  | "other";
+
+export interface ToolClassification {
+  kind: ToolSemanticKind;
+  verb: string;
+  activeLabel: string;
+  doneVerb: string;
+  target: string;
+  shortTarget: string;
+}
+
+export interface TurnStage {
+  id: string;
+  kind: "thinking" | "tools" | "preamble" | "mixed";
+  isActive: boolean;
+  partIndex: number;
+  thinking: string;
+  thinkingDurationMs: number | null;
+  preambleText: string;
+  preambleCodeBlocks: AssistantMessage["codeBlocks"];
+  tools: ToolExecutionItem[];
+  images: GeneratedImageAsset[];
+  errorCount: number;
+  durationMs: number | null;
+  summary: string;
+  activeLabel: string;
+  activeTarget: string;
+}
+
+export interface LiveActivitySummary {
+  tone: "normal" | "warn" | "subtle";
+  label: string;
+  target: string | null;
+  detail: string | null;
+}
+
+const IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i;
+
+export function isReadToolName(toolName: string | null | undefined): boolean {
+  if (!toolName) return false;
+  const lower = toolName.toLowerCase();
+  return lower === "read" || lower === "read_file";
+}
+
+export function isImageFilePath(target: string | null | undefined): boolean {
+  if (!target) return false;
+  const cleaned = target.trim().split(/[?#]/)[0] ?? "";
+  return IMAGE_EXT_RE.test(cleaned);
+}
+
+export function getToolTarget(tool: ToolExecutionItem): string {
+  const { args } = tool;
+  const candidate =
+    args.path ?? args.file ?? args.filePath ?? args.filename ?? args.command ?? args.query ?? args.pattern ?? args.url ?? "";
+  return typeof candidate === "string" ? candidate.trim() : "";
+}
+
+function compactTarget(raw: string, toolName: string): string {
+  if (!raw) return "";
+  if (toolName.toLowerCase().startsWith("mcp__")) {
+    return raw.length > 64 ? raw.slice(0, 61) + "…" : raw;
+  }
+  const normalized = raw.replace(/\\/g, "/");
+  if (/^https?:\/\//i.test(normalized)) {
+    return normalized.length > 56 ? normalized.slice(0, 53) + "…" : normalized;
+  }
+  if (normalized.includes("/") && !normalized.includes(" ")) {
+    const parts = normalized.split("/").filter(Boolean);
+    if (parts.length > 2) return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+  }
+  return normalized.length > 58 ? normalized.slice(0, 55) + "…" : normalized;
+}
+
+function parseMcpToolName(toolName: string): { server: string; action: string } | null {
+  const m = /^mcp__([^_]+(?:-[^_]+)*)__(.+)$/.exec(toolName);
+  if (!m) return null;
+  return { server: m[1]!, action: m[2]! };
+}
+
+export function classifyTool(tool: ToolExecutionItem): ToolClassification {
+  const lower = tool.toolName.toLowerCase();
+  const target = getToolTarget(tool);
+  const shortTarget = compactTarget(target, tool.toolName);
+
+  if (lower === "read" || lower === "read_file") {
+    if (isImageFilePath(target)) {
+      return {
+        kind: "read_image",
+        verb: "查看图片",
+        activeLabel: "正在查看图片",
+        doneVerb: "查看了图片",
+        target,
+        shortTarget,
+      };
+    }
+    return {
+      kind: "read_file",
+      verb: "读取",
+      activeLabel: "正在读取",
+      doneVerb: "读取了",
+      target,
+      shortTarget,
+    };
+  }
+  if (lower === "edit" || lower === "edit_file") {
+    return {
+      kind: "edit",
+      verb: "修改",
+      activeLabel: "正在修改",
+      doneVerb: "修改了",
+      target,
+      shortTarget,
+    };
+  }
+  if (lower === "write" || lower === "write_file") {
+    return {
+      kind: "write",
+      verb: "写入",
+      activeLabel: "正在写入",
+      doneVerb: "写入了",
+      target,
+      shortTarget,
+    };
+  }
+  if (lower === "bash" || lower === "exec" || lower === "run") {
+    return {
+      kind: "bash",
+      verb: "执行命令",
+      activeLabel: "正在执行命令",
+      doneVerb: "执行了命令",
+      target,
+      shortTarget,
+    };
+  }
+  if (lower === "grep" || lower === "search") {
+    return {
+      kind: "grep",
+      verb: "检索",
+      activeLabel: "正在检索",
+      doneVerb: "检索了",
+      target,
+      shortTarget,
+    };
+  }
+  if (lower === "find" || lower === "glob") {
+    return {
+      kind: "find",
+      verb: "查找文件",
+      activeLabel: "正在查找文件",
+      doneVerb: "查找了文件",
+      target,
+      shortTarget,
+    };
+  }
+  if (lower === "ls") {
+    return {
+      kind: "ls",
+      verb: "浏览目录",
+      activeLabel: "正在浏览目录",
+      doneVerb: "浏览了目录",
+      target,
+      shortTarget,
+    };
+  }
+  const mcp = parseMcpToolName(tool.toolName);
+  if (mcp) {
+    return {
+      kind: "mcp",
+      verb: "调用扩展",
+      activeLabel: "正在调用扩展",
+      doneVerb: "调用了扩展",
+      target: target || `${mcp.server} · ${mcp.action}`,
+      shortTarget: `${mcp.server} · ${mcp.action}`,
+    };
+  }
+  return {
+    kind: "other",
+    verb: tool.toolName,
+    activeLabel: `正在${tool.toolName}`,
+    doneVerb: `调用了 ${tool.toolName}`,
+    target,
+    shortTarget,
+  };
+}
+
+export function classifyToolName(toolName: string | null | undefined): string {
+  if (!toolName) return "工具";
+  const lower = toolName.toLowerCase();
+  if (lower === "read" || lower === "read_file") return "读取文件";
+  if (lower === "edit" || lower === "edit_file") return "修改文件";
+  if (lower === "write" || lower === "write_file") return "写入文件";
+  if (lower === "bash" || lower === "exec" || lower === "run") return "执行命令";
+  if (lower === "grep" || lower === "search") return "检索内容";
+  if (lower === "find" || lower === "glob") return "查找文件";
+  if (lower === "ls") return "浏览目录";
+  const mcp = parseMcpToolName(toolName);
+  if (mcp) return `${mcp.server} · ${mcp.action}`;
+  return toolName;
+}
+
+export function formatRetryReason(errorMessage: string | null | undefined): string {
+  const raw = (errorMessage ?? "").trim();
+  if (!raw) return "临时错误";
+  if (/502|bad gateway/i.test(raw)) return "网关 502";
+  if (/503|service unavailable/i.test(raw)) return "服务暂不可用";
+  if (/504|gateway timeout/i.test(raw)) return "网关超时";
+  if (/429|rate limit|quota/i.test(raw)) return "请求限流";
+  if (/timeout|timed out/i.test(raw)) return "响应超时";
+  if (/econn|fetch failed|network|reset|socket/i.test(raw)) return "网络波动";
+  if (/500|internal server/i.test(raw)) return "上游内部错误";
+  const firstLine = raw.split(/\r?\n/)[0]!.trim();
+  return firstLine.length > 26 ? firstLine.slice(0, 24) + "…" : firstLine;
+}
+
+export function formatStageDuration(ms: number | null | undefined): string | null {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return null;
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function stageDurationMs(part: AssistantMessage): number | null {
+  let maxMs: number | null = part.thinkingDurationMs;
+  for (const tool of part.tools) {
+    if (tool.durationMs !== null && Number.isFinite(tool.durationMs)) {
+      maxMs = maxMs === null ? tool.durationMs : Math.max(maxMs, tool.durationMs);
+    }
+  }
+  return maxMs;
+}
+
+function summarizeStageTools(tools: ToolExecutionItem[], imageCount: number): string {
+  if (!tools.length) {
+    return imageCount > 0 ? `查看了 ${imageCount} 张图片` : "处理完成";
+  }
+  const classes = tools.map(classifyTool);
+  const allSameKind = classes.every((c) => c.kind === classes[0]!.kind);
+  const first = classes[0]!;
+  if (tools.length === 1) {
+    if (first.kind === "read_image") {
+      return first.shortTarget ? `查看图片 ${first.shortTarget}` : "查看了 1 张图片";
+    }
+    return first.shortTarget ? `${first.doneVerb} ${first.shortTarget}` : `${first.doneVerb}`;
+  }
+  if (allSameKind) {
+    if (first.kind === "read_image") return `查看了 ${tools.length} 张图片`;
+    if (first.kind === "read_file") return `读取了 ${tools.length} 个文件`;
+    if (first.kind === "bash") return `执行了 ${tools.length} 条命令`;
+    if (first.kind === "edit") return `修改了 ${tools.length} 个文件`;
+    if (first.kind === "write") return `写入了 ${tools.length} 个文件`;
+    if (first.kind === "grep") return `执行了 ${tools.length} 次检索`;
+    if (first.kind === "find") return `查找了 ${tools.length} 次文件`;
+    if (first.kind === "ls") return `浏览了 ${tools.length} 个目录`;
+    if (first.kind === "mcp") return `调用了 ${tools.length} 次扩展`;
+  }
+  const readImgCount = classes.filter((c) => c.kind === "read_image").length;
+  const suffix = readImgCount > 0 ? `（含 ${readImgCount} 张图）` : "";
+  return `执行了 ${tools.length} 项工具${suffix}`;
+}
+
+export function buildTurnStages(
+  parts: AssistantMessage[],
+  isTurnStreaming: boolean,
+  options?: {
+    isFinalMessage?: (part: AssistantMessage, index: number) => boolean;
+    resolveToolPathAssets?: (tools: ToolExecutionItem[]) => GeneratedImageAsset[];
+  },
+): TurnStage[] {
+  const rawStages: Omit<TurnStage, "isActive">[] = [];
+
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    const isFinal = options?.isFinalMessage ? options.isFinalMessage(part, i) : i === parts.length - 1;
+    const hasThinking = part.thinking.trim().length > 0;
+    const hasTools = part.tools.length > 0;
+    const hasPreamble = (!isFinal || part.phase === "tools") && part.text.trim().length > 0;
+    const directStageImages = hasTools || !isFinal ? part.images : [];
+    const pathAssets =
+      hasTools && options?.resolveToolPathAssets ? options.resolveToolPathAssets(part.tools) : [];
+
+    // Dedupe images within this stage
+    const seen = new Set<string>();
+    const seenPaths = new Set<string>();
+    const images: GeneratedImageAsset[] = [];
+    for (const img of [...directStageImages, ...pathAssets]) {
+      const pKey = img.path ? img.path.replace(/\\/g, "/").toLowerCase() : "";
+      if (seen.has(img.data) || (pKey && seenPaths.has(pKey))) continue;
+      if (pKey && !isSafeRelativePath(pKey) && !pKey.includes("/uploads/") && !img.data.startsWith("/api/") && !img.data.startsWith("data:")) {
+        continue;
+      }
+      seen.add(img.data);
+      if (pKey) seenPaths.add(pKey);
+      images.push(img);
+    }
+
+    if (!hasThinking && !hasTools && !hasPreamble && images.length === 0) continue;
+
+    const kind: TurnStage["kind"] =
+      hasTools && hasThinking
+        ? "mixed"
+        : hasTools
+          ? "tools"
+          : hasThinking
+            ? "thinking"
+            : "preamble";
+    const errorCount = part.tools.filter((t) => t.isError || t.status === "error").length;
+    const durationMs = stageDurationMs(part);
+    const activeTool = part.tools.find((t) => t.status === "running");
+    const activeCls = activeTool ? classifyTool(activeTool) : null;
+
+    let summary: string;
+    if (hasTools) {
+      summary = summarizeStageTools(part.tools, images.length);
+    } else if (hasThinking) {
+      const durText = part.thinkingDurationMs ? ` ${(part.thinkingDurationMs / 1000).toFixed(1)}s` : "";
+      summary = `思考已完成${durText}`;
+    } else {
+      const snippet = part.text.trim().split(/\r?\n/)[0] ?? "";
+      summary = snippet.length > 36 ? snippet.slice(0, 34) + "…" : snippet || "阶段说明";
+    }
+
+    rawStages.push({
+      id: part.id || `stage-${i}`,
+      kind,
+      partIndex: i,
+      thinking: part.thinking,
+      thinkingDurationMs: part.thinkingDurationMs,
+      preambleText: hasPreamble ? part.text : "",
+      preambleCodeBlocks: hasPreamble ? part.codeBlocks : [],
+      tools: part.tools,
+      images,
+      errorCount,
+      durationMs,
+      summary,
+      activeLabel: activeCls ? activeCls.activeLabel : hasThinking ? "思考中…" : "处理中…",
+      activeTarget: activeCls ? activeCls.shortTarget : "",
+    });
+  }
+
+  return rawStages.map((stage, idx) => ({
+    ...stage,
+    isActive: isTurnStreaming && idx === rawStages.length - 1,
+  }));
+}
+
+export function summarizeTurnProcess(stages: TurnStage[]): {
+  label: string;
+  imageCount: number;
+  toolCount: number;
+  errorCount: number;
+} {
+  let toolCount = 0;
+  let errorCount = 0;
+  const imageKeys = new Set<string>();
+  let thinkingDuration = 0;
+
+  for (const stage of stages) {
+    toolCount += stage.tools.length;
+    errorCount += stage.errorCount;
+    if (stage.thinkingDurationMs) thinkingDuration += stage.thinkingDurationMs;
+    for (const img of stage.images) {
+      imageKeys.add(img.path ? img.path.replace(/\\/g, "/").toLowerCase() : img.data);
+    }
+  }
+  const imageCount = imageKeys.size;
+  if (toolCount > 0) {
+    const parts: string[] = [];
+    if (stages.length > 1) parts.push(`已完成 ${stages.length} 个阶段`);
+    parts.push(`已调用 ${toolCount} 次工具`);
+    if (imageCount > 0) parts.push(`查看 ${imageCount} 张图`);
+    return { label: parts.join(" · "), toolCount, imageCount, errorCount };
+  }
+  if (thinkingDuration > 0) {
+    return {
+      label: `已思考 ${(thinkingDuration / 1000).toFixed(1)} 秒`,
+      toolCount: 0,
+      imageCount,
+      errorCount,
+    };
+  }
+  return { label: "思考已完成", toolCount: 0, imageCount, errorCount };
+}
+
+export function describeLiveActivity(params: {
+  connectionState: ConnectionState;
+  runStage: string | null;
+  streamingStatus: WorkerStatus | null;
+  retryState: RetryNotice | null;
+  preparingToolName: string | null;
+  compactionReason: "manual" | "threshold" | "overflow" | null;
+  runningTools: ToolExecutionItem[];
+  retryRemainingSec?: number | null;
+}): LiveActivitySummary {
+  const {
+    connectionState,
+    runStage,
+    streamingStatus,
+    retryState,
+    preparingToolName,
+    compactionReason,
+    runningTools,
+    retryRemainingSec,
+  } = params;
+
+  if (connectionState !== "connected") {
+    return {
+      tone: "warn",
+      label: connectionState === "reconnecting" ? "网络断线重连中…" : "连接已断开",
+      target: null,
+      detail: null,
+    };
+  }
+  if (runStage === "stopping") {
+    return { tone: "normal", label: "正在停止…", target: null, detail: null };
+  }
+  if (retryState) {
+    const kindLabel = retryState.kind === "summarization" ? "摘要重试" : "接口重试";
+    const countdown =
+      typeof retryRemainingSec === "number" && retryRemainingSec > 0 ? `${retryRemainingSec}s 后` : null;
+    const reason = formatRetryReason(retryState.errorMessage);
+    return {
+      tone: "warn",
+      label: `${kindLabel} ${retryState.attempt}/${retryState.maxAttempts}`,
+      target: null,
+      detail: [countdown, reason].filter(Boolean).join(" · ") || null,
+    };
+  }
+  if (runStage === "compacting" || streamingStatus === "compacting") {
+    return {
+      tone: "normal",
+      label: compactionReason === "overflow" ? "上下文超限，自动压缩中…" : "压缩上下文中…",
+      target: null,
+      detail: null,
+    };
+  }
+  if (runningTools.length > 1) {
+    const verbs = [...new Set(runningTools.map((t) => classifyTool(t).verb))].slice(0, 3).join(" / ");
+    return {
+      tone: "normal",
+      label: `正在并行执行 ${runningTools.length} 项工具`,
+      target: verbs || null,
+      detail: null,
+    };
+  }
+  if (runningTools.length === 1) {
+    const cls = classifyTool(runningTools[0]!);
+    return {
+      tone: "normal",
+      label: cls.activeLabel,
+      target: cls.shortTarget || null,
+      detail: null,
+    };
+  }
+  if (runStage === "tool_preparing") {
+    return {
+      tone: "normal",
+      label: "准备调用工具",
+      target: preparingToolName ? classifyToolName(preparingToolName) : null,
+      detail: null,
+    };
+  }
+  if (runStage === "thinking") {
+    return { tone: "normal", label: "思考中…", target: null, detail: null };
+  }
+  if (runStage === "answering") {
+    return { tone: "subtle", label: "生成回复中…", target: null, detail: null };
+  }
+  if (runStage === "starting") {
+    return { tone: "normal", label: "启动会话中…", target: null, detail: null };
+  }
+  if (runStage === "connecting") {
+    return { tone: "normal", label: "连接中…", target: null, detail: null };
+  }
+  return { tone: "normal", label: "等待模型响应…", target: null, detail: null };
+}

@@ -282,6 +282,27 @@
   text-align: center;
 }
 
+.ov-update-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ov-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: var(--text-ui);
+  color: var(--ink-1);
+  cursor: pointer;
+}
+
+.ov-check-row input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
 /* ============================== NewSessionModal ============================== */
 
 .ov-ws-list {

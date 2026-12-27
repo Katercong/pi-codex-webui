@@ -994,6 +994,8 @@ function projectHistory(
                 asNonEmptyString(owner.tool.args.filePath);
               const hintedAlt = hintedPath ? path.basename(hintedPath.replace(/\\/g, "/")) : null;
               for (const img of images) {
+                img.sourceToolName = owner.tool.toolName;
+                img.toolCallId = owner.tool.toolCallId;
                 if (!img.path && hintedPath) {
                   img.path = hintedPath;
                   if (!img.alt && hintedAlt) img.alt = hintedAlt;

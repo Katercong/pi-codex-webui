@@ -6,5 +6,6 @@ export { SchedulesModal, type SchedulesModalProps } from "./SchedulesModal";
 export { ModelManagerModal, type ModelManagerModalProps } from "./ModelManagerModal";
 export { ExtensionUiModal, type ExtensionUiModalProps } from "./ExtensionUiModal";
 export { WorkerLimitModal, type WorkerLimitModalProps } from "./WorkerLimitModal";
+export { FeedbackModal, type FeedbackModalProps } from "./FeedbackModal";
 export { ToastContainer } from "./ToastContainer";
 export { ReconnectBanner } from "./ReconnectBanner";

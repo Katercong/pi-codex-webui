@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import type { ConnectionState, WorkerStatus } from "@shared/index";
+import type { ConnectionState, ToolExecutionItem, WorkerStatus } from "@shared/index";
 
 import { useApp, type RunStage } from "../../state/AppProvider";
+import { describeLiveActivity } from "./stageModel";
 
 export function formatElapsed(ms: number): string {
   const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -39,45 +40,139 @@ export function getRunStageLabel(
   streamingStatus: WorkerStatus | null,
   connectionState: ConnectionState,
 ): string {
-  if (connectionState !== "connected") return "重连中…";
-  switch (runStage) {
-    case "connecting":
-      return "连接中…";
-    case "starting":
-      return "启动会话中…";
-    case "waiting":
-      return "等待模型响应…";
-    case "thinking":
-      return "思考中…";
-    case "tools":
-      return "正在处理工具…";
-    case "answering":
-      return "生成中…";
-    case "stopping":
-      return "正在停止…";
-    case "compacting":
-      return "压缩上下文中…";
-    default:
-      return streamingStatus === "compacting" ? "压缩上下文中…" : "等待模型响应…";
+  return describeLiveActivity({
+    connectionState,
+    runStage,
+    streamingStatus,
+    retryState: null,
+    preparingToolName: null,
+    compactionReason: null,
+    runningTools: [],
+  }).label;
+}
+
+export interface LiveActivityBarProps {
+  onJumpToActive?: () => void;
+}
+
+export function LiveActivityBar({ onJumpToActive }: LiveActivityBarProps) {
+  const {
+    messages,
+    runStage,
+    runStartedAt,
+    retryState,
+    preparingToolName,
+    compactionReason,
+    streamingStatus,
+    connectionState,
+  } = useApp();
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!retryState) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [retryState]);
+
+  const runningTools = useMemo<ToolExecutionItem[]>(() => {
+    const out: ToolExecutionItem[] = [];
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (!m || m.role === "user") break;
+      if (m.role !== "assistant") continue;
+      for (const tool of m.tools) {
+        if (tool.status === "running") out.push(tool);
+      }
+    }
+    return out;
+  }, [messages]);
+
+  const retryRemainingSec = useMemo(() => {
+    if (!retryState) return null;
+    const started = Date.parse(retryState.startedAt);
+    if (!Number.isFinite(started)) return null;
+    const leftMs = started + retryState.delayMs - nowMs;
+    return Math.max(0, Math.ceil(leftMs / 1000));
+  }, [retryState, nowMs]);
+
+  const activity = describeLiveActivity({
+    connectionState,
+    runStage,
+    streamingStatus,
+    retryState,
+    preparingToolName,
+    compactionReason,
+    runningTools,
+    retryRemainingSec,
+  });
+
+  const busy =
+    streamingStatus === "running" ||
+    streamingStatus === "compacting" ||
+    runStage !== null ||
+    retryState !== null;
+
+  const content = (
+    <>
+      <span className="live-activity-indicator" aria-hidden="true">
+        {activity.tone === "warn" ? (
+          <span className="activity-warn-dot" />
+        ) : (
+          <span className="proc-spin" />
+        )}
+      </span>
+      <span className="run-status-label shimmer-text">{activity.label}</span>
+      {activity.target && (
+        <span className="live-activity-target mono" title={activity.target}>
+          {activity.target}
+        </span>
+      )}
+      {activity.detail && (
+        <span className="live-activity-detail tnum" title={activity.detail}>
+          {activity.detail}
+        </span>
+      )}
+      {busy && <ElapsedTimer startedAt={runStartedAt} className="live-activity-timer" />}
+    </>
+  );
+
+  if (onJumpToActive) {
+    return (
+      <div className="live-activity-bar-wrap">
+        <button
+          type="button"
+          className="live-activity-bar run-status-row"
+          data-tone={activity.tone}
+          data-stage={runStage ?? "waiting"}
+          data-subtle={activity.tone === "subtle" ? "true" : "false"}
+          role="status"
+          aria-live="polite"
+          title="定位到当前活跃阶段"
+          onClick={onJumpToActive}
+        >
+          {content}
+        </button>
+      </div>
+    );
   }
+
+  return (
+    <div className="live-activity-bar-wrap">
+      <div
+        className="live-activity-bar run-status-row"
+        data-tone={activity.tone}
+        data-stage={runStage ?? "waiting"}
+        data-subtle={activity.tone === "subtle" ? "true" : "false"}
+        role="status"
+        aria-live="polite"
+      >
+        {content}
+      </div>
+    </div>
+  );
 }
 
 export function RunStatusRow() {
-  const { runStage, runStartedAt, streamingStatus, connectionState } = useApp();
-  const label = getRunStageLabel(runStage, streamingStatus, connectionState);
-  const subtle = runStage === "answering" && connectionState === "connected";
-
-  return (
-    <div
-      className="run-status-row"
-      data-stage={runStage ?? "waiting"}
-      data-subtle={subtle ? "true" : "false"}
-      role="status"
-      aria-live="polite"
-    >
-      <span className="proc-spin" aria-hidden="true" />
-      <span className="run-status-label shimmer-text">{label}</span>
-      <ElapsedTimer startedAt={runStartedAt} />
-    </div>
-  );
+  return <LiveActivityBar />;
 }

@@ -635,3 +635,18 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
 - 实时出图与自适应画廊：`tool_execution_end` 实时提取返回图片并直接渲染在助手消息可见画廊中（移除 `ProcessPanel` 折叠区重复渲染）。画廊去除默认棋盘格改为干净纯色底 `var(--bg-subtle)`，按 `data-count="1" | "2" | "many"` 自动切换单图宽幅、双图并排与 2×2 多图网格，加载后补全真实分辨率。
 - 工作区与上传目录图片路径自动预览：从助手正文、工具参数与输出安全提取本地图片路径（支持 Markdown 链接、行内代码、工作区相对/绝对路径及 `uploads/<sessionId>/<id>`），过滤外链与 `..` 越界，单条上限 16 张；通过 URL 懒加载直接预览且绝不把图片塞回模型上下文；缺失路径静默隐藏零破图。
 - 全屏灯箱升级：缩放上限提升至 `800%`（支持双击缩放与 `+`/`-`/`0`/`1`/`C`/`←`/`→`/`Esc` 快捷键）；多图时底部渲染跨会话缩略图胶片条；支持「单图」「并排对比」「卷帘对比」三种模式（双图共享缩放与拖拽平移，支持选 B 图与一键交换 A/B，卷帘分割线支持鼠标/触控拖拽与键盘调节）。本版不提供「固定参考图」与「引用继续对话」按钮。
+
+### 分阶段状态流、图文结论、用户反馈与插件自动更新（v0.10.0）
+
+- 运行态重试与压缩契约：
+  - `ThreadSnapshot` 新增可选 `retryState?: RetryNotice | null`（`{ kind: "model" | "summarization", attempt, maxAttempts, delayMs, errorMessage, startedAt }`）与 `compactionReason?: "manual" | "threshold" | "overflow" | null`。
+  - `GeneratedImageAsset` 新增可选 `sourceToolName?: string | null` 与 `toolCallId?: string | null`，由 `session-reader.ts` 与前端 `tool_execution_end` 统一写入，用于区分 `read` 过程看图与非 `read` 工具产出图。
+  - `WorkerPool` 完整跟踪 `auto_retry_start/end`、`summarization_retry_scheduled/finished`、`compaction_start/end`（含 `reason` 与 `willRetry`）及 `agent_end`（`willRetry: true` 时保持流式状态），并在 `agent_settled` 时清空。
+- 用户反馈接口：
+  - `GET /api/feedback?limit=50` 返回 `FeedbackListResponse`（`{ items, total }`）。
+  - `POST /api/feedback` 接收 `FeedbackCreateRequest`（`category`: `"bug" | "ux" | "feature" | "other"`、`title`、`description`、可选 `steps`、`includeDiagnostics`、`diagnostics`），自动对诊断字段中的密钥/令牌执行脱敏并原子写入 `<agentDir>/feedback/items.json`（上限 `200` 条，`0o600`），返回 `201 FeedbackEntry`。
+  - `DELETE /api/feedback/:id` 删除指定记录。
+- 插件更新检查与自动更新接口：
+  - `GET /api/extensions/auto-update` 与 `POST /api/extensions/auto-update` 读写 `<agentDir>/webui-plugin-updates.json`（`{ checkEnabled, autoApply, intervalHours: 6 | 12 | 24, lastCheckedAt, lastUpdatedAt, lastSummary, availableCount }`；默认 `checkEnabled: true`、`autoApply: false`、`intervalHours: 12`）。开启 `autoApply: true` 时必须携带 `X-Webui-Action: confirm`。
+  - `POST /api/extensions/updates/check` 接收 `{ cwd? }`，并发对比已安装 Git/npm 插件与远端最新版本（未信任项目返回 `status: "unsupported"` 且不执行外部命令），返回 `ExtensionUpdateCheckResponse`。
+  - `POST /api/extensions/updates/apply`（需 `X-Webui-Action: confirm`）接收 `{ cwd?, ids? }`，严格执行项目 `trust.json` 门禁，更新后保留 `webuiPackageNames`、`webuiGroup` 与 `webuiDisabled`（同步更新停用条目来源）并清理重复旧条目；有更新时回收空闲 Worker 与 MCP 连接池。后台定时任务仅在 `autoApply === true` 且所有活跃 Worker 均处于 `idle` 时执行自动升级。

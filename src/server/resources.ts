@@ -3,7 +3,16 @@ import { promisify } from "node:util";
 import { randomUUID, createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { ExtensionItem, ProjectTrustStatus, ResourceChange } from "../shared/index.js";
+import type {
+  ExtensionAutoUpdateConfig,
+  ExtensionItem,
+  ExtensionUpdateApplyResponse,
+  ExtensionUpdateApplyResultItem,
+  ExtensionUpdateCheckResponse,
+  ExtensionUpdateItem,
+  ProjectTrustStatus,
+  ResourceChange,
+} from "../shared/index.js";
 import { PathGuard, ServerApiError } from "./path-guard.js";
 
 const run = promisify(execFile);
@@ -251,14 +260,464 @@ function describeMcpSource(c: { url?: string; command?: string; args?: string[] 
   return "本地服务";
 }
 
+export type ParsedPackageSpec =
+  | { kind: "git"; repo: string; currentVersion: string; ref: string }
+  | { kind: "npm"; pkg: string; currentVersion: string }
+  | { kind: "local"; currentVersion: string };
+
+export function parsePackageSpec(source: string): ParsedPackageSpec {
+  const s = source.trim();
+  if (s.startsWith(".") || path.isAbsolute(s)) {
+    return { kind: "local", currentVersion: "local" };
+  }
+  const git = normalizeGitInput(s);
+  if (git) {
+    const version = SHA40_RE.test(git.ref) ? git.ref.slice(0, 7).toLowerCase() : git.ref;
+    return { kind: "git", repo: git.repo, currentVersion: version, ref: git.ref };
+  }
+  const withoutPrefix = s.replace(/^npm:/, "");
+  const m = /^((?:@[\w.-]+\/)?[a-zA-Z0-9][\w.-]*)(?:@([\w.+-]+))?$/.exec(withoutPrefix);
+  if (m) {
+    return { kind: "npm", pkg: m[1]!, currentVersion: m[2] ?? "latest" };
+  }
+  return { kind: "local", currentVersion: s.slice(0, 24) };
+}
+
+function samePackageTarget(a: string, b: string): boolean {
+  const pa = parsePackageSpec(a);
+  const pb = parsePackageSpec(b);
+  if (pa.kind !== pb.kind) return false;
+  if (pa.kind === "git" && pb.kind === "git") return pa.repo.toLowerCase() === pb.repo.toLowerCase();
+  if (pa.kind === "npm" && pb.kind === "npm") return pa.pkg === pb.pkg;
+  return a === b;
+}
+
+const VALID_INTERVALS = new Set<6 | 12 | 24>([6, 12, 24]);
+
+function defaultAutoUpdateConfig(): ExtensionAutoUpdateConfig {
+  return {
+    checkEnabled: true,
+    autoApply: false,
+    intervalHours: 12,
+    lastCheckedAt: null,
+    lastUpdatedAt: null,
+    lastSummary: null,
+    availableCount: 0,
+  };
+}
+
+export interface ResourcesOptions {
+  resolveLatest?: (
+    spec: ParsedPackageSpec,
+    cwd: string,
+  ) => Promise<{ latestSource: string; latestVersion: string } | null>;
+  runPi?: (
+    args: string[],
+    opts: { cwd: string; timeout: number; env: NodeJS.ProcessEnv },
+  ) => Promise<void>;
+}
+
 export class Resources {
   private tickets = new Map<string, { expires: number; change: ResourceChange }>();
   private busy = false;
+  private readonly updatesFile: string;
 
   constructor(
     private agent: string,
     private guard: PathGuard,
-  ) {}
+    private readonly options: ResourcesOptions = {},
+  ) {
+    this.updatesFile = path.join(agent, "webui-plugin-updates.json");
+  }
+
+  private async defaultResolveLatest(
+    spec: ParsedPackageSpec,
+    cwd: string,
+  ): Promise<{ latestSource: string; latestVersion: string } | null> {
+    if (spec.kind === "local") return null;
+    if (spec.kind === "git") {
+      const { stdout } = await run("git", ["ls-remote", "--", "https://" + spec.repo, "HEAD"], {
+        cwd,
+        timeout: 15000,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      });
+      const sha = pickRemoteSha(stdout, "HEAD");
+      if (!sha) return null;
+      return {
+        latestSource: `git:${spec.repo}@${sha}`,
+        latestVersion: sha.slice(0, 7).toLowerCase(),
+      };
+    }
+    const { stdout } = await run(
+      "npm",
+      ["view", spec.pkg, "version", "--json", "--ignore-scripts"],
+      { cwd, timeout: 15000 },
+    );
+    const ver: unknown = JSON.parse(stdout);
+    if (typeof ver !== "string" || !/^\d+\.\d+\.\d+[\w.+-]*$/.test(ver)) return null;
+    return {
+      latestSource: `npm:${spec.pkg}@${ver}`,
+      latestVersion: ver,
+    };
+  }
+
+  private async resolveLatestPackage(
+    spec: ParsedPackageSpec,
+    cwd: string,
+  ): Promise<{ latestSource: string; latestVersion: string } | null> {
+    if (this.options.resolveLatest) return this.options.resolveLatest(spec, cwd);
+    return this.defaultResolveLatest(spec, cwd);
+  }
+
+  private async runPiCli(
+    args: string[],
+    opts: { cwd: string; timeout: number; env: NodeJS.ProcessEnv },
+  ): Promise<void> {
+    if (this.options.runPi) {
+      await this.options.runPi(args, opts);
+      return;
+    }
+    await run("pi", args, opts);
+  }
+
+  async getAutoUpdateConfig(): Promise<ExtensionAutoUpdateConfig> {
+    const raw = await read(this.updatesFile);
+    const base = defaultAutoUpdateConfig();
+    const interval =
+      typeof raw.intervalHours === "number" && VALID_INTERVALS.has(raw.intervalHours as 6 | 12 | 24)
+        ? (raw.intervalHours as 6 | 12 | 24)
+        : base.intervalHours;
+    return {
+      checkEnabled: typeof raw.checkEnabled === "boolean" ? raw.checkEnabled : base.checkEnabled,
+      autoApply: typeof raw.autoApply === "boolean" ? raw.autoApply : base.autoApply,
+      intervalHours: interval,
+      lastCheckedAt: typeof raw.lastCheckedAt === "string" ? raw.lastCheckedAt : null,
+      lastUpdatedAt: typeof raw.lastUpdatedAt === "string" ? raw.lastUpdatedAt : null,
+      lastSummary: typeof raw.lastSummary === "string" ? raw.lastSummary : null,
+      availableCount:
+        typeof raw.availableCount === "number" && Number.isFinite(raw.availableCount)
+          ? Math.max(0, Math.floor(raw.availableCount))
+          : 0,
+    };
+  }
+
+  async setAutoUpdateConfig(
+    patch: Partial<Pick<ExtensionAutoUpdateConfig, "checkEnabled" | "autoApply" | "intervalHours">>,
+  ): Promise<ExtensionAutoUpdateConfig> {
+    const current = await this.getAutoUpdateConfig();
+    const next: ExtensionAutoUpdateConfig = {
+      ...current,
+      ...(typeof patch.checkEnabled === "boolean" ? { checkEnabled: patch.checkEnabled } : {}),
+      ...(typeof patch.autoApply === "boolean" ? { autoApply: patch.autoApply } : {}),
+      ...(patch.intervalHours !== undefined && VALID_INTERVALS.has(patch.intervalHours)
+        ? { intervalHours: patch.intervalHours }
+        : {}),
+    };
+    await write(this.updatesFile, next);
+    return next;
+  }
+
+  private async saveAutoUpdateMeta(
+    patch: Partial<
+      Pick<ExtensionAutoUpdateConfig, "lastCheckedAt" | "lastUpdatedAt" | "lastSummary" | "availableCount">
+    >,
+  ): Promise<void> {
+    const current = await this.getAutoUpdateConfig();
+    await write(this.updatesFile, { ...current, ...patch });
+  }
+
+  async checkUpdates(cwd?: string): Promise<ExtensionUpdateCheckResponse> {
+    const { folder, root, trusted } = await this.scope(cwd);
+    const config = await read(path.join(folder, "settings.json"));
+    const customNames = readCustomNames(config);
+    const packages: Array<string | { source: string; webuiGroup?: string; webuiDisabled?: unknown }> =
+      Array.isArray(config.packages) ? config.packages : [];
+
+    const scopeName: "global" | "project" = cwd ? "project" : "global";
+    const items: ExtensionUpdateItem[] = [];
+
+    const validEntries = packages
+      .map((pkg) => {
+        const source = sourceOf(pkg);
+        if (!source) return null;
+        return { pkg, source };
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+    if (!trusted) {
+      for (const { pkg, source } of validEntries) {
+        const spec = parsePackageSpec(source);
+        const displaySource = clean(source);
+        const custom = Object.hasOwn(customNames, source) ? customNames[source] : undefined;
+        items.push({
+          id: key(source),
+          name: typeof custom === "string" && custom.trim() ? custom.trim() : displaySource,
+          group: isPlainObject(pkg) && pkg.webuiGroup === "skill" ? "skill" : "ext",
+          scope: scopeName,
+          cwd: cwd ? root : undefined,
+          sourceKind: spec.kind,
+          currentSource: displaySource,
+          currentVersion: spec.currentVersion,
+          latestSource: null,
+          latestVersion: null,
+          status: "unsupported",
+          message: "项目尚未信任",
+          enabled: !(isPlainObject(pkg) && pkg.webuiDisabled),
+        });
+      }
+      return { checkedAt: new Date().toISOString(), items, updateCount: 0 };
+    }
+
+    const checkOne = async ({
+      pkg,
+      source,
+    }: {
+      pkg: string | { source: string; webuiGroup?: string; webuiDisabled?: unknown };
+      source: string;
+    }): Promise<ExtensionUpdateItem> => {
+      const spec = parsePackageSpec(source);
+      const displaySource = clean(source);
+      const custom = Object.hasOwn(customNames, source) ? customNames[source] : undefined;
+      const baseItem: ExtensionUpdateItem = {
+        id: key(source),
+        name: typeof custom === "string" && custom.trim() ? custom.trim() : displaySource,
+        group: isPlainObject(pkg) && pkg.webuiGroup === "skill" ? "skill" : "ext",
+        scope: scopeName,
+        cwd: cwd ? root : undefined,
+        sourceKind: spec.kind,
+        currentSource: displaySource,
+        currentVersion: spec.currentVersion,
+        latestSource: null,
+        latestVersion: null,
+        status: "unsupported",
+        enabled: !(isPlainObject(pkg) && pkg.webuiDisabled),
+      };
+      if (spec.kind === "local") {
+        return { ...baseItem, status: "unsupported", message: "本地路径不自动检查" };
+      }
+      try {
+        const latest = await this.resolveLatestPackage(spec, root);
+        if (!latest) {
+          return { ...baseItem, status: "error", message: "未能获取最新版本" };
+        }
+        const same = latest.latestSource.toLowerCase() === source.toLowerCase();
+        return {
+          ...baseItem,
+          latestSource: clean(latest.latestSource),
+          latestVersion: latest.latestVersion,
+          status: same ? "upToDate" : "updateAvailable",
+        };
+      } catch {
+        return { ...baseItem, status: "error", message: "检查失败，请稍后重试" };
+      }
+    };
+
+    const concurrency = 4;
+    for (let i = 0; i < validEntries.length; i += concurrency) {
+      const batch = validEntries.slice(i, i + concurrency);
+      const resolved = await Promise.all(batch.map(checkOne));
+      items.push(...resolved);
+    }
+
+    const checkedAt = new Date().toISOString();
+    const updateCount = items.filter((item) => item.status === "updateAvailable").length;
+    await this.saveAutoUpdateMeta({ lastCheckedAt: checkedAt, availableCount: updateCount });
+    return { checkedAt, items, updateCount };
+  }
+
+  async applyUpdates(req: {
+    cwd?: string;
+    ids?: string[];
+    auto?: boolean;
+  }): Promise<ExtensionUpdateApplyResponse> {
+    if (this.busy) {
+      throw new ServerApiError("CONFLICT", "正在执行其他扩展操作，请稍后再试", 409);
+    }
+    const { folder, root, trusted } = await this.scope(req.cwd);
+    if (!trusted) {
+      if (req.auto) {
+        return {
+          appliedAt: new Date().toISOString(),
+          updatedCount: 0,
+          failedCount: 0,
+          results: [],
+        };
+      }
+      throw new ServerApiError(
+        "BAD_REQUEST",
+        "当前项目尚未信任（trust），请先确认信任当前项目后再操作",
+        403,
+        { reason: "untrusted", cwd: root },
+      );
+    }
+
+    this.busy = true;
+    const results: ExtensionUpdateApplyResultItem[] = [];
+    try {
+      const settingsFile = path.join(folder, "settings.json");
+      const config = await read(settingsFile);
+      const customNames = readCustomNames(config);
+      const rawPackages: Array<string | Record<string, any>> = Array.isArray(config.packages)
+        ? config.packages
+        : [];
+      const wantedIds = req.ids && req.ids.length > 0 ? new Set(req.ids) : null;
+      const opts = {
+        cwd: root,
+        timeout: 90000,
+        env: { ...process.env, PI_CODING_AGENT_DIR: this.agent, GIT_TERMINAL_PROMPT: "0" },
+      };
+
+      for (const rawPkg of rawPackages) {
+        const currentSource = sourceOf(rawPkg as string | { source: string });
+        if (!currentSource) continue;
+        const id = key(currentSource);
+        if (wantedIds && !wantedIds.has(id)) continue;
+
+        const spec = parsePackageSpec(currentSource);
+        if (spec.kind === "local") continue;
+
+        const displaySource = clean(currentSource);
+        const customName = Object.hasOwn(customNames, currentSource) ? customNames[currentSource] : undefined;
+        const name = typeof customName === "string" && customName.trim() ? customName.trim() : displaySource;
+
+        let latest: { latestSource: string; latestVersion: string } | null = null;
+        try {
+          latest = await this.resolveLatestPackage(spec, root);
+        } catch {
+          results.push({
+            id,
+            name,
+            previousSource: displaySource,
+            nextSource: null,
+            updated: false,
+            error: "获取最新版本失败",
+          });
+          continue;
+        }
+        if (!latest || latest.latestSource.toLowerCase() === currentSource.toLowerCase()) {
+          continue;
+        }
+
+        try {
+          const oldGroup = isPlainObject(rawPkg) ? rawPkg.webuiGroup : undefined;
+          const oldDisabled = isPlainObject(rawPkg) ? rawPkg.webuiDisabled : undefined;
+          const installArgs = [
+            "install",
+            latest.latestSource,
+            ...(req.cwd ? ["--local", "--approve"] : ["--no-approve"]),
+          ];
+          await this.runPiCli(installArgs, opts);
+
+          const nextConfig = await read(settingsFile);
+          const nextPackages: Array<string | Record<string, any>> = Array.isArray(nextConfig.packages)
+            ? nextConfig.packages
+            : [];
+
+          let targetIdx = nextPackages.findIndex(
+            (entry) => sourceOf(entry as string | { source: string }).toLowerCase() === latest!.latestSource.toLowerCase(),
+          );
+          if (targetIdx < 0) {
+            // If CLI was mocked or didn't write settings.json, replace in place safely
+            const oldIdx = nextPackages.findIndex(
+              (entry) => sourceOf(entry as string | { source: string }) === currentSource,
+            );
+            if (oldIdx >= 0) {
+              const prevEntry = nextPackages[oldIdx];
+              nextPackages[oldIdx] = isPlainObject(prevEntry)
+                ? { ...prevEntry, source: latest.latestSource }
+                : latest.latestSource;
+              targetIdx = oldIdx;
+            } else {
+              nextPackages.push(latest.latestSource);
+              targetIdx = nextPackages.length - 1;
+            }
+          }
+
+          // Preserve skill group & disabled state on the updated entry
+          if (oldDisabled) {
+            const nextDisabled =
+              typeof oldDisabled === "string"
+                ? latest.latestSource
+                : isPlainObject(oldDisabled)
+                  ? { ...oldDisabled, source: latest.latestSource }
+                  : oldDisabled;
+            nextPackages[targetIdx] = {
+              source: latest.latestSource,
+              ...(oldGroup ? { webuiGroup: oldGroup } : {}),
+              webuiDisabled: nextDisabled,
+              extensions: [],
+              skills: [],
+              themes: [],
+              prompts: [],
+            };
+          } else if (oldGroup === "skill") {
+            nextPackages[targetIdx] = {
+              source: latest.latestSource,
+              webuiGroup: "skill",
+              extensions: [],
+              themes: [],
+              prompts: [],
+            };
+          }
+
+          // Drop stale duplicate entry for the same package if pi install appended a new one
+          const keptTarget = nextPackages[targetIdx];
+          const deduped = nextPackages.filter((entry, idx) => {
+            if (idx === targetIdx) return true;
+            const entrySrc = sourceOf(entry as string | { source: string });
+            if (!entrySrc) return false;
+            return !samePackageTarget(entrySrc, latest!.latestSource);
+          });
+          if (keptTarget && !deduped.includes(keptTarget)) deduped.push(keptTarget);
+          nextConfig.packages = deduped;
+
+          if (customName && customName.trim()) {
+            setCustomName(nextConfig, currentSource, "");
+            setCustomName(nextConfig, latest.latestSource, customName.trim());
+          } else if (Object.hasOwn(readCustomNames(nextConfig), currentSource)) {
+            setCustomName(nextConfig, currentSource, "");
+          }
+
+          await write(settingsFile, nextConfig);
+          results.push({
+            id,
+            name,
+            previousSource: displaySource,
+            nextSource: clean(latest.latestSource),
+            updated: true,
+          });
+        } catch (err) {
+          results.push({
+            id,
+            name,
+            previousSource: displaySource,
+            nextSource: null,
+            updated: false,
+            error: err instanceof Error ? err.message.slice(0, 120) : "更新失败",
+          });
+        }
+      }
+
+      const appliedAt = new Date().toISOString();
+      const updatedCount = results.filter((r) => r.updated).length;
+      const failedCount = results.filter((r) => !r.updated).length;
+      const summary =
+        updatedCount > 0
+          ? `已更新 ${updatedCount} 项${failedCount > 0 ? `，失败 ${failedCount} 项` : ""}`
+          : failedCount > 0
+            ? `更新失败 ${failedCount} 项`
+            : "暂无可更新插件";
+      await this.saveAutoUpdateMeta({
+        lastUpdatedAt: updatedCount > 0 ? appliedAt : (await this.getAutoUpdateConfig()).lastUpdatedAt,
+        lastSummary: summary,
+        availableCount: failedCount > 0 ? failedCount : 0,
+      });
+
+      return { appliedAt, updatedCount, failedCount, results };
+    } finally {
+      this.busy = false;
+    }
+  }
 
   private async resolveTrust(root: string): Promise<ProjectTrustStatus> {
     const trust = await read(path.join(this.agent, "trust.json"));

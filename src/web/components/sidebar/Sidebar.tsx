@@ -6,7 +6,7 @@ import type { SessionSummary } from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
 
-import { IconMoon, IconPlus, IconSettings, IconSidebarLeft, IconSun } from "../ui/Icons";
+import { IconFeedback, IconMoon, IconPlus, IconSettings, IconSidebarLeft, IconSun } from "../ui/Icons";
 import { SidebarShortcuts, type SidebarModalKind } from "./SidebarShortcuts";
 import { WorkspaceGroup } from "./WorkspaceGroup";
 import { SystemCapsule } from "./SystemCapsule";
@@ -18,6 +18,7 @@ export interface SidebarProps {
   onOpenPlugins?: () => void;
   onOpenSchedules?: () => void;
   onOpenModelManager?: () => void;
+  onOpenFeedback?: () => void;
 }
 
 /**
@@ -30,6 +31,7 @@ export function Sidebar({
   onOpenPlugins,
   onOpenSchedules,
   onOpenModelManager,
+  onOpenFeedback,
 }: SidebarProps = {}) {
   const {
     sidebarOpen,
@@ -247,6 +249,12 @@ export function Sidebar({
             {theme === "dark" ? <IconSun /> : <IconMoon />}
             <span>{theme === "dark" ? "浅色外观" : "深色外观"}</span>
           </button>
+          {onOpenFeedback && (
+            <button className="text-btn" type="button" title="提交反馈" onClick={onOpenFeedback}>
+              <IconFeedback />
+              <span>反馈</span>
+            </button>
+          )}
           <button
             className="text-btn"
             type="button"

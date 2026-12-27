@@ -3,7 +3,8 @@
  * 提供统一鉴权、静态资源托管、Worker 池事件广播、REST 路由与优雅停机。
  */
 
-import { Resources } from "./resources.js";
+import { Resources, type ResourcesOptions } from "./resources.js";
+import { FeedbackService } from "./feedback-service.js";
 import { McpClientPool } from "./mcp-client.js";
 import { PanelsService } from "./panels-service.js";
 import { gzip } from "node:zlib";
@@ -22,6 +23,10 @@ import type {
   CreateSessionRequest,
   CreateWorkspaceRequest,
   DiscoverModelsRequest,
+  ExtensionAutoUpdateConfig,
+  ExtensionUpdateApplyRequest,
+  ExtensionUpdateCheckRequest,
+  FeedbackCreateRequest,
   ForkSessionRequest,
   FsExistsRequest,
   GitDiscardRequest,
@@ -66,7 +71,7 @@ export function buildInteractiveWorkerArgs(imageBudgetExtensionPath?: string): s
   return args;
 }
 
-const DEFAULT_VERSION = "0.9.1";
+const DEFAULT_VERSION = "0.10.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -108,6 +113,8 @@ export interface WebUiServerOptions {
   piBin?: string;
   workerPool?: WorkerPool;
   version?: string;
+  enableAutoUpdateTimer?: boolean;
+  resourcesOptions?: ResourcesOptions;
 }
 
 export interface StartedWebUiServer {
@@ -461,7 +468,8 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   const pathGuard = new PathGuard();
   const sessionIndex = new SessionIndex(agentDir);
   const uploadsService = new UploadsService(agentDir);
-  const resources = new Resources(agentDir, pathGuard);
+  const feedbackService = new FeedbackService(agentDir);
+  const resources = new Resources(agentDir, pathGuard, options.resourcesOptions);
   const modelsService = new ModelsService({ agentDir });
   const gitService = new GitService(pathGuard);
   const workerPool =
@@ -1537,6 +1545,72 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       return;
     }
 
+    if (method === "GET" && pathname === "/api/feedback") {
+      const limitRaw = url.searchParams.get("limit");
+      const limit = limitRaw ? Number(limitRaw) : 50;
+      sendJson(res, 200, await feedbackService.list(limit));
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/feedback") {
+      const body = await readJsonBody<FeedbackCreateRequest & Record<string, unknown>>(req);
+      const entry = await feedbackService.create(body, version);
+      sendJson(res, 201, entry);
+      return;
+    }
+
+    const feedbackDeleteMatch = /^\/api\/feedback\/([^/]+)$/.exec(pathname);
+    if (feedbackDeleteMatch && method === "DELETE") {
+      const id = decodeSegment(feedbackDeleteMatch[1]!);
+      const deleted = await feedbackService.remove(id);
+      if (!deleted) throw new ServerApiError("NOT_FOUND", "反馈记录不存在", 404);
+      sendJson(res, 200, { deleted: true, id });
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/extensions/auto-update") {
+      sendJson(res, 200, await resources.getAutoUpdateConfig());
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/extensions/auto-update") {
+      const body = await readJsonBody<
+        Partial<Pick<ExtensionAutoUpdateConfig, "checkEnabled" | "autoApply" | "intervalHours">>
+      >(req);
+      if (body.autoApply === true && req.headers["x-webui-action"] !== "confirm") {
+        throw new ServerApiError("BAD_REQUEST", "启用自动更新需要确认", 400);
+      }
+      const next = await resources.setAutoUpdateConfig(body);
+      reschedulePluginAutoUpdate(next.intervalHours);
+      sendJson(res, 200, next);
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/extensions/updates/check") {
+      const body = await readJsonBody<ExtensionUpdateCheckRequest & Record<string, unknown>>(req);
+      const cwd = typeof body.cwd === "string" && body.cwd.trim() ? body.cwd : undefined;
+      sendJson(res, 200, await resources.checkUpdates(cwd));
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/extensions/updates/apply") {
+      if (req.headers["x-webui-action"] !== "confirm") {
+        throw new ServerApiError("BAD_REQUEST", "缺少确认", 400);
+      }
+      const body = await readJsonBody<ExtensionUpdateApplyRequest & Record<string, unknown>>(req);
+      const cwd = typeof body.cwd === "string" && body.cwd.trim() ? body.cwd : undefined;
+      const ids = Array.isArray(body.ids)
+        ? body.ids.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        : undefined;
+      const result = await resources.applyUpdates({ cwd, ids });
+      if (result.updatedCount > 0) {
+        await mcpPool.disposeAll();
+        await reloadIdle(cwd);
+      }
+      sendJson(res, 200, result);
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/extensions") {
       sendJson(res, 200, await resources.list(url.searchParams.get("cwd") || undefined));
       return;
@@ -1743,6 +1817,66 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     }
   }, 2000);
   dispatch.unref();
+
+  let pluginUpdateTimer: ReturnType<typeof setInterval> | null = null;
+  let pluginUpdateRunning = false;
+  const runScheduledPluginCheck = async () => {
+    if (pluginUpdateRunning) return;
+    pluginUpdateRunning = true;
+    try {
+      const cfg = await resources.getAutoUpdateConfig();
+      if (!cfg.checkEnabled) return;
+      const globalCheck = await resources.checkUpdates(undefined).catch(() => null);
+      const workspaces = sessionIndex.listWorkspaces();
+      const trustedCwds: string[] = [];
+      for (const ws of workspaces) {
+        const trust = await resources.getTrust(ws.path).catch(() => null);
+        if (trust?.trusted) {
+          trustedCwds.push(ws.path);
+          await resources.checkUpdates(ws.path).catch(() => null);
+        }
+      }
+      if (
+        cfg.autoApply &&
+        workerPool.getSystemMetrics().workers.every((w) => w.status === "idle")
+      ) {
+        let updatedAny = false;
+        if (globalCheck && globalCheck.updateCount > 0) {
+          const res = await resources.applyUpdates({ auto: true }).catch(() => null);
+          if (res && res.updatedCount > 0) updatedAny = true;
+        }
+        for (const cwd of trustedCwds) {
+          const res = await resources.applyUpdates({ cwd, auto: true }).catch(() => null);
+          if (res && res.updatedCount > 0) updatedAny = true;
+        }
+        if (updatedAny) {
+          await mcpPool.disposeAll();
+          await reloadIdle();
+        }
+      }
+    } finally {
+      pluginUpdateRunning = false;
+    }
+  };
+  const shouldEnablePluginTimer = options.enableAutoUpdateTimer ?? requestedPort !== 0;
+  function reschedulePluginAutoUpdate(intervalHours: 6 | 12 | 24) {
+    if (pluginUpdateTimer) {
+      clearInterval(pluginUpdateTimer);
+      pluginUpdateTimer = null;
+    }
+    if (!shouldEnablePluginTimer) return;
+    pluginUpdateTimer = setInterval(() => {
+      void runScheduledPluginCheck();
+    }, intervalHours * 60 * 60 * 1000);
+    pluginUpdateTimer.unref();
+  }
+  if (shouldEnablePluginTimer) {
+    void resources
+      .getAutoUpdateConfig()
+      .then((cfg) => reschedulePluginAutoUpdate(cfg.intervalHours))
+      .catch(() => reschedulePluginAutoUpdate(12));
+  }
+
   const addr = httpServer.address();
   const actualPort = typeof addr === "object" && addr !== null ? addr.port : requestedPort;
 
@@ -1755,6 +1889,10 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     async close(): Promise<void> {
       if (closingPromise) return closingPromise;
       clearInterval(dispatch);
+      if (pluginUpdateTimer) {
+        clearInterval(pluginUpdateTimer);
+        pluginUpdateTimer = null;
+      }
       for (const id of activeTasks.keys()) finishTask(id, "已中断");
       closingPromise = (async () => {
         if (metricsTimer) {

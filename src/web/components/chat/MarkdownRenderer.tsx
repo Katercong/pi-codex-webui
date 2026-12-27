@@ -3,8 +3,9 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { Marked, type MarkedToken, type Token, type Tokens } from "marked";
-import type { ChatCodeBlock } from "@shared/index";
+import type { ChatCodeBlock, GeneratedImageAsset } from "@shared/index";
 
+import { extractOrderedImagePathsFromText } from "./imagePaths";
 import { usePacedText } from "./usePacedText";
 import { IconCheck, IconCopyCode } from "../ui/Icons";
 
@@ -510,6 +511,40 @@ export interface MarkdownRendererProps {
   codeBlocks?: ChatCodeBlock[];
   isStreaming?: boolean;
   paceOnMount?: boolean;
+  inlineImages?: GeneratedImageAsset[];
+  allGalleryAssets?: GeneratedImageAsset[];
+  renderGallery?: (
+    items: GeneratedImageAsset[],
+    allAssets: GeneratedImageAsset[],
+    galleryKey: string,
+  ) => ReactNode;
+}
+
+function normalizeImageKey(value: string): string {
+  return value.trim().replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+}
+
+function matchAssetByCandidate(
+  candidate: string,
+  available: GeneratedImageAsset[],
+  consumed: Set<string>,
+): GeneratedImageAsset | null {
+  const norm = normalizeImageKey(candidate);
+  const tail = norm.split("/").pop() ?? norm;
+  for (const asset of available) {
+    if (consumed.has(asset.id)) continue;
+    const assetPath = asset.path ? normalizeImageKey(asset.path) : "";
+    const assetAlt = asset.alt ? normalizeImageKey(asset.alt) : "";
+    if (
+      assetPath === norm ||
+      (assetPath && norm.endsWith(`/${assetPath}`)) ||
+      (assetPath && assetPath.endsWith(`/${norm}`)) ||
+      (assetAlt && assetAlt === tail)
+    ) {
+      return asset;
+    }
+  }
+  return null;
 }
 
 const MarkdownBlock = memo(function MarkdownBlock({ token, live }: { token: Token; live: boolean }) {
@@ -521,6 +556,9 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   codeBlocks,
   isStreaming = false,
   paceOnMount = false,
+  inlineImages,
+  allGalleryAssets,
+  renderGallery,
 }: MarkdownRendererProps) {
   const shown = usePacedText(text, isStreaming, paceOnMount);
   const live = isStreaming || shown !== text;
@@ -530,6 +568,32 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     cache.current = { prefix: "", tokens: [] };
     return parseBlocks(shown, live);
   }, [shown, live]);
+
+  const { byBlock, leftovers } = useMemo(() => {
+    const map = new Map<number, GeneratedImageAsset[]>();
+    if (live || !inlineImages?.length || !renderGallery) {
+      return { byBlock: map, leftovers: [] as GeneratedImageAsset[] };
+    }
+    const consumed = new Set<string>();
+    for (let i = 0; i < blocks.length; i += 1) {
+      const token = blocks[i]!;
+      if (token.type === "code" || token.type === "hr") continue;
+      const candidates = extractOrderedImagePathsFromText(token.raw ?? "");
+      if (candidates.length === 0) continue;
+      const attached: GeneratedImageAsset[] = [];
+      for (const candidate of candidates) {
+        const matched = matchAssetByCandidate(candidate, inlineImages, consumed);
+        if (matched) {
+          consumed.add(matched.id);
+          attached.push(matched);
+        }
+      }
+      if (attached.length > 0) map.set(i, attached);
+    }
+    const remaining = inlineImages.filter((asset) => !consumed.has(asset.id));
+    return { byBlock: map, leftovers: remaining };
+  }, [blocks, live, inlineImages, renderGallery]);
+
   // History also includes code extracted from the same Markdown. Nested fences may be de-indented.
   const extras = useMemo(() => {
     if (live || !codeBlocks?.length) return [];
@@ -539,16 +603,26 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     });
     return embedded ? [] : codeBlocks;
   }, [blocks, live, codeBlocks]);
-  if (!blocks.length && !extras.length && !live) return null;
+
+  const fullGallery = allGalleryAssets ?? inlineImages ?? [];
+
+  if (!blocks.length && !extras.length && !live && !leftovers.length) return null;
   return (
     <div className="md-content">
-      {blocks.map((token, i) => (
-        <MarkdownBlock key={i} token={token} live={live && i === blocks.length - 1} />
-      ))}
+      {blocks.map((token, i) => {
+        const attached = byBlock.get(i);
+        return (
+          <Fragment key={i}>
+            <MarkdownBlock token={token} live={live && i === blocks.length - 1} />
+            {attached && renderGallery && renderGallery(attached, fullGallery, `blk-${i}`)}
+          </Fragment>
+        );
+      })}
       {!blocks.length && live && <span className="stream-caret" aria-hidden="true" />}
       {extras.map((block, index) => (
         <CodeCard key={`extra-${index}`} language={block.language} code={block.code} />
       ))}
+      {leftovers.length > 0 && renderGallery && renderGallery(leftovers, fullGallery, "tail")}
     </div>
   );
 });

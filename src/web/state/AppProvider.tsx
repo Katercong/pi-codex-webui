@@ -28,6 +28,7 @@ import type {
   MaskedProviderConfig,
   MemoryTier,
   PanelDescriptor,
+  RetryNotice,
   ScheduledTask,
   ServerWsMessage,
   SessionSummary,
@@ -55,7 +56,9 @@ export type RunStage =
   | "starting"
   | "waiting"
   | "thinking"
+  | "tool_preparing"
   | "tools"
+  | "retrying"
   | "answering"
   | "stopping"
   | "compacting";
@@ -233,6 +236,10 @@ export interface AppState {
   streamingStatus: WorkerStatus | null;
   runStage: RunStage | null;
   runStartedAt: number | null;
+  retryState: RetryNotice | null;
+  preparingToolName: string | null;
+  compactionReason: "manual" | "threshold" | "overflow" | null;
+  recentError: string | null;
   activeThinkingLevel: string | null;
   activeModelId: string | null;
 
@@ -496,11 +503,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [streamingStatus, setStreamingStatus] = useState<WorkerStatus | null>(null);
   const [runStage, setRunStage] = useState<RunStage | null>(null);
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
+  const [retryState, setRetryState] = useState<RetryNotice | null>(null);
+  const [preparingToolName, setPreparingToolName] = useState<string | null>(null);
+  const [compactionReason, setCompactionReason] = useState<"manual" | "threshold" | "overflow" | null>(null);
+  const [recentError, setRecentError] = useState<string | null>(null);
   const [activeThinkingLevel, setActiveThinkingLevel] = useState<string | null>("medium");
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
 
   const runStageBySessionRef = useRef(new Map<string, RunStage>());
   const runStartBySessionRef = useRef(new Map<string, number>());
+  const retryBySessionRef = useRef(new Map<string, RetryNotice>());
+  const preparingToolBySessionRef = useRef(new Map<string, string>());
+  const compactionReasonBySessionRef = useRef(new Map<string, "manual" | "threshold" | "overflow">());
+
+  const setSessionRetry = useCallback((sessionId: string, next: RetryNotice | null) => {
+    if (next) retryBySessionRef.current.set(sessionId, next);
+    else retryBySessionRef.current.delete(sessionId);
+    if (activeSessionRef.current?.id === sessionId) setRetryState(next);
+  }, []);
+
+  const setSessionPreparingTool = useCallback((sessionId: string, toolName: string | null) => {
+    if (toolName) preparingToolBySessionRef.current.set(sessionId, toolName);
+    else preparingToolBySessionRef.current.delete(sessionId);
+    if (activeSessionRef.current?.id === sessionId) setPreparingToolName(toolName);
+  }, []);
+
+  const setSessionCompactionReason = useCallback(
+    (sessionId: string, reason: "manual" | "threshold" | "overflow" | null) => {
+      if (reason) compactionReasonBySessionRef.current.set(sessionId, reason);
+      else compactionReasonBySessionRef.current.delete(sessionId);
+      if (activeSessionRef.current?.id === sessionId) setCompactionReason(reason);
+    },
+    [],
+  );
 
   const setSessionRun = useCallback((sessionId: string, stage: RunStage, ensureStart = true) => {
     if (
@@ -522,9 +557,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const clearSessionRun = useCallback((sessionId: string) => {
     runStageBySessionRef.current.delete(sessionId);
     runStartBySessionRef.current.delete(sessionId);
+    retryBySessionRef.current.delete(sessionId);
+    preparingToolBySessionRef.current.delete(sessionId);
+    compactionReasonBySessionRef.current.delete(sessionId);
     if (activeSessionRef.current?.id === sessionId) {
       setRunStage(null);
       setRunStartedAt(null);
+      setRetryState(null);
+      setPreparingToolName(null);
+      setCompactionReason(null);
     }
   }, []);
 
@@ -580,6 +621,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const pushToast = useCallback((message: string, kind: ToastKind = "ok", undo?: () => void) => {
+    if (kind === "err") setRecentError(message.slice(0, 400));
     const id = `toast-${++toastSeq}`;
     setToasts((prev) => {
       const next = [...prev, { id, message, kind, undo }];
@@ -809,9 +851,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const savedStart = runStartBySessionRef.current.get(activeSessionId) ?? null;
       setRunStage(savedStage);
       setRunStartedAt(savedStart);
+      setRetryState(retryBySessionRef.current.get(activeSessionId) ?? null);
+      setPreparingToolName(preparingToolBySessionRef.current.get(activeSessionId) ?? null);
+      setCompactionReason(compactionReasonBySessionRef.current.get(activeSessionId) ?? null);
     } else {
       setRunStage(null);
       setRunStartedAt(null);
+      setRetryState(null);
+      setPreparingToolName(null);
+      setCompactionReason(null);
     }
     if (!transport || !activeSessionId) return;
     transport.subscribe(activeSessionId);
@@ -855,7 +903,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!pendingDelta) return;
       const { field, targetId, delta } = pendingDelta;
       pendingDelta = null;
-      const stage = field === "thinking_delta" ? "thinking" : field === "text_delta" ? "answering" : "tools";
+      const stage =
+        field === "thinking_delta"
+          ? "thinking"
+          : field === "text_delta"
+            ? "answering"
+            : field === "toolcall_start"
+              ? "tool_preparing"
+              : "tools";
       if (activeSessionId && runStageBySessionRef.current.get(activeSessionId) !== stage) {
         setSessionRun(activeSessionId, stage);
       }
@@ -1025,6 +1080,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (message.sessionId !== activeSessionId) return;
         setWidgets(message.widgets);
         setStatusItems(message.statusMap);
+        setSessionRetry(message.sessionId, message.retryState ?? null);
+        setSessionCompactionReason(message.sessionId, message.compactionReason ?? null);
         const hasPendingPrompt = Array.from(pending.current.values()).some(
           (item) => item.sessionId === message.sessionId && item.bubble.delivery === "pending",
         );
@@ -1054,12 +1111,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
             setMessagesState((ms) => [...ms.filter((m) => m.role !== "assistant" || !m.isStreaming), reply]);
             setSessionRun(
               message.sessionId,
-              hasRunningTool ? "tools" : reply.text ? "answering" : reply.thinking ? "thinking" : "waiting",
+              message.retryState
+                ? "retrying"
+                : hasRunningTool
+                  ? "tools"
+                  : reply.text
+                    ? "answering"
+                    : reply.thinking
+                      ? "thinking"
+                      : "waiting",
               true,
             );
           } else {
             setMessagesState((ms) => ms.filter((m) => m.role !== "assistant" || !m.isStreaming));
-            setSessionRun(message.sessionId, hasRunningTool ? "tools" : "waiting", true);
+            setSessionRun(
+              message.sessionId,
+              message.retryState ? "retrying" : hasRunningTool ? "tools" : "waiting",
+              true,
+            );
           }
         } else if (!hasPendingPrompt) {
           setMessagesState((ms) =>
@@ -1084,9 +1153,72 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (message.type === "rpcEvent") {
         if (message.sessionId !== activeSessionId) return;
         const event = message.event as Record<string, unknown>;
+        if (event.type === "compaction_start") {
+          const reason =
+            event.reason === "manual" || event.reason === "threshold" || event.reason === "overflow"
+              ? event.reason
+              : null;
+          setSessionCompactionReason(message.sessionId, reason);
+          setSessionRun(message.sessionId, "compacting", true);
+          return;
+        }
         if (event.type === "compaction_end") {
-          clearSessionRun(message.sessionId);
+          setSessionCompactionReason(message.sessionId, null);
+          if (event.willRetry === true) {
+            setSessionRun(message.sessionId, "waiting", true);
+          } else {
+            clearSessionRun(message.sessionId);
+          }
           void refreshActiveHistory(message.sessionId);
+          return;
+        }
+        if (event.type === "auto_retry_start") {
+          setSessionPreparingTool(message.sessionId, null);
+          const notice: RetryNotice = {
+            kind: "model",
+            attempt: typeof event.attempt === "number" ? event.attempt : 1,
+            maxAttempts: typeof event.maxAttempts === "number" ? event.maxAttempts : 3,
+            delayMs: typeof event.delayMs === "number" ? event.delayMs : 0,
+            errorMessage: typeof event.errorMessage === "string" ? event.errorMessage : "",
+            startedAt: new Date().toISOString(),
+          };
+          if (notice.errorMessage) setRecentError(notice.errorMessage.slice(0, 400));
+          setSessionRetry(message.sessionId, notice);
+          setSessionRun(message.sessionId, "retrying", true);
+          setStreamingStatus("running");
+          return;
+        }
+        if (event.type === "auto_retry_end") {
+          setSessionRetry(message.sessionId, null);
+          if (event.success === true) {
+            setSessionRun(message.sessionId, "waiting", true);
+          } else if (typeof event.finalError === "string" && event.finalError) {
+            setRecentError(event.finalError.slice(0, 400));
+          }
+          return;
+        }
+        if (event.type === "summarization_retry_scheduled") {
+          setSessionRetry(message.sessionId, {
+            kind: "summarization",
+            attempt: typeof event.attempt === "number" ? event.attempt : 1,
+            maxAttempts: typeof event.maxAttempts === "number" ? event.maxAttempts : 3,
+            delayMs: typeof event.delayMs === "number" ? event.delayMs : 0,
+            errorMessage: typeof event.errorMessage === "string" ? event.errorMessage : "",
+            startedAt: new Date().toISOString(),
+          });
+          setSessionRun(message.sessionId, "retrying", true);
+          return;
+        }
+        if (event.type === "summarization_retry_finished") {
+          setSessionRetry(message.sessionId, null);
+          return;
+        }
+        if (event.type === "agent_end" && event.willRetry === true) {
+          setStreamingStatus("running");
+          if (runStageBySessionRef.current.get(message.sessionId) !== "retrying") {
+            setSessionRun(message.sessionId, "waiting", true);
+          }
+          return;
         }
         if (event.type === "agent_start") {
           const cur = runStageBySessionRef.current.get(message.sessionId);
@@ -1221,6 +1353,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
           if (!delta && field !== "toolcall_start") return;
           if (field !== "text_delta" && field !== "thinking_delta" && field !== "toolcall_start") return;
+          if (field === "toolcall_start") {
+            const name = typeof update.toolName === "string" ? update.toolName : null;
+            setSessionPreparingTool(message.sessionId, name);
+            setSessionRetry(message.sessionId, null);
+            setSessionRun(message.sessionId, "tool_preparing", true);
+          } else {
+            setSessionPreparingTool(message.sessionId, null);
+            setSessionRetry(message.sessionId, null);
+          }
           if (pendingDelta && (pendingDelta.field !== field || pendingDelta.targetId !== targetId)) flush();
           if (pendingDelta) pendingDelta.delta += delta;
           else pendingDelta = { field, targetId, delta };
@@ -1233,6 +1374,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
           const args = (event.args as Record<string, unknown> | undefined) ?? {};
           if (!toolCallId) return;
+          setSessionPreparingTool(message.sessionId, null);
+          setSessionRetry(message.sessionId, null);
           setSessionRun(message.sessionId, "tools");
           setMessagesState((prev) => {
             const idx = assistantIndex(prev, null, toolCallId);
@@ -1278,7 +1421,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
             if (toolIdx === -1) return prev;
             const nextTools = current.tools.slice();
             nextTools[toolIdx] = { ...nextTools[toolIdx], output: partial };
-            const liveImages = extractLiveToolImages(event.result, toolCallId, nextTools[toolIdx].args);
+            const liveImages = extractLiveToolImages(
+              event.result,
+              toolCallId,
+              nextTools[toolIdx].args,
+              nextTools[toolIdx].toolName,
+            );
             let nextImages = current.images;
             if (liveImages.length > 0) {
               const seen = new Set(current.images.map((im) => im.data));
@@ -1338,7 +1486,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
               finishedAt: new Date().toISOString(),
               ...(extractedUi ? { uiResource: extractedUi } : {}),
             };
-            const liveImages = extractLiveToolImages(event.result, toolCallId, nextTools[toolIdx].args);
+            const liveImages = extractLiveToolImages(
+              event.result,
+              toolCallId,
+              nextTools[toolIdx].args,
+              nextTools[toolIdx].toolName,
+            );
             let nextImages = current.images;
             if (liveImages.length > 0) {
               const seen = new Set(current.images.map((im) => im.data));
@@ -2244,6 +2397,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       streamingStatus,
       runStage,
       runStartedAt,
+      retryState,
+      preparingToolName,
+      compactionReason,
+      recentError,
       activeThinkingLevel,
       activeModelId,
 
@@ -2347,6 +2504,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       streamingStatus,
       runStage,
       runStartedAt,
+      retryState,
+      preparingToolName,
+      compactionReason,
+      recentError,
       activeThinkingLevel,
       activeModelId,
       widgets,

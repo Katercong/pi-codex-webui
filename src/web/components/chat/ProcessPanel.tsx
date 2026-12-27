@@ -1,14 +1,23 @@
 "use client";
 
-import { Fragment, memo, useState, useEffect, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 
-import type { AssistantMessage, ToolExecutionItem } from "@shared/index";
+import type { AssistantMessage, GeneratedImageAsset, ToolExecutionItem } from "@shared/index";
 
 import { usePacedText } from "./usePacedText";
 import { MarkdownRenderer } from "./MarkdownRenderer";
-import { ElapsedTimer } from "./RunStatusRow";
+import { resolveImageSrc } from "./AgentImageCard";
+import { imageSources, withImagePreviewWidth } from "./imagePaths";
+import {
+  buildTurnStages,
+  classifyTool,
+  formatStageDuration,
+  getToolTarget,
+  summarizeTurnProcess,
+  type TurnStage,
+} from "./stageModel";
 import { stepsEqual } from "../../state/messageReconcile";
-import { processKeyFor, useChatActions, type RunStage } from "../../state/AppProvider";
+import { processKeyFor, useChatActions, type LightboxImage, type RunStage } from "../../state/AppProvider";
 import { IconAborted, IconCheck, IconChevronRight, IconProcessChevron } from "../ui/Icons";
 
 export interface ProcessPanelProps {
@@ -18,34 +27,11 @@ export interface ProcessPanelProps {
   turn?: number;
   preamble?: boolean;
   isOpen?: boolean;
+  userToggled?: boolean;
   runStage?: RunStage | null;
   runStartedAt?: number | null;
+  verifiedStageAssets?: GeneratedImageAsset[];
   onOpenDiff?: (path: string) => void;
-}
-
-const TOOL_VERB_MAP: Record<string, string> = {
-  read: "读取",
-  read_file: "读取",
-  edit: "修改",
-  edit_file: "修改",
-  write: "写入",
-  write_file: "写入",
-  bash: "执行",
-  exec: "执行",
-  run: "执行",
-  search: "检索",
-  grep: "检索",
-  glob: "检索",
-};
-
-function getToolVerb(toolName: string): string {
-  return TOOL_VERB_MAP[toolName.toLowerCase()] ?? toolName;
-}
-
-function getToolTarget(tool: ToolExecutionItem): string {
-  const { args } = tool;
-  const candidate = args.path ?? args.file ?? args.command ?? args.query ?? args.pattern ?? args.url ?? "";
-  return typeof candidate === "string" ? candidate : "";
 }
 
 function getToolDiffStats(tool: ToolExecutionItem): { add: number; del: number } | null {
@@ -67,16 +53,10 @@ function getToolDiffStats(tool: ToolExecutionItem): { add: number; del: number }
   return null;
 }
 
-function formatDurationMs(ms: number | null): string | null {
-  if (ms === null || ms < 0) return null;
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
-}
-
-function Thinking({ text, live }: { text: string; live: boolean }) {
+function Thinking({ text, live, compact }: { text: string; live: boolean; compact?: boolean }) {
   const visible = usePacedText(text, live);
   return (
-    <div className="process-thinking">
+    <div className={compact ? "process-thinking stage-thinking-excerpt" : "process-thinking"}>
       {visible}
       {live && <span className="stream-caret is-subtle" aria-hidden="true" />}
     </div>
@@ -113,6 +93,49 @@ function Disclosure({
   );
 }
 
+function StageThumbStrip({
+  images,
+  onOpenImage,
+}: {
+  images: GeneratedImageAsset[];
+  onOpenImage: (asset: GeneratedImageAsset, idx: number, all: GeneratedImageAsset[]) => void;
+}) {
+  if (!images.length) return null;
+  const visible = images.slice(0, 8);
+  const extra = images.length - visible.length;
+  return (
+    <div className="stage-thumb-strip" role="list" aria-label="阶段预览图片">
+      {visible.map((img, idx) => {
+        const src = resolveImageSrc(img.data, img.mimeType);
+        const thumb = withImagePreviewWidth(src, 160);
+        const label = img.alt ?? img.path ?? `图片 ${idx + 1}`;
+        return (
+          <button
+            key={img.id}
+            type="button"
+            role="listitem"
+            className="stage-thumb-btn"
+            title={label}
+            aria-label={`查看 ${label}`}
+            onClick={() => onOpenImage(img, idx, images)}
+          >
+            <img src={thumb} decoding="async" loading="lazy" alt={label} />
+          </button>
+        );
+      })}
+      {extra > 0 && (
+        <button
+          type="button"
+          className="stage-thumb-more tnum"
+          onClick={() => onOpenImage(images[8]!, 8, images)}
+        >
+          +{extra}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function panelEqual(a: ProcessPanelProps, b: ProcessPanelProps) {
   if (
     !stepsEqual(a.steps, b.steps) ||
@@ -121,8 +144,10 @@ function panelEqual(a: ProcessPanelProps, b: ProcessPanelProps) {
     a.preamble !== b.preamble ||
     a.onOpenDiff !== b.onOpenDiff ||
     a.isOpen !== b.isOpen ||
+    a.userToggled !== b.userToggled ||
     a.runStage !== b.runStage ||
-    a.runStartedAt !== b.runStartedAt
+    a.runStartedAt !== b.runStartedAt ||
+    a.verifiedStageAssets !== b.verifiedStageAssets
   )
     return false;
   const x = a.message,
@@ -137,8 +162,13 @@ function panelEqual(a: ProcessPanelProps, b: ProcessPanelProps) {
       x.isStreaming === y.isStreaming &&
       x.thinking === y.thinking &&
       x.thinkingDurationMs === y.thinkingDurationMs &&
-      x.tools === y.tools)
+      x.tools === y.tools &&
+      x.images === y.images)
   );
+}
+
+function isFinalPart(part: AssistantMessage, index: number, parts: AssistantMessage[]) {
+  return index === parts.length - 1;
 }
 
 export const ProcessPanel = memo(function ProcessPanel({
@@ -146,21 +176,25 @@ export const ProcessPanel = memo(function ProcessPanel({
   message,
   steps = [],
   isOpen = false,
+  userToggled = false,
   runStage = null,
   runStartedAt = null,
+  verifiedStageAssets = [],
   turn,
   preamble,
   onOpenDiff,
 }: ProcessPanelProps) {
-  const { toggleProcess, openToolUiPanel } = useChatActions();
+  const { toggleProcess, openToolUiPanel, openSessionLightbox } = useChatActions();
   const [openTools, setOpenTools] = useState<Record<string, boolean>>({});
+  const [openStages, setOpenStages] = useState<Record<string, boolean>>({});
   const key = processKeyFor(sessionId, turn === undefined ? message.id : "turn-" + turn);
 
-  const parts = [...steps, message];
-  const tools = parts.flatMap((part) => part.tools);
+  const parts = useMemo(() => [...steps, message], [steps, message]);
+  const tools = useMemo(() => parts.flatMap((part) => part.tools), [parts]);
   const hasThinking = parts.some((part) => part.thinking.length > 0);
   const hasPreamble = Boolean(preamble && message.text.length > 0);
   const active = tools.find((tool) => tool.status === "running");
+  const activeCls = active ? classifyTool(active) : null;
   const activeTarget = active ? getToolTarget(active) : "";
   const aborted = message.phase === "aborted" || tools.some((tool) => tool.status === "aborted");
   const errors = tools.filter((tool) => tool.isError || tool.status === "error").length;
@@ -171,43 +205,178 @@ export const ProcessPanel = memo(function ProcessPanel({
       Boolean(active) ||
       (hasThinking && message.phase === "thinking") ||
       (tools.length > 0 && message.phase === "tools"));
-  if (!processRunning && !tools.length && !hasThinking && !hasPreamble) return null;
+
+  const stageAssetByPath = useMemo(() => {
+    const map = new Map<string, GeneratedImageAsset>();
+    for (const asset of verifiedStageAssets) {
+      if (asset.path) map.set(asset.path.replace(/\\/g, "/").toLowerCase(), asset);
+    }
+    return map;
+  }, [verifiedStageAssets]);
+
+  const stages = useMemo<TurnStage[]>(
+    () =>
+      buildTurnStages(parts, processRunning, {
+        isFinalMessage: (part, index) => isFinalPart(part, index, parts) && !preamble,
+        resolveToolPathAssets: (partTools) => {
+          if (stageAssetByPath.size === 0) return [];
+          const matched: GeneratedImageAsset[] = [];
+          for (const tool of partTools) {
+            const target = getToolTarget(tool);
+            if (!target) continue;
+            const norm = target.replace(/\\/g, "/").toLowerCase();
+            const found =
+              stageAssetByPath.get(norm) ??
+              Array.from(stageAssetByPath.entries()).find(
+                ([k]) => norm.endsWith(`/${k}`) || k.endsWith(`/${norm}`),
+              )?.[1];
+            if (found) matched.push(found);
+          }
+          return matched;
+        },
+      }),
+    [parts, processRunning, preamble, stageAssetByPath],
+  );
+
+  if (!processRunning && !tools.length && !hasThinking && !hasPreamble && stages.length === 0) {
+    return null;
+  }
+
   const completed = tools.filter((tool) => tool.status !== "running").length;
   const progressText = processRunning && tools.length ? `${completed}/${tools.length}` : "";
-  const duration = parts.reduce((sum, part) => sum + (part.thinkingDurationMs ?? 0), 0);
+  const turnSummary = summarizeTurnProcess(stages);
   const showActiveTarget =
     processRunning && Boolean(active) && Boolean(activeTarget) && runStage !== "stopping";
+
   const statusText = aborted
     ? "过程已中止"
     : processRunning && runStage === "stopping"
       ? "正在停止…"
-      : active
-        ? "正在" + getToolVerb(active.toolName)
+      : activeCls
+        ? activeCls.activeLabel
         : processRunning
           ? tools.length
             ? "等待模型响应…"
             : hasThinking
               ? "思考中…"
               : "等待模型响应…"
-          : tools.length
-            ? `已调用 ${tools.length} 次工具`
-            : duration
-              ? `已思考 ${(duration / 1000).toFixed(1)} 秒`
-              : "思考已完成";
+          : turnSummary.label;
+
+  const panelExpanded = processRunning ? (userToggled ? isOpen : true) : isOpen;
+
   const toggleToolRow = (id: string, open: boolean) => setOpenTools((prev) => ({ ...prev, [id]: !open }));
+  const toggleStageRow = (id: string, open: boolean) => setOpenStages((prev) => ({ ...prev, [id]: !open }));
+
+  const handleOpenStageImage = (asset: GeneratedImageAsset, idx: number, all: GeneratedImageAsset[]) => {
+    const items: LightboxImage[] = all.map((item) => ({
+      ...imageSources(resolveImageSrc(item.data, item.mimeType)),
+      title: item.alt ?? item.path ?? "预览图片",
+      path: item.path,
+    }));
+    openSessionLightbox(resolveImageSrc(asset.data, asset.mimeType), items, idx);
+  };
+
+  const renderToolItem = (tool: ToolExecutionItem) => {
+    const cls = classifyTool(tool);
+    const target = getToolTarget(tool);
+    const diffStats = getToolDiffStats(tool);
+    const dur = formatStageDuration(tool.durationMs);
+    const hasMiniDiff = Boolean(tool.miniDiff && tool.miniDiff.length > 0);
+    const hasBody = hasMiniDiff || Boolean(tool.output);
+    const toolOpen = openTools[tool.toolCallId] === true;
+
+    return (
+      <div
+        key={tool.toolCallId}
+        className="tool-item"
+        data-status={tool.status}
+        data-open={String(toolOpen && hasBody)}
+      >
+        <button
+          type="button"
+          className="tool-head"
+          aria-expanded={hasBody ? toolOpen : undefined}
+          disabled={!hasBody}
+          onClick={() => hasBody && toggleToolRow(tool.toolCallId, toolOpen)}
+        >
+          <span className="tool-state">
+            {tool.status === "running" ? (
+              <span className="proc-spin" aria-hidden="true" />
+            ) : tool.status === "error" || tool.status === "aborted" || tool.isError ? (
+              <IconAborted className="proc-aborted" />
+            ) : (
+              <IconCheck className="proc-check" />
+            )}
+          </span>
+          <span className="tool-verb">{cls.verb}</span>
+          {target && (
+            <span className="tool-target mono" title={target}>
+              {target}
+            </span>
+          )}
+          <span className="tool-meta tnum">
+            {diffStats && (
+              <>
+                {diffStats.add > 0 && <span className="stat-add">+{diffStats.add}</span>}
+                {diffStats.del > 0 && <span className="stat-del">-{diffStats.del}</span>}
+              </>
+            )}
+            {dur && <span className="tool-dur">{dur}</span>}
+          </span>
+          {hasBody && <IconChevronRight className="tool-chev" />}
+        </button>
+
+        {hasBody && (
+          <Disclosure open={toolOpen} tool>
+            {() => (
+              <div className="tool-body">
+                {hasMiniDiff && (
+                  <div className="mini-diff">
+                    {tool.miniDiff!.map((line, idx) => (
+                      <div key={idx} className={`mini-diff-line ${line.kind}`}>
+                        <span>{line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}</span>
+                        <span>{line.text}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {tool.output && <pre className="tool-pre scroll-thin">{tool.output}</pre>}
+
+                {(hasMiniDiff && target && onOpenDiff) || tool.uiResource ? (
+                  <div className="tool-body-bar">
+                    {tool.uiResource && (
+                      <button type="button" className="text-btn" onClick={() => openToolUiPanel(tool)}>
+                        在侧栏打开
+                      </button>
+                    )}
+                    {hasMiniDiff && target && onOpenDiff && (
+                      <button type="button" className="text-btn" onClick={() => onOpenDiff(target)}>
+                        在右侧审查完整 Diff
+                      </button>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            )}
+          </Disclosure>
+        )}
+      </div>
+    );
+  };
 
   return (
     <section
       className="process-shell"
-      data-open={String(isOpen)}
+      data-open={String(panelExpanded)}
       data-running={String(processRunning)}
       aria-label="推理与工具过程"
     >
       <button
         type="button"
         className="process-trigger"
-        aria-expanded={isOpen}
-        onClick={() => toggleProcess(key, false)}
+        aria-expanded={panelExpanded}
+        onClick={() => toggleProcess(key, processRunning)}
       >
         <span className="process-indicator">
           {processRunning ? (
@@ -226,131 +395,132 @@ export const ProcessPanel = memo(function ProcessPanel({
         )}
         {errors > 0 && <span className="process-errors">{errors} 项失败</span>}
         <span className="process-progress tnum">{progressText}</span>
-        {processRunning && <ElapsedTimer startedAt={runStartedAt} className="process-timer" />}
+        {processRunning && <ElapsedTimerQuiet startedAt={runStartedAt} />}
         <IconProcessChevron className="process-chev" />
       </button>
 
-      <Disclosure open={isOpen}>
+      <Disclosure open={panelExpanded}>
         {() => (
-          <div className="process-stream scroll-thin">
-            {parts.map((part, index) => (
-              <Fragment key={index}>
-                {part.thinking && (
-                  <Thinking text={part.thinking} live={part.phase === "thinking" && part.isStreaming} />
-                )}
-                {(part !== message || part.phase === "tools" || preamble) && (
-                  <MarkdownRenderer
-                    text={part.text}
-                    codeBlocks={part.codeBlocks}
-                    isStreaming={part.isStreaming && part.phase === "answering"}
-                  />
-                )}
-                {part.tools.length > 0 && (
-                  <div className="tool-group">
-                    {part.tools.map((tool) => {
-                      const target = getToolTarget(tool);
-                      const diffStats = getToolDiffStats(tool);
-                      const dur = formatDurationMs(tool.durationMs);
-                      const hasMiniDiff = Boolean(tool.miniDiff && tool.miniDiff.length > 0);
-                      const hasBody = hasMiniDiff || Boolean(tool.output);
-                      const toolOpen = openTools[tool.toolCallId] === true;
+          <div className="process-stream process-stages scroll-thin">
+            {stages.map((stage) => {
+              const stageAutoOpen = processRunning && stage.isActive && !userToggled;
+              const stageExpanded =
+                openStages[stage.id] !== undefined
+                  ? openStages[stage.id]!
+                  : !processRunning || stageAutoOpen;
+              const stageDur = formatStageDuration(stage.durationMs);
 
-                      return (
-                        <div
-                          key={tool.toolCallId}
-                          className="tool-item"
-                          data-status={tool.status}
-                          data-open={String(toolOpen && hasBody)}
-                        >
-                          <button
-                            type="button"
-                            className="tool-head"
-                            aria-expanded={hasBody ? toolOpen : undefined}
-                            disabled={!hasBody}
-                            onClick={() => hasBody && toggleToolRow(tool.toolCallId, toolOpen)}
-                          >
-                            <span className="tool-state">
-                              {tool.status === "running" ? (
-                                <span className="proc-spin" aria-hidden="true" />
-                              ) : tool.status === "error" || tool.status === "aborted" || tool.isError ? (
-                                <IconAborted className="proc-aborted" />
-                              ) : (
-                                <IconCheck className="proc-check" />
-                              )}
-                            </span>
-                            <span className="tool-verb">{getToolVerb(tool.toolName)}</span>
-                            {target && (
-                              <span className="tool-target mono" title={target}>
-                                {target}
-                              </span>
-                            )}
-                            <span className="tool-meta tnum">
-                              {diffStats && (
-                                <>
-                                  {diffStats.add > 0 && <span className="stat-add">+{diffStats.add}</span>}
-                                  {diffStats.del > 0 && <span className="stat-del">-{diffStats.del}</span>}
-                                </>
-                              )}
-                              {dur && <span className="tool-dur">{dur}</span>}
-                            </span>
-                            {hasBody && <IconChevronRight className="tool-chev" />}
-                          </button>
-
-                          {hasBody && (
-                            <Disclosure open={toolOpen} tool>
-                              {() => (
-                                <div className="tool-body">
-                                  {hasMiniDiff && (
-                                    <div className="mini-diff">
-                                      {tool.miniDiff!.map((line, idx) => (
-                                        <div key={idx} className={`mini-diff-line ${line.kind}`}>
-                                          <span>
-                                            {line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}
-                                          </span>
-                                          <span>{line.text}</span>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
-
-                                  {tool.output && <pre className="tool-pre scroll-thin">{tool.output}</pre>}
-
-                                  {(hasMiniDiff && target && onOpenDiff) || tool.uiResource ? (
-                                    <div className="tool-body-bar">
-                                      {tool.uiResource && (
-                                        <button
-                                          type="button"
-                                          className="text-btn"
-                                          onClick={() => openToolUiPanel(tool)}
-                                        >
-                                          在侧栏打开
-                                        </button>
-                                      )}
-                                      {hasMiniDiff && target && onOpenDiff && (
-                                        <button
-                                          type="button"
-                                          className="text-btn"
-                                          onClick={() => onOpenDiff(target)}
-                                        >
-                                          在右侧审查完整 Diff
-                                        </button>
-                                      )}
-                                    </div>
-                                  ) : null}
-                                </div>
-                              )}
-                            </Disclosure>
-                          )}
-                        </div>
-                      );
-                    })}
+              if (processRunning && !stage.isActive && openStages[stage.id] !== true) {
+                return (
+                  <div key={stage.id} className="stage-row is-done" data-error={stage.errorCount > 0}>
+                    <button
+                      type="button"
+                      className="stage-row-trigger"
+                      aria-expanded="false"
+                      onClick={() => toggleStageRow(stage.id, false)}
+                    >
+                      <span className="tool-state">
+                        {stage.errorCount > 0 ? (
+                          <IconAborted className="proc-aborted" />
+                        ) : (
+                          <IconCheck className="proc-check" />
+                        )}
+                      </span>
+                      <span className="stage-row-summary">{stage.summary}</span>
+                      {stage.images.length > 0 && (
+                        <span className="stage-img-badge tnum">{stage.images.length} 张图</span>
+                      )}
+                      {stageDur && <span className="stage-row-dur tnum">{stageDur}</span>}
+                      <IconChevronRight className="tool-chev" />
+                    </button>
                   </div>
-                )}
-              </Fragment>
-            ))}
+                );
+              }
+
+              return (
+                <div
+                  key={stage.id}
+                  className={`stage-block${stage.isActive ? " is-active" : ""}`}
+                  data-open={String(stageExpanded)}
+                >
+                  {processRunning && !stage.isActive && (
+                    <button
+                      type="button"
+                      className="stage-row-trigger is-expanded"
+                      aria-expanded="true"
+                      onClick={() => toggleStageRow(stage.id, true)}
+                    >
+                      <span className="tool-state">
+                        {stage.errorCount > 0 ? (
+                          <IconAborted className="proc-aborted" />
+                        ) : (
+                          <IconCheck className="proc-check" />
+                        )}
+                      </span>
+                      <span className="stage-row-summary">{stage.summary}</span>
+                      {stage.images.length > 0 && (
+                        <span className="stage-img-badge tnum">{stage.images.length} 张图</span>
+                      )}
+                      {stageDur && <span className="stage-row-dur tnum">{stageDur}</span>}
+                      <IconChevronRight className="tool-chev" />
+                    </button>
+                  )}
+
+                  {stage.thinking && (
+                    <Thinking
+                      text={stage.thinking}
+                      live={stage.isActive && message.phase === "thinking" && message.isStreaming}
+                      compact={stage.isActive}
+                    />
+                  )}
+                  {stage.preambleText && (
+                    <div className="stage-preamble">
+                      <MarkdownRenderer
+                        text={stage.preambleText}
+                        codeBlocks={stage.preambleCodeBlocks}
+                        isStreaming={stage.isActive && message.isStreaming && message.phase === "answering"}
+                      />
+                    </div>
+                  )}
+                  {stage.tools.length > 0 && (
+                    <div className="tool-group">{stage.tools.map(renderToolItem)}</div>
+                  )}
+                  {stage.images.length > 0 && (
+                    <StageThumbStrip images={stage.images} onOpenImage={handleOpenStageImage} />
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </Disclosure>
     </section>
   );
 }, panelEqual);
+
+/** 过程面板内的轻量耗时显示（不设置 role="timer"，保持全局唯一计时器在底部活动条）。 */
+function ElapsedTimerQuiet({ startedAt }: { startedAt: number | null }) {
+  return (
+    <span className="process-timer-quiet" aria-hidden="true">
+      <ElapsedTimerNoRole startedAt={startedAt} />
+    </span>
+  );
+}
+
+function ElapsedTimerNoRole({ startedAt }: { startedAt: number | null }) {
+  const [fallback] = useState(() => performance.now());
+  const origin = startedAt ?? fallback;
+  const [elapsedMs, setElapsedMs] = useState(() => Math.max(0, performance.now() - origin));
+
+  useEffect(() => {
+    setElapsedMs(Math.max(0, performance.now() - origin));
+    const timer = window.setInterval(() => {
+      setElapsedMs(Math.max(0, performance.now() - origin));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [origin]);
+
+  const totalSec = Math.max(0, Math.floor(elapsedMs / 1000));
+  const text = totalSec < 60 ? `${totalSec}s` : `${Math.floor(totalSec / 60)}m ${totalSec % 60}s`;
+  return <span className="run-timer tnum process-timer">{text}</span>;
+}

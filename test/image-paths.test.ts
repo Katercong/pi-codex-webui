@@ -63,10 +63,28 @@ describe("imagePaths", () => {
       },
       "tc-1",
       { path: "renders/live.png" },
+      "read",
     );
     assert.equal(imgs.length, 1);
     assert.equal(imgs[0]?.id, "live-tc-1-1");
     assert.equal(imgs[0]?.path, "renders/live.png");
     assert.equal(imgs[0]?.alt, "live.png");
+    assert.equal(imgs[0]?.sourceToolName, "read");
+    assert.equal(imgs[0]?.toolCallId, "tc-1");
+  });
+
+  it("preserves exact text appearance order across inline code, markdown links, and bare paths", () => {
+    const assets = extractLocalImageAssets(
+      {
+        texts: [
+          "先看裸路径 renders/first.png 再看反引号 `renders/second.png` 最后看 ![third](renders/third.png)",
+        ],
+      },
+      opts,
+    );
+    assert.deepEqual(
+      assets.map((a) => a.path),
+      ["renders/first.png", "renders/second.png", "renders/third.png"],
+    );
   });
 });

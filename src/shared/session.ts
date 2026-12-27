@@ -84,6 +84,8 @@ export interface GeneratedImageAsset {
   path: string | null;
   width: number | null;
   height: number | null;
+  sourceToolName?: string | null;
+  toolCallId?: string | null;
 }
 
 /** 统一过程面板阶段。 */

@@ -1,4 +1,4 @@
-# v0.9.1 开发交接
+# v0.10.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,14 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览与灯箱 A/B 对比、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **分阶段实时状态流、图文结合结论、反馈接口与插件自动更新（v0.10.0）**：
+  - 在 `AGENTS.md` 新增 §1.1 多工具协作分工规范（Codex CLI 前后端联调与低价/免费 `pi` 子代理分担常规杂活）。
+  - 共享契约与服务端（`src/shared/session.ts`、`src/shared/protocol.ts`、`src/server/worker-pool.ts`、`src/server/session-reader.ts`）：接入 `auto_retry_start/end`、`summarization_retry_*`、`compaction_start/end`（`reason` / `willRetry`）与 `agent_end`（`willRetry`）并写入 `ThreadSnapshot`；为 `GeneratedImageAsset` 写入 `sourceToolName` 与 `toolCallId`。
+  - 新增 `src/server/feedback-service.ts` 与 `GET/POST/DELETE /api/feedback` 路由（原子落盘 `<agentDir>/feedback/items.json`，脱敏密钥/令牌，上限 `200` 条）；前端新增 `FeedbackModal.tsx` 与侧栏底部「反馈」入口。
+  - 升级 `src/server/resources.ts`、`src/server/server.ts` 与 `PluginsModal.tsx`：新增 `POST /api/extensions/updates/check`、`POST /api/extensions/updates/apply` 与 `GET/POST /api/extensions/auto-update`（后台定时检查，开启 `autoApply` 仅在空闲时升级全局及已信任项目插件，保留自定义名称、`webuiGroup` 与 `webuiDisabled`）。
+  - 前端分阶段实时流与图文结论（`stageModel.ts`、`imagePaths.ts`、`AppProvider.tsx`、`RunStatusRow.tsx`、`ChatPane.tsx`、`ProcessPanel.tsx`、`MarkdownRenderer.tsx`、`MessageBubble.tsx`）：新增固定在输入框正上方的单行 `LiveActivityBar`（全局唯一 `[role="timer"]`，琥珀色区分断线重连与接口重试倒计时/原因，点击快速滚回活跃阶段）；执行中按阶段自动展开当前步并自动折叠已完成步，阶段内展示紧凑缩略条；完成后自动收拢过程并按原文偏移顺序实现段落就近图文混排，排除纯 `read` 旧图，单组画廊超过 6 张默认折叠。
+  - 新增 `test/stage-model.test.ts` 与 `test/feedback-and-updates.test.ts`，扩充 `test/worker-pool.test.ts`、`test/image-paths.test.ts`、`test/browser-stream.mjs`、`test/browser-images.mjs` 与 `test/browser-plugins.mjs`。
 
 - **自动预览图片批量预检与零空灰条优化（v0.9.1，与 Codex 协作完成）**：
   - 在 `src/shared/protocol.ts` 新增 `FsExistsUploadRef`、`FsExistsRequest`、`FsExistsResponse`；在 `src/server/fs-service.ts` 导出 `checkFsFilesExist`（单批上限 `64` 路径，排除目录/缺失/越界/符号链接逃逸不中断整批），在 `src/server/server.ts` 新增 `POST /api/fs/exists`（同时支持最多 `32` 条会话上传文件校验），并接入 `CodexTransport.checkFsExists`。

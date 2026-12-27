@@ -14,37 +14,48 @@ function isSafeRelative(rel: string): boolean {
 
 function extractRawPathCandidates(text: string): string[] {
   if (!text) return [];
-  const found: string[] = [];
-  const push = (raw: string | undefined) => {
+  const matches: Array<{ start: number; end: number; value: string }> = [];
+  const push = (start: number, end: number, raw: string | undefined) => {
     if (!raw) return;
-    let candidate = raw.trim().replace(/^['"`(（]+|['"`）),，。;:!！?？]+$/g, "");
+    const candidate = raw.trim().replace(/^['"`(（]+|['"`）),，。;:!！?？]+$/g, "");
     if (!candidate) return;
     if (/^(?:https?:\/\/|data:|blob:|mailto:)/i.test(candidate)) return;
     if (!IMAGE_EXT_RE.test(candidate)) return;
-    found.push(candidate);
+    matches.push({ start, end, value: candidate });
   };
 
   // Markdown image/link targets: ![alt](path) or [label](path)
   const mdLinkRe = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
   let m: RegExpExecArray | null;
   while ((m = mdLinkRe.exec(text)) !== null) {
-    push(m[1]);
+    push(m.index, m.index + m[0].length, m[1]);
   }
 
   // Inline code: `path/to/image.png`
   const codeRe = /`([^`\r\n]+)`/g;
   while ((m = codeRe.exec(text)) !== null) {
-    push(m[1]);
+    push(m.index, m.index + m[0].length, m[1]);
   }
 
-  // Bare paths in prose or tool outputs (skip inside already-matched URLs)
+  // Bare paths in prose or tool outputs (skip overlapping spans from links/code)
   const bareRe =
     /(?:^|[\s"'`（(：:=])((?:\/|[A-Za-z]:[\\/]|[A-Za-z0-9._-]+[\\/])[^\s"'`<>()（）,，。;:=]+?\.(?:png|jpe?g|webp|gif|bmp|avif))(?=$|[\s"'`）),，。;:!！?？])/gi;
   while ((m = bareRe.exec(text)) !== null) {
-    push(m[1]);
+    const val = m[1];
+    if (!val) continue;
+    const offset = m.index + m[0].indexOf(val);
+    push(offset, offset + val.length, val);
   }
 
-  return found;
+  matches.sort((a, b) => a.start - b.start || a.end - b.end);
+  const ordered: string[] = [];
+  let lastEnd = -1;
+  for (const item of matches) {
+    if (item.start < lastEnd) continue;
+    lastEnd = item.end;
+    ordered.push(item.value);
+  }
+  return ordered;
 }
 
 function resolveCandidateToAsset(
@@ -185,6 +196,7 @@ export function extractLiveToolImages(
   result: unknown,
   toolCallId: string,
   toolArgs?: Record<string, unknown>,
+  toolName?: string | null,
 ): GeneratedImageAsset[] {
   const blocks = Array.isArray(result)
     ? result
@@ -210,9 +222,16 @@ export function extractLiveToolImages(
       path: itemPath,
       width: typeof rec.width === "number" ? rec.width : null,
       height: typeof rec.height === "number" ? rec.height : null,
+      sourceToolName: toolName ?? null,
+      toolCallId,
     });
   }
   return images;
+}
+
+/** 提取单段 Markdown 块内按出现顺序排列的本地图片候选路径（用于图文混排就近匹配）。 */
+export function extractOrderedImagePathsFromText(text: string): string[] {
+  return extractRawPathCandidates(text);
 }
 
 export function withImagePreviewWidth(src: string, width: number): string {

@@ -43,6 +43,11 @@ brew install poppler unzip
 - 图片上下文上限（v0.5.0）：可在左下角系统状态浮层切换 `2 MB`、`4 MB` 或 `8 MB`（默认 `4 MB`）。发送图片时无损原图保存在会话上传目录（供工作流读取与原图预览），模型仅接收压缩后的看图副本；历史图片按需懒加载，长会话浏览更省流量与内存。
 - 插件侧栏面板（v0.4.0）：支持通过 `~/.pi/agent/webui-panels/*.json`、`<workspace>/.pi/webui-panels/*.json` 或已启用 `pi` 扩展包内的 `pi-webui.json` / `package.json#piWebui` 注册独立静态前端（`static` iframe）与 MCP App（`mcpApp`，`ui://` 资源）面板。默认在左侧栏显示快捷入口并在右侧抽屉「扩展面板」Tab 渲染；对话流中携带 `_meta.ui.resourceUri` 的工具结果也可一键「在侧栏打开」。所有面板严格运行在无 `allow-same-origin` 沙箱与 CSP 下，通过 `postMessage` JSON-RPC 2.0 与宿主通信（主题同步、通知、文件预览、消息回填、隔离存储及受控 `tools/call`），项目级面板受 `trust.json` 信任门禁保护。
 - 变更审查可预览统一或双栏差异。回滚前核对目标文件，撤销备份有时间限制。
+- 分阶段实时状态流、图文结合结论、问题反馈与插件自动更新（v0.10.0）：
+  - **分阶段实时状态流与固定活动条**：`WorkerPool` 接入 `auto_retry_start/end`、`summarization_retry_*`、`compaction_start/end`（含 `reason` 与 `willRetry`）与 `agent_end`（`willRetry`）并同步至 `ThreadSnapshot`；前端新增固定在输入框正上方的单行实时活动条（全局唯一 `[role="timer"]`，空闲自动收起，明确区分断线重连、接口重试次数/倒计时/原因、并行工具、准备调用工具、查看图片/读写/检索/命令/MCP 等语义状态，点击快速滚回活跃阶段）。对话流内按阶段实时加载：当前活跃阶段自动展开轻量预览（思考摘要限 3 行、过渡话术、并行工具、阶段内紧凑缩略条），已完成阶段自动折叠为单行摘要，整轮结束后自动收拢为总览（尊重用户手动展开）。
+  - **图文结合结论与有序混排**：修复图片路径提取排序为单遍原文偏移顺序；结论落定后按正文段落/列表/表格提及位置就近渲染图片卡（全轮去重），未提路径时兜底展示本轮非 `read` 工具产出图（纯过程读图留在折叠过程阶段与灯箱胶片条），单组画廊超过 6 张默认折叠为「展开全部 N 张图片」。
+  - **问题反馈接口与界面**：新增 `GET/POST /api/feedback`、`DELETE /api/feedback/:id`（原子持久化至 `~/.pi/agent/feedback/items.json`，自动脱敏诊断摘要中的密钥/令牌），侧栏底部新增「反馈」入口，支持提交反馈、查看/删除历史记录、一键复制 Issue Markdown 与跳转 GitHub 提交。
+  - **插件更新检查与自动更新**：新增 `POST /api/extensions/updates/check`、`POST /api/extensions/updates/apply` 与 `GET/POST /api/extensions/auto-update`（严格遵守项目 `trust.json` 门禁，更新时保留自定义名称、技能分组与停用状态），支持手动批量/单项更新与可配置的后台空闲自动更新（默认开启定期检查、关闭自动安装）。
 
 详见 [接口规范](SPEC.md)、[升级与验收](HANDOFF.md)。
 
