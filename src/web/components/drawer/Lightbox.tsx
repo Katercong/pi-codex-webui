@@ -13,6 +13,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { withImagePreviewWidth } from "../chat/imagePaths";
 import { useApp } from "../../state/AppProvider";
 import {
   IconChevronLeft,
@@ -41,6 +42,25 @@ function pickInitialCompareIndex(currentIndex: number, total: number): number {
  * 全屏图片灯箱：支持自适应舞台测量、最高 800% 缩放、双击放大、跨会话缩略图胶片条、
  * A/B 并排对比与拖拽卷帘对比（双图同步缩放和平移）、独立棋盘格与完整键盘快捷键。
  */
+function useProgressiveImage(src?: string, previewSrc?: string) {
+  const [finished, setFinished] = useState<{ src: string; loaded: boolean }>();
+  const preview = previewSrc ?? (src && withImagePreviewWidth(src, 720));
+  const upgrading = !!src && !!preview && preview !== src && finished?.src !== src;
+  useEffect(() => {
+    if (!src || !upgrading) return;
+    const image = new Image();
+    image.onload = () => setFinished({ src, loaded: true });
+    image.onerror = () => setFinished({ src, loaded: false });
+    image.src = src;
+    return () => {
+      image.onload = image.onerror = null;
+      image.removeAttribute("src");
+    };
+  }, [src, upgrading]);
+  const displaySrc = finished?.src === src && finished?.loaded ? src : preview || src;
+  return { displaySrc, upgrading };
+}
+
 export function Lightbox() {
   const { lightbox, closeLightbox, shiftLightbox, setLightboxIndex, pushToast } = useApp();
   const { open, items, index } = lightbox;
@@ -84,6 +104,8 @@ export function Lightbox() {
     return pickInitialCompareIndex(index, items.length);
   }, [canCompare, compareIndex, index, items.length]);
   const compareItem = effectiveCompareMode !== "single" ? items[safeCompareIndex] ?? null : null;
+  const main = useProgressiveImage(open ? current?.src : undefined, current?.previewSrc);
+  const secondary = useProgressiveImage(open ? compareItem?.src : undefined, compareItem?.previewSrc);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -500,7 +522,7 @@ export function Lightbox() {
             onDoubleClick={handleDoubleClick}
           >
             <img
-              src={current.src}
+              src={main.displaySrc}
               alt={current.title}
               className={`lb-img${dragging ? " dragging" : ""}`}
               style={imgStyle}
@@ -528,7 +550,7 @@ export function Lightbox() {
                 onDoubleClick={handleDoubleClick}
               >
                 <img
-                  src={current.src}
+                  src={main.displaySrc}
                   alt={current.title}
                   className={`lb-img${dragging ? " dragging" : ""}`}
                   style={imgStyle}
@@ -554,7 +576,7 @@ export function Lightbox() {
                 onDoubleClick={handleDoubleClick}
               >
                 <img
-                  src={compareItem.src}
+                  src={secondary.displaySrc}
                   alt={compareItem.title}
                   className={`lb-img${dragging ? " dragging" : ""}`}
                   style={compareImgStyle}
@@ -582,7 +604,7 @@ export function Lightbox() {
             onDoubleClick={handleDoubleClick}
           >
             <img
-              src={current.src}
+              src={main.displaySrc}
               alt={current.title}
               className={`lb-img lb-curtain-base${dragging ? " dragging" : ""}`}
               style={imgStyle}
@@ -594,7 +616,7 @@ export function Lightbox() {
               }}
             />
             <img
-              src={compareItem.src}
+              src={secondary.displaySrc}
               alt={compareItem.title}
               className={`lb-img lb-curtain-overlay${dragging ? " dragging" : ""}`}
               style={{
@@ -670,7 +692,7 @@ export function Lightbox() {
                 aria-label={isA ? `A 图 ${item.title}` : isB ? `B 图 ${item.title}` : item.title}
                 onClick={() => handleFilmstripClick(idx)}
               >
-                <img src={item.src} alt={item.title} loading="lazy" />
+                <img src={item.thumbSrc ?? withImagePreviewWidth(item.src, 160)} decoding="async" alt={item.title} loading="lazy" />
                 {(isA || isB) && (
                   <span className={`lb-thumb-tag${isB ? " is-b" : ""}`}>{isA ? "A" : "B"}</span>
                 )}
@@ -681,6 +703,7 @@ export function Lightbox() {
       )}
 
       <footer className="lb-foot">
+        {(main.upgrading || secondary.upgrading) && <small>原图加载中…</small>}
         <span className="lb-meta mono tnum">
           {natSize.width > 0 ? `${natSize.width} × ${natSize.height}` : ""}
           {compareItem && compareNatSize.width > 0 ? `  |  B ${compareNatSize.width} × ${compareNatSize.height}` : ""}

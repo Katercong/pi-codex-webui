@@ -214,3 +214,19 @@ export function extractLiveToolImages(
   }
   return images;
 }
+
+export function withImagePreviewWidth(src: string, width: number): string {
+  if (!src.startsWith("/api/")) return src;
+  const url = new URL(src, "http://localhost");
+  const path = url.pathname;
+  if (path !== "/api/fs/raw" && !(path.startsWith("/api/uploads/") && path.endsWith("/raw")) &&
+      !(path.startsWith("/api/sessions/") && path.includes("/images/"))) return src;
+  const skip = /\.(svg|gif)$/i;
+  if (skip.test(path) || skip.test(url.searchParams.get("rel") ?? "")) return src;
+  url.searchParams.set("w", String(width));
+  return path + url.search + url.hash;
+}
+
+export function imageSources(src: string) {
+  return { src, previewSrc: withImagePreviewWidth(src, 720), thumbSrc: withImagePreviewWidth(src, 160) };
+}

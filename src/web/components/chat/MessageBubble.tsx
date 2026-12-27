@@ -12,7 +12,7 @@ import { ActionMenu } from "../ui/ActionMenu";
 import { copyText } from "./MarkdownRenderer";
 import { IconCopy, IconFork } from "../ui/Icons";
 import { AgentImageCard } from "./AgentImageCard";
-import { extractLocalImageAssets } from "./imagePaths";
+import { extractLocalImageAssets, imageSources, withImagePreviewWidth } from "./imagePaths";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ProcessPanel } from "./ProcessPanel";
 import { TimelineMarker } from "./TimelineMarker";
@@ -143,13 +143,13 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
           uploadedImages.length === message.images.length ? uploadedImages[idx] : undefined;
         if (matchedOriginal && transport) {
           return {
-            src: transport.rawUploadUrl(matchedOriginal.sessionId, matchedOriginal.uploadId),
+            ...imageSources(transport.rawUploadUrl(matchedOriginal.sessionId, matchedOriginal.uploadId)),
             title: matchedOriginal.name,
             path: matchedOriginal.path,
           };
         }
         return {
-          src: toImageSrc(img),
+          ...imageSources(toImageSrc(img)),
           title: `附件图片 ${idx + 1}`,
           path: null,
         };
@@ -211,7 +211,7 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
                     openSessionLightbox(lightboxItems[idx]?.src ?? toImageSrc(img), lightboxItems, idx)
                   }
                 >
-                  <img src={toImageSrc(img)} alt={`用户附件 ${idx + 1}`} loading="lazy" />
+                  <img src={withImagePreviewWidth(toImageSrc(img), 480)} decoding="async" alt={`用户附件 ${idx + 1}`} loading="lazy" />
                 </button>
               ))}
             </div>

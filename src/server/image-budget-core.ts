@@ -142,6 +142,7 @@ export interface ImageBudgetOptions {
   pinnedIds?: ReadonlySet<string>;
   compressImage?: ImageCompressor;
   cache?: Map<string, ImageCompressResult>;
+  maxKeptImages?: number;
   maxCacheEntries?: number;
 }
 
@@ -178,6 +179,7 @@ interface Candidate {
   msgIndex: number;
   blockIndex: number;
   turn: number;
+  assistantStep: number;
   user: boolean;
   sourcePath?: string;
   hash: string;
@@ -199,11 +201,13 @@ function toolPath(block: Record<string, unknown>): string | undefined {
 
 function scan(messages: readonly Message[]) {
   let turn = -1;
+  let assistantStep = -1;
   const paths = new Map<string, string>();
   const images: Candidate[] = [];
   messages.forEach(({ role, content, toolCallId }, msgIndex) => {
     const user = role === "user";
     if (user) turn++;
+    if (role === "assistant") assistantStep++;
     if (!Array.isArray(content)) return;
     if (role === "assistant") {
       for (const block of content) {
@@ -230,7 +234,7 @@ function scan(messages: readonly Message[]) {
       const raw = rawData(block.data);
       if (!raw) return;
       images.push({
-        msgIndex, blockIndex, turn, user, sourcePath, raw,
+        msgIndex, blockIndex, turn, assistantStep, user, sourcePath, raw,
         hash: imageHash(raw), bytes: Buffer.byteLength(raw),
         mimeType: block.mimeType || block.data.match(/^data:([^;,]+)/i)?.[1] || "image/png",
       });
@@ -265,15 +269,14 @@ function estimateNonImageBytes(messages: readonly Message[]): number {
   return bytes;
 }
 
-async function compress(img: Candidate, options: ImageBudgetOptions) {
+async function compress(img: Candidate, options: ImageBudgetOptions, maxDim: number, targetMaxBytes: number) {
   const { cache, compressImage, maxCacheEntries = 64 } = options;
   if (!compressImage) return;
-  let result = cache?.get(img.hash);
+  const key = `${img.hash}:${maxDim}:${targetMaxBytes}`;
+  let result = cache?.get(key);
   if (!result) {
     try {
-      result = await compressImage(img.raw, img.mimeType, {
-        maxDim: 1536, targetMaxBytes: 280 * 1024,
-      }) ?? undefined;
+      result = await compressImage(img.raw, img.mimeType, { maxDim, targetMaxBytes }) ?? undefined;
     } catch {
       return;
     }
@@ -285,8 +288,8 @@ async function compress(img: Candidate, options: ImageBudgetOptions) {
   img.compressed = { data, mimeType: result.mimeType };
   img.bytes = bytes;
   if (cache) {
-    cache.delete(img.hash);
-    cache.set(img.hash, img.compressed);
+    cache.delete(key);
+    cache.set(key, img.compressed);
     while (cache.size > Math.max(0, maxCacheEntries)) cache.delete(cache.keys().next().value!);
   }
 }
@@ -310,38 +313,48 @@ export async function applyImageBudget<T extends Message>(
     return img.turn === 0 && img.user ? 1 : 0;
   }
 
-  // 第一段（Read-Once 语义）：超过最近 2 轮且未固定的工具临时看图直接过期为路径占位，
-  // 不再每轮重复携带早已分析过的像素。
-  const omitted = new Set<Candidate>();
-  let ephemeralOmitted = 0;
+  // 同一轮内的新批次也会替代已读的临时图片。
+  const temporary = images.filter((img) => !img.user && tier(img) < 3);
+  const latestToolImageStep = temporary.reduce((step, img) => Math.max(step, img.assistantStep), -1);
   const recentCutoff = Math.max(0, lastTurn - 1);
-  for (const img of images) {
-    if (!img.user && img.turn < recentCutoff && tier(img) < 3) {
-      omitted.add(img);
-      ephemeralOmitted += 1;
+  const omitted = new Set(temporary.filter((img) => img.turn < recentCutoff ||
+    (latestToolImageStep >= 0 && img.assistantStep < latestToolImageStep)));
+  const ephemeralOmitted = omitted.size;
+
+  const active = images.filter((img) => !omitted.has(img));
+  const maxKeptImages = options.maxKeptImages ?? (options.budgetMb <= 2 ? 6 : options.budgetMb <= 4 ? 8 : 12);
+  const crowded = active.length >= 6;
+  if (options.compressImage) {
+    for (const img of active) {
+      if (img.bytes > (crowded ? 220 : 300) * 1024) {
+        await compress(img, options, crowded ? 1280 : 1536, (crowded ? 200 : 280) * 1024);
+      }
     }
   }
 
-  // 第二段（主动单图瘦身）：对仍保留且 > 300 KB 的图片主动压至 <= 280 KB（LRU 缓存零重复计算）。
-  if (options.compressImage) {
-    const activeLarge = images
-      .filter((img) => !omitted.has(img) && img.bytes > 300 * 1024)
-      .sort((a, b) => b.bytes - a.bytes);
-    for (const img of activeLarge) await compress(img, options);
+  const total = () => active.reduce((n, img) => n + img.bytes, 0);
+  let keptBytes = total();
+  if (options.compressImage && keptBytes > budgetBytes) {
+    const count = Math.max(1, Math.min(active.length, maxKeptImages));
+    const tightTarget = Math.max(96 * 1024, Math.floor((budgetBytes / count) * 0.85));
+    for (const img of active) {
+      if (img.bytes > tightTarget) await compress(img, options, 1024, tightTarget);
+    }
+    keptBytes = total();
   }
 
-  // 第三段（总预算兜底）：若仍超过有效图片预算，按优先级贪心淘汰。
-  const active = images.filter((img) => !omitted.has(img));
-  let keptBytes = active.reduce((n, img) => n + img.bytes, 0);
-  if (keptBytes > budgetBytes) {
+  if (keptBytes > budgetBytes || active.length > maxKeptImages) {
+    let keptCount = 0;
     const targetBytes = Math.max(512 * 1024, Math.floor(budgetBytes * 0.75));
     active.sort((a, b) => tier(b) - tier(a) || Number(b.user) - Number(a.user)
       || b.msgIndex - a.msgIndex || b.blockIndex - a.blockIndex);
     keptBytes = 0;
     for (const img of active) {
       const limit = tier(img) >= 2 ? budgetBytes : targetBytes;
-      if (keptBytes + img.bytes <= limit) keptBytes += img.bytes;
-      else omitted.add(img);
+      if (keptCount < maxKeptImages && keptBytes + img.bytes <= limit) {
+        keptCount++;
+        keptBytes += img.bytes;
+      } else omitted.add(img);
     }
     if (!keptBytes && active.length && active[0].bytes <= Math.floor(budgetBytes * 1.25)) {
       omitted.delete(active[0]);

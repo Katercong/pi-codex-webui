@@ -13,7 +13,8 @@ import {
   readImageBudgetConfig,
   writeImageBudgetConfig,
 } from "../src/server/image-budget-core.js";
-import registerWebUiImageBudget from "../src/server/image-budget-extension.js";
+import { execFileSync, spawnSync } from "node:child_process";
+import registerWebUiImageBudget, { compressWithPillow } from "../src/server/image-budget-extension.js";
 import { checkPiAvailability, PiRpcClient } from "../src/server/rpc-client.js";
 import { buildInteractiveWorkerArgs, createWebUiServer, INTERACTIVE_EFFICIENCY_PROMPT } from "../src/server/server.js";
 import { readSessionHistory, readSessionImage } from "../src/server/session-reader.js";
@@ -384,5 +385,58 @@ describe("Lazy history images & HTTP image-budget endpoints", () => {
     } finally {
       await client.gracefulClose();
     }
+  });
+});
+
+it("supersedes two tool batches in T01 while retaining user references", async () => {
+  const messages = [
+    { role: "user", content: [fakeImage("reference", 100)] },
+    ...[4, 2, 4].flatMap((length, step) => {
+      const calls = Array.from({ length }, (_, i) => ({
+        type: "toolCall", id: step + "_" + i, arguments: { path: step + "_" + i + ".png" },
+      }));
+      return [
+        { role: "assistant", content: calls },
+        ...calls.map(({ id }) => ({ role: "toolResult", toolCallId: id, content: [fakeImage(id, 100)] })),
+      ];
+    }),
+  ];
+  const result = await applyImageBudget(messages, { budgetMb: 4 });
+  assert.equal(result.stats.ephemeralOmitted, 6);
+  assert.equal(result.stats.keptImages, 5);
+  assert.equal(result.messages[0], messages[0]);
+  for (const msg of result.messages) {
+    if (!("toolCallId" in msg)) continue;
+    if (msg.toolCallId.startsWith("2_")) assert.equal(msg.content[0].type, "image");
+    else assert.ok(JSON.stringify(msg.content).includes(msg.toolCallId + ".png"));
+  }
+});
+
+it("separates adaptive and overflow cache profiles before enforcing the count cap", async () => {
+  const calls: number[][] = [];
+  const result = await applyImageBudget([{ role: "user", content: [
+    { type: "text", text: "x".repeat(1500 * 1024) }, ...Array(7).fill(fakeImage("same", 240 * 1024)),
+  ] }], {
+    budgetMb: 2, maxKeptImages: 4, cache: new Map(),
+    compressImage: async (data, mimeType, { maxDim, targetMaxBytes }) => {
+      calls.push([maxDim, targetMaxBytes]);
+      return { data: data.slice(0, targetMaxBytes), mimeType };
+    },
+  });
+  assert.deepEqual(calls, [[1280, 200 * 1024], [1024, Math.floor(128 * 1024 * 0.85)]]);
+  assert.equal(result.stats.keptImages, 4);
+  assert.ok(result.stats.keptBytes <= result.stats.budgetBytes);
+});
+
+it("compresses noisy PNG within the requested base64 budget with Pillow", (t) => {
+  if (spawnSync("python3", ["-c", "from PIL import Image"]).status !== 0) return t.skip("Pillow unavailable");
+  const input = execFileSync("python3", ["-c", `
+import os, sys
+from PIL import Image
+Image.frombytes("RGB", (1600,1600), os.urandom(1600*1600*3)).save(sys.stdout.buffer, "PNG")
+`], { maxBuffer: 10 * 1024 * 1024 });
+  const target = 200 * 1024;
+  return compressWithPillow(input, 1280, target).then((result) => {
+    assert.ok(result && result.data.length > 0 && result.data.length <= target);
   });
 });

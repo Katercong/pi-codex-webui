@@ -1,6 +1,6 @@
 import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
-import type { ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import * as path from "node:path";
 import type { FsFilePreviewResponse, FsSearchResponse, FsTreeNode, FsTreeResponse } from "../shared/index.js";
 import {
@@ -351,6 +351,7 @@ export async function writeRawFileResponse(
   cwd: string,
   rel: string,
   res: ServerResponse,
+  req?: IncomingMessage,
 ): Promise<void> {
   const workspaceRoot = await guard.assertAllowedWorkspace(cwd);
   const targetFile = await guard.resolveSafePath(workspaceRoot, rel);
@@ -368,6 +369,14 @@ export async function writeRawFileResponse(
     res.setHeader("Content-Security-Policy", "sandbox");
   }
 
+  const etag = `"f-${stat.ino}-${Math.trunc(stat.mtimeMs)}-${stat.size}"`;
+  res.setHeader("ETag", etag);
+  res.setHeader("Cache-Control", "private, max-age=300, must-revalidate");
+  if (req?.headers["if-none-match"] === etag) res.statusCode = 304;
+  if (res.statusCode === 304 || req?.method === "HEAD") {
+    res.end();
+    return;
+  }
   await new Promise<void>((resolve, reject) => {
     const stream = fsSync.createReadStream(targetFile);
     let settled = false;

@@ -33,6 +33,7 @@ import type {
   SystemMetrics,
   WorkerStatus,
 } from "../shared/index.js";
+import { ImagePreviewService, isRasterImage, snapPreviewWidth } from "./image-preview-service.js";
 import { listFsTree, readFsFile, searchFs, writeRawFileResponse } from "./fs-service.js";
 import { GitService } from "./git-service.js";
 import { ModelsService } from "./models-service.js";
@@ -64,7 +65,7 @@ export function buildInteractiveWorkerArgs(imageBudgetExtensionPath?: string): s
   return args;
 }
 
-const DEFAULT_VERSION = "0.8.0";
+const DEFAULT_VERSION = "0.9.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -447,6 +448,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   const host = options.host ?? DEFAULT_HOST;
   const requestedPort = options.port ?? DEFAULT_PORT;
   const agentDir = options.agentDir ?? path.join(os.homedir(), ".pi", "agent");
+  const imagePreviewService = new ImagePreviewService(agentDir);
   const currentFileDir = path.dirname(fileURLToPath(import.meta.url));
   const staticDir = options.staticDir ?? path.resolve(currentFileDir, "../web");
   const version = options.version ?? DEFAULT_VERSION;
@@ -1028,8 +1030,14 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       if (method === "GET" && id && action === "preview") {
         return sendJson(res, 200, await uploadsService.previewUpload(sessionId, id));
       }
-      if (method === "GET" && id && action === "raw") {
-        return uploadsService.writeRawUploadResponse(sessionId, id, res);
+      if ((method === "GET" || method === "HEAD") && id && action === "raw") {
+        const w = snapPreviewWidth(url.searchParams.get("w"));
+        if (w !== null) {
+          const item = await uploadsService.resolveUpload(sessionId, id);
+          if (isRasterImage(item.mimeType) &&
+            await imagePreviewService.serveFilePreview(req, res, item.path, w, { immutable: true })) return;
+        }
+        return uploadsService.writeRawUploadResponse(sessionId, id, res, req);
       }
       if (method === "DELETE" && id && !action) {
         if (!await uploadsService.deleteUpload(sessionId, id)) {
@@ -1168,6 +1176,10 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       if (!img) {
         throw new ServerApiError("NOT_FOUND", "图片不存在", 404);
       }
+      const w = snapPreviewWidth(url.searchParams.get("w"));
+      if (w !== null && isRasterImage(img.mimeType) && await imagePreviewService.serveBufferPreview(req, res, {
+        cacheKey: `${sessionId}:${imageId}:${img.etag}`, buffer: img.data, mimeType: img.mimeType, width: w,
+      })) return;
       res.setHeader("ETag", img.etag);
       res.setHeader("Cache-Control", "private, max-age=3600");
       res.setHeader("X-Content-Type-Options", "nosniff");
@@ -1362,13 +1374,21 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       return;
     }
 
-    if (method === "GET" && pathname === "/api/fs/raw") {
+    if ((method === "GET" || method === "HEAD") && pathname === "/api/fs/raw") {
       const cwd = url.searchParams.get("cwd");
       const rel = url.searchParams.get("rel");
       if (!cwd || rel === null) {
         throw new ServerApiError("BAD_REQUEST", "缺少 cwd 或 rel 参数", 400);
       }
-      await writeRawFileResponse(pathGuard, cwd, rel, res);
+      const w = snapPreviewWidth(url.searchParams.get("w"));
+      if (w !== null) {
+        const workspaceRoot = await pathGuard.assertAllowedWorkspace(cwd);
+        const targetFile = await pathGuard.resolveSafePath(workspaceRoot, rel);
+        if ((await fs.stat(targetFile)).isDirectory()) throw new ServerApiError("BAD_REQUEST", "目标是目录", 400);
+        if (isRasterImage(getMimeType(targetFile)) &&
+          await imagePreviewService.serveFilePreview(req, res, targetFile, w)) return;
+      }
+      await writeRawFileResponse(pathGuard, cwd, rel, res, req);
       return;
     }
 

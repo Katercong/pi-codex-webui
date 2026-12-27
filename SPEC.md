@@ -153,6 +153,19 @@ pi-codex-webui/
    - `MarkdownRenderer` 抽出记忆化 `MarkdownBlock`，在 `live && shown.length > 512` 时启用安全增量前缀词法解析（仅在空行边界且后随至少 2 个非空块、无 `def` 且不切断列表时冻结前缀；收尾时执行全量权威解析）。
    - `usePacedText` 收紧平滑窗口（初始 `interval: 120`、`cadence` `80–180ms`、`windowMs` 封顶 `520ms`、`rate >= 0.16`），保留 UTF-16 代理对安全与 `prefers-reduced-motion` / `document.hidden` 降级。
 
+### 3.7 图片缩略图预览管线与多批次防 502 上下文治理（v0.9.0）
+
+1. **多批次图片上下文治理**（`src/server/image-budget-core.ts`、`src/server/image-budget-extension.ts`）：
+   - `ImageBudgetOptions` 新增可选 `maxKeptImages`（默认按预算档位：`<= 2 MB` 为 `6`、`<= 4 MB` 为 `8`、`> 4 MB` 为 `12`）。
+   - `scan` 记录每张候选图的 `assistantStep`；第一段（Read-Once）在原有跨用户轮次淘汰基础上，对同一用户轮次内被更新 `assistantStep` 工具读图替代的非固定临时 `toolResult` 图片也自动过期为路径占位并计入 `ephemeralOmitted`。
+   - 第二段自适应主动压缩：存活图 `>= 6` 张时使用 `{ maxDim: 1280, targetMaxBytes: 200 KiB }`（阈值 `220 KiB`），否则维持 `{ maxDim: 1536, targetMaxBytes: 280 KiB }`（阈值 `300 KiB`）；压缩缓存键升级为 `${hash}:${maxDim}:${targetMaxBytes}`。
+   - 溢出二次收紧与数量硬上限：若压缩后仍超出 `budgetBytes`，按 `tightTarget`（最低 `96 KiB`、`maxDim: 1024`）执行二次压缩；第三段在超出 `budgetBytes` 或 `maxKeptImages` 时按优先级与数量上限联合淘汰，保留既有 `128 KiB` 文本预留与单图兜底规则。
+   - `image-budget-extension.ts` 将 `targetMaxBytes` 透传给 `resizeImageInProcess` 与 `compressWithPillow`（Pillow 按 `max_dim` / `max_raw` 执行多档质量与降采样，全部超限时输出最小 JPEG 兜底）。
+2. **按需缩略图预览与 HTTP 缓存**（`src/server/image-preview-service.ts`、`fs-service.ts`、`uploads-service.ts`、`server.ts`）：
+   - 导出 `PREVIEW_WIDTH_BUCKETS = [160, 480, 720, 1280]`、`snapPreviewWidth`、`isRasterImage` 与 `ImagePreviewService`。
+   - `/api/fs/raw`、`/api/uploads/:sessionId/:id/raw`、`/api/sessions/:id/images/:imageId` 均支持 `GET`/`HEAD`、`ETag` / `If-None-Match`（`304`）、`Cache-Control` 及可选 `?w=` 缩略图参数（跳过 SVG/GIF 与极小图片，按 `sha256(sourceKey|versionKey|width)` 原子缓存至 `<agentDir>/cache/thumbs/`，上限 `500` 文件 / `64 MiB`，并发上限 `3`，同键去重；Pillow 失败或缩略图不小于原图时回退原图）。
+   - 前端 `imagePaths.ts` 新增 `withImagePreviewWidth` 与 `imageSources`；`AgentImageCard` 渲染 `720px` 预览并在原图未直出前不覆盖分辨率显示，失败回调仍传 `originalSrc`；`UserBubble` 缩略图走 `480px`；`Lightbox` 胶片条走 `160px`，主舞台与并排/卷帘对比通过 `useProgressiveImage` 先显 `720px` 预览并在后台静默预载无损原图后无缝切换（升级期间底部显示「原图加载中…」）。
+
 ---
 
 ## 4. `pi` v1.12.0 RPC 桥接规范与避坑约束

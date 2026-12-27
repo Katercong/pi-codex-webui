@@ -1,4 +1,4 @@
-# v0.8.0 开发交接
+# v0.9.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,13 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览与灯箱 A/B 对比、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **图片缩略图极速预览与多批次防 502 上下文治理（v0.9.0，与 Codex 协作完成）**：
+  - 在 `src/server/image-budget-core.ts` 与 `src/server/image-budget-extension.ts` 新增同轮次新批次读图覆盖旧批次 Read-Once 过期、`maxKeptImages` 数量硬上限（`2/4/8 MB` 默认 `6/8/12` 张）、自适应主动压缩（`>= 6` 张时 `1280px / 200 KiB`）、溢出二次收紧（`1024px`），并全链路透传 `targetMaxBytes` 至 `resizeImageInProcess` 与 `compressWithPillow`（补齐最终最小 JPEG 兜底写入）。
+  - 新增零 npm 依赖 `src/server/image-preview-service.ts`（`PREVIEW_WIDTH_BUCKETS = [160, 480, 720, 1280]`、`snapPreviewWidth`、`isRasterImage`、`ImagePreviewService`），基于 Pillow 生成 WebP/JPEG 磁盘缓存（`<agentDir>/cache/thumbs/`，上限 `500` 文件 / `64 MiB`，并发限流 `3`、同键去重、原子写与原图回退）。
+  - 为 `/api/fs/raw`、`/api/uploads/:sessionId/:id/raw`（含 `resolveUpload` 与中文文件名 `encodeURIComponent` ETag 修复）及 `/api/sessions/:id/images/:imageId` 统一接入 `?w=` 缩略图、`ETag`、`304`、`Cache-Control` 与 `HEAD`。
+  - 前端 `imagePaths.ts`（`withImagePreviewWidth`、`imageSources`）、`AgentImageCard.tsx`、`MessageBubble.tsx`、`AppProvider.tsx` 与 `Lightbox.tsx` 接入渐进加载：卡片走 `720px`、用户缩略图走 `480px`、灯箱胶片条走 `160px`，灯箱先显 `720px` 预览并在后台静默升级无损原图（缩放/A-B 对比/下载均保留原图）。
+  - 扩充 `test/image-budget.test.ts` 并新增 `test/image-preview.test.ts`，全套 **74/74** 单测与全部隔离浏览器回归通过。
 
 - **服务端 JSONL 增量缓存与前端零击穿流式渲染优化（v0.8.0，阶段 2：C + D，与 Codex 协作完成）**：
   - 在 `src/server/session-reader.ts` 新增有界 LRU 内存缓存（`MAX_CACHE_ENTRIES = 24`、`MAX_CACHE_BYTES = 16 MiB`）、并发读盘去重、严格 LF 分帧的字节范围解析与 `tailSignature` 校验增量追加读取、内联图片数据剥离（保留 `lazyImages: false` 原盘读取）、`readSessionImage` 单行字节范围直读与竞态重试、`appendSessionRename` 末字节 LF 探测，以及 `invalidateSessionFileCache` / `clearSessionFileCache` / `getSessionFileCacheStats`。

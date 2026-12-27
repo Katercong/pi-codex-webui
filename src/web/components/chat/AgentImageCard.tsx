@@ -4,6 +4,7 @@ import { memo, useCallback, useMemo, useState } from "react";
 
 import type { GeneratedImageAsset } from "@shared/index";
 
+import { imageSources } from "./imagePaths";
 import { useChatActions, type LightboxImage } from "../../state/AppProvider";
 import { IconDownload, IconExternal, IconZoom } from "../ui/Icons";
 
@@ -48,21 +49,21 @@ export const AgentImageCard = memo(function AgentImageCard({
   const [failed, setFailed] = useState(false);
   const [loadedDims, setLoadedDims] = useState<{ w: number; h: number } | null>(null);
 
-  const src = useMemo(() => resolveImageSrc(asset.data, asset.mimeType), [asset.data, asset.mimeType]);
+  const { src: originalSrc, previewSrc } = useMemo(() => imageSources(resolveImageSrc(asset.data, asset.mimeType)), [asset.data, asset.mimeType]);
   const downloadName = useMemo(() => resolveDownloadName(asset), [asset]);
 
   const lightboxItems = useMemo<LightboxImage[]>(() => {
     const list = allAssets && allAssets.length > 0 ? allAssets : [asset];
     return list.map((item) => ({
-      src: resolveImageSrc(item.data, item.mimeType),
+      ...imageSources(resolveImageSrc(item.data, item.mimeType)),
       title: item.alt ?? item.path ?? "生成图片",
       path: item.path,
     }));
   }, [allAssets, asset]);
 
   const handleZoom = useCallback(() => {
-    openSessionLightbox(src, lightboxItems, index);
-  }, [openSessionLightbox, src, lightboxItems, index]);
+    openSessionLightbox(originalSrc, lightboxItems, index);
+  }, [openSessionLightbox, originalSrc, lightboxItems, index]);
 
   const handleLocate = useCallback(() => {
     if (!asset.path) return;
@@ -92,17 +93,18 @@ export const AgentImageCard = memo(function AgentImageCard({
           aria-label={`放大查看 ${asset.alt ?? downloadName}`}
         >
           <img
-            src={src}
+            src={previewSrc}
+            decoding="async"
             alt={asset.alt ?? downloadName}
             loading="lazy"
             onLoad={(event) => {
               const w = event.currentTarget.naturalWidth;
               const h = event.currentTarget.naturalHeight;
-              if (w > 0 && h > 0) setLoadedDims({ w, h });
+              if (previewSrc === originalSrc && w > 0 && h > 0) setLoadedDims({ w, h });
             }}
             onError={() => {
               setFailed(true);
-              if (optional) markImageFailed(src);
+              if (optional) markImageFailed(originalSrc);
             }}
           />
         </button>
@@ -131,7 +133,7 @@ export const AgentImageCard = memo(function AgentImageCard({
               <span>右侧定位</span>
             </button>
           )}
-          <a className="text-btn" href={src} download={downloadName}>
+          <a className="text-btn" href={originalSrc} download={downloadName}>
             <IconDownload />
             <span>下载</span>
           </a>

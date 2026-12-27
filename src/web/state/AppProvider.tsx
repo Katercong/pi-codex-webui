@@ -3,7 +3,7 @@
 import { reuseUnchangedMessages } from "./messageReconcile";
 import { recall, remember } from "./tabMemory";
 import { resolveImageSrc } from "../components/chat/AgentImageCard";
-import { extractLiveToolImages, extractLocalImageAssets } from "../components/chat/imagePaths";
+import { imageSources, extractLiveToolImages, extractLocalImageAssets } from "../components/chat/imagePaths";
 import { parseUploadedFilesFromMessage } from "../components/composer/uploadedFiles";
 import type { WidgetPayload } from "@shared/index";
 import {
@@ -81,6 +81,8 @@ export interface AdHocPanelState {
 }
 
 export interface LightboxImage {
+  previewSrc?: string;
+  thumbSrc?: string;
   src: string;
   title: string;
   path: string | null;
@@ -352,7 +354,7 @@ function collectSessionImages(
   const add = (item: LightboxImage) => {
     if (!item.src || seenSrcs.has(item.src) || failedUrls.has(item.src)) return;
     seenSrcs.add(item.src);
-    out.push(item);
+    out.push({ ...item, ...imageSources(item.src) });
   };
 
   for (const msg of messages) {

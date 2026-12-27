@@ -176,12 +176,24 @@ export class UploadsService {
     return { ...preview, rel: item.path, name: item.name, uploadRef: { sessionId, id } };
   }
 
-  async writeRawUploadResponse(sessionId: string, id: string, res: http.ServerResponse): Promise<void> {
+  async resolveUpload(sessionId: string, id: string): Promise<UploadedFileItem> {
+    return this.resolveFile(sessionId, id);
+  }
+
+  async writeRawUploadResponse(sessionId: string, id: string, res: http.ServerResponse, req?: http.IncomingMessage): Promise<void> {
     const item = await this.resolveFile(sessionId, id);
     res.setHeader("Content-Type", item.mimeType);
     res.setHeader("Content-Length", item.sizeBytes);
     res.setHeader("X-Content-Type-Options", "nosniff");
     if (/\.(svg|html?|xhtml|xml)$/i.test(id)) res.setHeader("Content-Security-Policy", "sandbox");
+    const etag = `"u-${encodeURIComponent(item.id)}-${item.sizeBytes}"`;
+    res.setHeader("ETag", etag);
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    if (req?.headers["if-none-match"] === etag) res.statusCode = 304;
+    if (res.statusCode === 304 || req?.method === "HEAD") {
+      res.end();
+      return;
+    }
     const handle = await fs.open(item.path, constants.O_RDONLY | constants.O_NOFOLLOW);
     await pipeline(handle.createReadStream(), res);
   }

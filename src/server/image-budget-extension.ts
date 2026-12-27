@@ -47,21 +47,30 @@ async function findResize(): Promise<Resize | undefined> {
 const pillowScript = `
 import io, sys
 from PIL import Image, ImageOps
+max_dim = int(sys.argv[1])
+max_raw = int(sys.argv[2])
 with Image.open(sys.stdin.buffer) as image:
     image = ImageOps.exif_transpose(image)
-    image.thumbnail((1536, 1536))
+    image.thumbnail((max_dim, max_dim))
     image = image.convert("RGB")
-    for quality in (82, 70, 55, 40):
-        output = io.BytesIO()
-        image.save(output, "JPEG", quality=quality, optimize=True)
-        if output.tell() <= 340 * 1024:
-            break
-    sys.stdout.buffer.write(output.getvalue())
+    output = None
+    for step in range(3):
+        if step:
+            image = image.resize(tuple(max(1, int(d * 0.75)) for d in image.size), Image.Resampling.LANCZOS)
+        for quality in ((56, 44) if step else (80, 68, 56, 44)):
+            output = io.BytesIO()
+            image.save(output, "JPEG", quality=quality, optimize=True)
+            if output.tell() <= max_raw:
+                sys.stdout.buffer.write(output.getvalue())
+                sys.exit(0)
+    if output is not None:
+        sys.stdout.buffer.write(output.getvalue())
 `;
 
-function pillow(input: Buffer): Promise<ImageCompressResult | null> {
+export function compressWithPillow(input: Buffer, maxDim: number, targetMaxBytes: number): Promise<ImageCompressResult | null> {
+  const maxRawBytes = Math.max(32 * 1024, Math.floor((targetMaxBytes * 3) / 4));
   return new Promise((resolve) => {
-    const child = execFile("python3", ["-c", pillowScript], {
+    const child = execFile("python3", ["-c", pillowScript, String(maxDim), String(maxRawBytes)], {
       timeout: 6000, maxBuffer: 32 * 1024 * 1024, encoding: "buffer",
     }, (error, stdout) => {
       resolve(error || !stdout.length ? null : { data: stdout.toString("base64"), mimeType: "image/jpeg" });
@@ -71,13 +80,13 @@ function pillow(input: Buffer): Promise<ImageCompressResult | null> {
   });
 }
 
-const defaultCompressor: ImageCompressor = async (base64, mimeType, { maxDim }) => {
+const defaultCompressor: ImageCompressor = async (base64, mimeType, { maxDim, targetMaxBytes }) => {
   const input = Buffer.from(base64, "base64");
   try {
     const resize = await (resizePromise ??= findResize());
     if (resize) {
       const res = await resize(input, mimeType, {
-        maxWidth: maxDim, maxHeight: maxDim, maxBytes: 340 * 1024, jpegQuality: 82,
+        maxWidth: maxDim, maxHeight: maxDim, maxBytes: targetMaxBytes, jpegQuality: 82,
       });
       const value = res instanceof Uint8Array ? res : res?.data;
       const data = typeof value === "string" ? value :
@@ -90,7 +99,7 @@ const defaultCompressor: ImageCompressor = async (base64, mimeType, { maxDim }) 
   } catch {
     // 继续尝试本机 Pillow。
   }
-  return pillow(input).catch(() => null);
+  return compressWithPillow(input, maxDim, targetMaxBytes).catch(() => null);
 };
 
 export default function registerWebUiImageBudget(pi: PiExtensionApi) {
