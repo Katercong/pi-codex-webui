@@ -128,6 +128,49 @@ describe("Image budget core", () => {
     assert.equal(oldOut.type, "text");
     assert.ok(oldOut.text?.includes("outputs/old1.png"));
   });
+
+  it("proactively compresses active >300KB images, expires old toolResult images, and reserves text headroom", async () => {
+    const oldRead = fakeImage("old-ephemeral", 100_000);
+    const recentRead = fakeImage("recent-large", 400_000);
+    const messages = [
+      { role: "user", content: [{ type: "text", text: "t0" }] },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "old1", name: "read", arguments: { path: "renders/old.png" } }],
+      },
+      { role: "toolResult", toolCallId: "old1", content: [oldRead] },
+      { role: "user", content: [{ type: "text", text: "t1" }] },
+      { role: "user", content: [{ type: "text", text: "t2 " + "x".repeat(40_000) }] },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "new1", name: "read", arguments: { path: "renders/new.png" } }],
+      },
+      { role: "toolResult", toolCallId: "new1", content: [recentRead] },
+    ];
+
+    let compressed = 0;
+    const res = await applyImageBudget(messages, {
+      budgetMb: 4,
+      compressImage: async (b64) => {
+        compressed += 1;
+        return { data: b64.slice(0, 180_000), mimeType: "image/webp" };
+      },
+    });
+
+    assert.equal(res.changed, true);
+    assert.equal(res.stats.ephemeralOmitted, 1);
+    assert.equal(compressed, 1); // old read expired without wasting compression; recent read proactively compressed
+    assert.ok((res.stats.nonImageBytes ?? 0) >= 40_000);
+    assert.ok(res.stats.budgetBytes < 4 * 1024 * 1024);
+
+    const oldBlock = (res.messages[2]!.content as Array<{ type: string; text?: string }>)[0]!;
+    assert.equal(oldBlock.type, "text");
+    assert.ok(oldBlock.text?.includes("renders/old.png"));
+
+    const newBlock = (res.messages[6]!.content as Array<{ type: string; data?: string }>)[0]!;
+    assert.equal(newBlock.type, "image");
+    assert.equal(newBlock.data?.length, 180_000);
+  });
 });
 
 describe("Lazy history images & HTTP image-budget endpoints", () => {

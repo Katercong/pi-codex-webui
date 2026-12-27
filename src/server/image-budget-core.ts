@@ -105,6 +105,8 @@ export interface ImageBudgetStats {
   originalBytes: number;
   compressedCount: number;
   budgetBytes: number;
+  nonImageBytes?: number;
+  ephemeralOmitted?: number;
 }
 
 const MB = 1024 * 1024;
@@ -189,6 +191,32 @@ function scan(messages: readonly Message[]) {
   return { images, lastTurn: turn };
 }
 
+function estimateNonImageBytes(messages: readonly Message[]): number {
+  let bytes = 0;
+  for (const msg of messages) {
+    if (typeof msg.content === "string") {
+      bytes += Buffer.byteLength(msg.content);
+      continue;
+    }
+    if (!Array.isArray(msg.content)) continue;
+    for (const block of msg.content) {
+      if (!block || typeof block !== "object") continue;
+      const rec = block as Record<string, unknown>;
+      if (rec.type === "image") continue;
+      if (typeof rec.text === "string") bytes += Buffer.byteLength(rec.text);
+      else if (typeof rec.thinking === "string") bytes += Buffer.byteLength(rec.thinking);
+      else {
+        try {
+          bytes += Buffer.byteLength(JSON.stringify(rec));
+        } catch {
+          // 忽略不可序列化块
+        }
+      }
+    }
+  }
+  return bytes;
+}
+
 async function compress(img: Candidate, options: ImageBudgetOptions) {
   const { cache, compressImage, maxCacheEntries = 64 } = options;
   if (!compressImage) return;
@@ -196,7 +224,7 @@ async function compress(img: Candidate, options: ImageBudgetOptions) {
   if (!result) {
     try {
       result = await compressImage(img.raw, img.mimeType, {
-        maxDim: 1536, targetMaxBytes: 360 * 1024,
+        maxDim: 1536, targetMaxBytes: 280 * 1024,
       }) ?? undefined;
     } catch {
       return;
@@ -219,14 +247,11 @@ export async function applyImageBudget<T extends Message>(
   messages: readonly T[], options: ImageBudgetOptions,
 ): Promise<{ messages: T[]; changed: boolean; stats: ImageBudgetStats }> {
   const { images, lastTurn } = scan(messages);
-  const budgetBytes = options.budgetMb * MB;
-  const sum = () => images.reduce((n, img) => n + img.bytes, 0);
-  const originalBytes = sum();
-  if (options.compressImage && (originalBytes > budgetBytes ||
-    (originalBytes > budgetBytes * 0.75 && images.some((img) => img.bytes > 512 * 1024)))) {
-    const large = images.filter((img) => img.bytes > 320 * 1024);
-    for (const img of large.sort((a, b) => b.bytes - a.bytes)) await compress(img, options);
-  }
+  const rawBudgetBytes = options.budgetMb * MB;
+  const nonImageBytes = estimateNonImageBytes(messages);
+  // 扣减文本/工具参数请求体余量，避免超长文本叠加图片意外撞上网关上限。
+  const budgetBytes = Math.max(512 * 1024, rawBudgetBytes - nonImageBytes);
+  const originalBytes = images.reduce((n, img) => n + img.bytes, 0);
 
   function tier(img: Candidate) {
     const pins = options.pinnedIds;
@@ -235,19 +260,40 @@ export async function applyImageBudget<T extends Message>(
     return img.turn === 0 && img.user ? 1 : 0;
   }
 
-  let keptBytes = sum();
+  // 第一段（Read-Once 语义）：超过最近 2 轮且未固定的工具临时看图直接过期为路径占位，
+  // 不再每轮重复携带早已分析过的像素。
   const omitted = new Set<Candidate>();
+  let ephemeralOmitted = 0;
+  const recentCutoff = Math.max(0, lastTurn - 1);
+  for (const img of images) {
+    if (!img.user && img.turn < recentCutoff && tier(img) < 3) {
+      omitted.add(img);
+      ephemeralOmitted += 1;
+    }
+  }
+
+  // 第二段（主动单图瘦身）：对仍保留且 > 300 KB 的图片主动压至 <= 280 KB（LRU 缓存零重复计算）。
+  if (options.compressImage) {
+    const activeLarge = images
+      .filter((img) => !omitted.has(img) && img.bytes > 300 * 1024)
+      .sort((a, b) => b.bytes - a.bytes);
+    for (const img of activeLarge) await compress(img, options);
+  }
+
+  // 第三段（总预算兜底）：若仍超过有效图片预算，按优先级贪心淘汰。
+  const active = images.filter((img) => !omitted.has(img));
+  let keptBytes = active.reduce((n, img) => n + img.bytes, 0);
   if (keptBytes > budgetBytes) {
-    images.sort((a, b) => tier(b) - tier(a) || Number(b.user) - Number(a.user)
+    active.sort((a, b) => tier(b) - tier(a) || Number(b.user) - Number(a.user)
       || b.msgIndex - a.msgIndex || b.blockIndex - a.blockIndex);
     keptBytes = 0;
-    for (const img of images) {
+    for (const img of active) {
       if (keptBytes + img.bytes <= budgetBytes) keptBytes += img.bytes;
       else omitted.add(img);
     }
-    if (!keptBytes && images.length && images[0].bytes <= Math.floor(budgetBytes * 1.25)) {
-      omitted.delete(images[0]);
-      keptBytes = images[0].bytes;
+    if (!keptBytes && active.length && active[0].bytes <= Math.floor(budgetBytes * 1.25)) {
+      omitted.delete(active[0]);
+      keptBytes = active[0].bytes;
     }
   }
 
@@ -273,7 +319,8 @@ export async function applyImageBudget<T extends Message>(
     messages: next, changed: next !== messages,
     stats: {
       totalImages: images.length, keptImages: images.length - omitted.size,
-      omittedImages: omitted.size, keptBytes, originalBytes, compressedCount, budgetBytes,
+      omittedImages: omitted.size, keptBytes, originalBytes, compressedCount,
+      budgetBytes, nonImageBytes, ephemeralOmitted,
     },
   };
 }

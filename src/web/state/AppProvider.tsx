@@ -1,6 +1,9 @@
 "use client";
 
 import { recall, remember } from "./tabMemory";
+import { resolveImageSrc } from "../components/chat/AgentImageCard";
+import { extractLiveToolImages, extractLocalImageAssets } from "../components/chat/imagePaths";
+import { parseUploadedFilesFromMessage } from "../components/composer/uploadedFiles";
 import type { WidgetPayload } from "@shared/index";
 import {
   createContext,
@@ -269,7 +272,15 @@ export interface AppState {
 
   /* Lightbox */
   lightbox: LightboxState;
+  sessionImages: LightboxImage[];
+  markImageFailed: (src: string) => void;
   openLightbox: (items: LightboxImage[], index: number) => void;
+  openSessionLightbox: (
+    targetSrc: string,
+    fallbackItems?: LightboxImage[],
+    fallbackIndex?: number,
+  ) => void;
+  setLightboxIndex: (index: number) => void;
   closeLightbox: () => void;
   shiftLightbox: (delta: number) => void;
 
@@ -429,6 +440,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [filePreview, setFilePreview] = useState<FsFilePreviewResponse | null>(null);
 
   const [lightbox, setLightbox] = useState<LightboxState>({ open: false, items: [], index: 0 });
+  const [failedImageUrls, setFailedImageUrls] = useState<Set<string>>(() => new Set());
 
   const [providers, setProviders] = useState<MaskedProviderConfig[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
@@ -664,6 +676,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => {
     liveRevealIdsRef.current.clear();
+    setFailedImageUrls((prev) => (prev.size === 0 ? prev : new Set()));
     setMessagesState([]);
     setQueue([]);
     setPendingUi([]);
@@ -1151,8 +1164,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
             if (toolIdx === -1) return prev;
             const nextTools = current.tools.slice();
             nextTools[toolIdx] = { ...nextTools[toolIdx], output: partial };
+            const liveImages = extractLiveToolImages(event.result, toolCallId, nextTools[toolIdx].args);
+            let nextImages = current.images;
+            if (liveImages.length > 0) {
+              const seen = new Set(current.images.map((im) => im.data));
+              const appended = liveImages.filter((im) => !seen.has(im.data));
+              if (appended.length > 0) {
+                nextImages = [...current.images, ...appended];
+              }
+            }
             const copy = prev.slice();
-            copy[idx] = { ...current, tools: nextTools };
+            copy[idx] = { ...current, tools: nextTools, images: nextImages };
             return copy;
           });
           return;
@@ -1202,8 +1224,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
               finishedAt: new Date().toISOString(),
               ...(extractedUi ? { uiResource: extractedUi } : {}),
             };
+            const liveImages = extractLiveToolImages(event.result, toolCallId, nextTools[toolIdx].args);
+            let nextImages = current.images;
+            if (liveImages.length > 0) {
+              const seen = new Set(current.images.map((im) => im.data));
+              const appended = liveImages.filter((im) => !seen.has(im.data));
+              if (appended.length > 0) {
+                nextImages = [...current.images, ...appended];
+              }
+            }
             const copy = prev.slice();
-            copy[idx] = { ...current, tools: nextTools };
+            copy[idx] = { ...current, tools: nextTools, images: nextImages };
             return copy;
           });
           const latest = messagesRef.current;
@@ -1794,8 +1825,112 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /* ------------------------------ Lightbox ------------------------------ */
 
+  const markImageFailed = useCallback((src: string) => {
+    setFailedImageUrls((prev) => {
+      if (prev.has(src)) return prev;
+      const next = new Set(prev);
+      next.add(src);
+      return next;
+    });
+  }, []);
+
+  const sessionImages = useMemo<LightboxImage[]>(() => {
+    const out: LightboxImage[] = [];
+    const seenSrcs = new Set<string>();
+    const add = (item: LightboxImage) => {
+      if (!item.src || seenSrcs.has(item.src) || failedImageUrls.has(item.src)) return;
+      seenSrcs.add(item.src);
+      out.push(item);
+    };
+
+    for (const msg of messages) {
+      if (msg.role === "user") {
+        const { files } = parseUploadedFilesFromMessage(msg.text);
+        const uploadedImgs = files.filter((f) => f.mimeType.startsWith("image/"));
+        msg.images.forEach((img, idx) => {
+          const matched = uploadedImgs.length === msg.images.length ? uploadedImgs[idx] : undefined;
+          if (matched && transport) {
+            add({
+              src: transport.rawUploadUrl(matched.sessionId, matched.uploadId),
+              title: matched.name,
+              path: matched.path,
+            });
+          } else {
+            add({
+              src: resolveImageSrc(img.data, img.mimeType),
+              title: `参考图 ${out.length + 1}`,
+              path: null,
+            });
+          }
+        });
+      } else if (msg.role === "assistant") {
+        const existingPaths = new Set<string>();
+        const existingUrls = new Set<string>();
+        for (const asset of msg.images) {
+          const src = resolveImageSrc(asset.data, asset.mimeType);
+          existingUrls.add(src);
+          if (asset.path) existingPaths.add(asset.path.replace(/\\/g, "/").toLowerCase());
+          add({
+            src,
+            title: asset.alt ?? asset.path ?? "生成图片",
+            path: asset.path,
+          });
+        }
+        if (transport) {
+          const auto = extractLocalImageAssets(
+            {
+              texts: msg.text ? [msg.text] : [],
+              toolArgs: msg.tools.map((t) => t.args),
+              toolOutputs: msg.tools.map((t) => t.output ?? "").filter(Boolean),
+            },
+            {
+              cwd: activeSession?.cwd ?? null,
+              rawFileUrl: (cwd, rel) => transport.rawFileUrl(cwd, rel),
+              rawUploadUrl: (sid, id) => transport.rawUploadUrl(sid, id),
+              existingPaths,
+              existingUrls,
+            },
+          );
+          for (const asset of auto) {
+            add({
+              src: asset.data,
+              title: asset.alt ?? asset.path ?? "工作区图片",
+              path: asset.path,
+            });
+          }
+        }
+      }
+    }
+    return out;
+  }, [messages, transport, activeSession?.cwd, failedImageUrls]);
+
   const openLightbox = useCallback((items: LightboxImage[], index: number) => {
     setLightbox({ open: true, items, index });
+  }, []);
+
+  const openSessionLightbox = useCallback(
+    (targetSrc: string, fallbackItems?: LightboxImage[], fallbackIndex = 0) => {
+      const idx = sessionImages.findIndex((item) => item.src === targetSrc);
+      if (idx >= 0 && sessionImages.length > 0) {
+        setLightbox({ open: true, items: sessionImages, index: idx });
+        return;
+      }
+      if (fallbackItems && fallbackItems.length > 0) {
+        setLightbox({
+          open: true,
+          items: fallbackItems,
+          index: Math.max(0, Math.min(fallbackItems.length - 1, fallbackIndex)),
+        });
+      }
+    },
+    [sessionImages],
+  );
+
+  const setLightboxIndex = useCallback((index: number) => {
+    setLightbox((prev) => {
+      if (prev.items.length === 0) return prev;
+      return { ...prev, index: Math.max(0, Math.min(prev.items.length - 1, index)) };
+    });
   }, []);
 
   const closeLightbox = useCallback(() => {
@@ -2042,7 +2177,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectUploadFile,
 
       lightbox,
+      sessionImages,
+      markImageFailed,
       openLightbox,
+      openSessionLightbox,
+      setLightboxIndex,
       closeLightbox,
       shiftLightbox,
 
@@ -2135,7 +2274,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectFile,
       selectUploadFile,
       lightbox,
+      sessionImages,
+      markImageFailed,
       openLightbox,
+      openSessionLightbox,
+      setLightboxIndex,
       closeLightbox,
       shiftLightbox,
       providers,

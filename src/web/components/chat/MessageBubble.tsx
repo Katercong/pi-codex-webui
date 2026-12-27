@@ -11,6 +11,7 @@ import { ActionMenu } from "../ui/ActionMenu";
 import { copyText } from "./MarkdownRenderer";
 import { IconCopy, IconFork } from "../ui/Icons";
 import { AgentImageCard } from "./AgentImageCard";
+import { extractLocalImageAssets } from "./imagePaths";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ProcessPanel } from "./ProcessPanel";
 import { TimelineMarker } from "./TimelineMarker";
@@ -97,7 +98,7 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
     setDrawerOpen,
     selectFile,
     selectUploadFile,
-    openLightbox,
+    openSessionLightbox,
     forkSessionAt,
     transport,
   } = useApp();
@@ -201,7 +202,7 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
                   className="user-img-thumb"
                   title="放大查看图片"
                   aria-label={`放大查看附件图片 ${idx + 1}`}
-                  onClick={() => openLightbox(lightboxItems, idx)}
+                  onClick={() => openSessionLightbox(lightboxItems[idx]?.src ?? toImageSrc(img), lightboxItems, idx)}
                 >
                   <img src={toImageSrc(img)} alt={`用户附件 ${idx + 1}`} loading="lazy" />
                 </button>
@@ -269,13 +270,55 @@ const AssistantBubble = memo(function AssistantBubble({
   turn?: number;
   onOpenDiff?: (path: string) => void;
 }) {
-  const { forkSessionAt, isLiveReveal, messages, sendPrompt, streamingStatus } = useApp();
+  const { activeSession, transport, forkSessionAt, isLiveReveal, messages, sendPrompt, streamingStatus } = useApp();
   const failedPrompt = message.failed
     ? messages
         .slice(0, messages.indexOf(message))
         .reverse()
         .find((m) => m.role === "user")
     : null;
+
+  const galleryAssets = useMemo(() => {
+    const parts = [...(steps ?? []), message];
+    const direct: Array<{ asset: (typeof message.images)[number]; optional: boolean }> = [];
+    const seenUrls = new Set<string>();
+    const seenPaths = new Set<string>();
+
+    for (const part of parts) {
+      for (const asset of part.images) {
+        if (seenUrls.has(asset.data)) continue;
+        seenUrls.add(asset.data);
+        if (asset.path) seenPaths.add(asset.path.replace(/\\/g, "/").toLowerCase());
+        direct.push({ asset, optional: false });
+      }
+    }
+
+    if (transport) {
+      const texts = parts.map((part) => part.text).filter(Boolean);
+      const toolArgs = parts.flatMap((part) => part.tools.map((t) => t.args));
+      const toolOutputs = parts.flatMap((part) =>
+        part.tools.map((t) => t.output ?? "").filter(Boolean),
+      );
+      const auto = extractLocalImageAssets(
+        { texts, toolArgs, toolOutputs },
+        {
+          cwd: activeSession?.cwd ?? null,
+          rawFileUrl: (cwd, rel) => transport.rawFileUrl(cwd, rel),
+          rawUploadUrl: (sid, id) => transport.rawUploadUrl(sid, id),
+          existingPaths: seenPaths,
+          existingUrls: seenUrls,
+        },
+      );
+      for (const asset of auto) {
+        direct.push({ asset, optional: true });
+      }
+    }
+
+    return direct;
+  }, [steps, message, activeSession?.cwd, transport]);
+
+  const galleryAllAssets = useMemo(() => galleryAssets.map((item) => item.asset), [galleryAssets]);
+  const galleryCountAttr = galleryAssets.length <= 1 ? "1" : galleryAssets.length === 2 ? "2" : "many";
 
   const handleFork = useCallback(() => {
     if (!message.entryId) return;
@@ -314,10 +357,16 @@ const AssistantBubble = memo(function AssistantBubble({
           />
         )}
 
-        {message.images.length > 0 && (
-          <div className="agent-img-grid">
-            {message.images.map((asset, index) => (
-              <AgentImageCard key={asset.id} asset={asset} allAssets={message.images} index={index} />
+        {galleryAssets.length > 0 && (
+          <div className="agent-img-grid" data-count={galleryCountAttr}>
+            {galleryAssets.map(({ asset, optional }, index) => (
+              <AgentImageCard
+                key={asset.id}
+                asset={asset}
+                allAssets={galleryAllAssets}
+                index={index}
+                optional={optional}
+              />
             ))}
           </div>
         )}

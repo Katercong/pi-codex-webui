@@ -51,7 +51,7 @@ import { WsHub, type WsConnection } from "./ws.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 5174;
-const DEFAULT_VERSION = "0.5.0";
+const DEFAULT_VERSION = "0.6.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";

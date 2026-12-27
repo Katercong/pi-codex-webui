@@ -792,6 +792,17 @@ export async function readSessionHistory(
               owner.tool.uiResource = uiResource;
             }
             if (images.length > 0) {
+              const hintedPath =
+                asNonEmptyString(owner.tool.args.path) ??
+                asNonEmptyString(owner.tool.args.file) ??
+                asNonEmptyString(owner.tool.args.filePath);
+              const hintedAlt = hintedPath ? path.basename(hintedPath.replace(/\\/g, "/")) : null;
+              for (const img of images) {
+                if (!img.path && hintedPath) {
+                  img.path = hintedPath;
+                  if (!img.alt && hintedAlt) img.alt = hintedAlt;
+                }
+              }
               owner.assistant.images.push(...images);
             }
           }

@@ -1,4 +1,4 @@
-# v0.5.0 开发交接
+# v0.6.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -10,9 +10,16 @@
 
 ## 发布验收
 
-运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算与懒加载、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
+运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览与灯箱 A/B 对比、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **前端图片画廊、路径自动预览、灯箱 A/B 对比与旧轮读图过期（v0.6.0，阶段 B）**：
+  - 升级 `src/server/image-budget-core.ts`：对齐成熟 Agent（Read-Once），超过最近 2 轮且未固定的 `toolResult` 临时看图自动过期为带路径文本占位；对保留且 `> 300 KB` 的内联图片主动压缩至 `<= 280 KB`；扣减非图片文本/工具字节余量，避免超长对话叠加图片触发网关上限。
+  - 新增 `src/web/components/chat/imagePaths.ts`（`extractLocalImageAssets`、`extractLiveToolImages`）：`tool_execution_end` 实时提取返回图片并直接渲染在可见画廊；安全提取工作区与上传目录图片路径懒加载预览（过滤外链与越界路径，缺失静默隐藏零破图）。
+  - 升级 `AgentImageCard.tsx`、`MessageBubble.tsx`、`ProcessPanel.tsx` 与 `chat.css`：移除折叠过程面板内重复渲染；去除默认刺眼棋盘格改为干净纯色底；支持 `1` / `2` / `many` 自适应画廊与 `onLoad` 分辨率补全。
+  - 升级 `Lightbox.tsx` 与 `drawer.css`：最高 `800%` 缩放、双击缩放与快捷键（`+`/`-`/`0`/`1`/`C`/`←`/`→`/`Esc`）、跨整场会话底部胶片条、A/B 并排对比与拖拽卷帘对比（双图同步缩放平移、选 B 图与一键交换 A/B）。
+  - 新增 `test/image-paths.test.ts` 并扩充 `test/image-budget.test.ts`、`test/browser-images.mjs`。
 
 - **图片上下文体积治理、双通道上传与历史图片懒加载（v0.5.0，阶段 A，与 Codex 协作完成）**：
   - 新增 `src/server/image-budget-core.ts` 与 `src/server/image-budget-extension.ts`：Worker 交互会话自动挂载 `-e image-budget-extension.js`，在 `context` 钩子内执行二段压缩（优先 `pi` 内置 `image-resize-core`，回退 `python3` + `PIL`）与分级淘汰（固定参考图 > 最近 1–2 轮 > 首轮参考图 > 更早 `read` 临时图），不改写磁盘 JSONL 原图，状态经 `setStatus("image-budget", ...)` 输出。

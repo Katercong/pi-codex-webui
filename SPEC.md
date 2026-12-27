@@ -586,3 +586,10 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
 - Worker 自动挂载：交互会话启动 `pi --mode rpc` 时自动附加 `-e image-budget-extension.js` 与 `PI_WEBUI_AGENT_DIR` / `PI_WEBUI_SESSION_ID`。扩展在 `context` 钩子内执行二段压缩（优先调用 `pi` 内置 `image-resize-core`，回退 `python3` + `PIL`）与分级淘汰（固定参考图 > 最近 1–2 轮 > 首轮参考图 > 更早 `read` 临时图），不改写磁盘 JSONL 原图；被省略图片替换为带文件路径的文本占位，状态经 `setStatus("image-budget", ...)` 展示。
 - 双通道图片上传：模型支持图像输入时，上传/粘贴图片（`<= 50 MB`）并行走两条通道：无损原图落盘至 `<agentDir>/uploads/<sessionId>/` 并在消息附带路径供工作流读取与原图灯箱查看；前端 Canvas 自动压缩轻量看图版（长边 `<= 1536px`、目标 `<= 320 KB`）发给模型。移除附件同步清理磁盘原图。
 - 历史图片懒加载：`GET /api/sessions/:id/history` 启用 `lazyImages: true`，将内联 base64 替换为 `/api/sessions/:id/images/:imageId` 引用；新增 `GET/HEAD /api/sessions/:id/images/:imageId` 按需读取活动分支单个图片块并支持 `ETag` / `304`，SVG 附加 `Content-Security-Policy: sandbox` 与 `X-Content-Type-Options: nosniff`。
+
+### 前端图片画廊、路径自动预览与灯箱 A/B 对比（v0.6.0）
+
+- 上下文图片主动瘦身：对齐成熟 Agent（Read-Once 语义），超过最近 2 轮且未固定的 `toolResult` 临时看图自动过期为带路径的文本占位；仍保留且 `> 300 KB` 的内联图片主动压缩至 `<= 280 KB`（LRU 缓存复用）；同时扣减非图片文本/工具字节估算，预留网关请求体余量。
+- 实时出图与自适应画廊：`tool_execution_end` 实时提取返回图片并直接渲染在助手消息可见画廊中（移除 `ProcessPanel` 折叠区重复渲染）。画廊去除默认棋盘格改为干净纯色底 `var(--bg-subtle)`，按 `data-count="1" | "2" | "many"` 自动切换单图宽幅、双图并排与 2×2 多图网格，加载后补全真实分辨率。
+- 工作区与上传目录图片路径自动预览：从助手正文、工具参数与输出安全提取本地图片路径（支持 Markdown 链接、行内代码、工作区相对/绝对路径及 `uploads/<sessionId>/<id>`），过滤外链与 `..` 越界，单条上限 16 张；通过 URL 懒加载直接预览且绝不把图片塞回模型上下文；缺失路径静默隐藏零破图。
+- 全屏灯箱升级：缩放上限提升至 `800%`（支持双击缩放与 `+`/`-`/`0`/`1`/`C`/`←`/`→`/`Esc` 快捷键）；多图时底部渲染跨会话缩略图胶片条；支持「单图」「并排对比」「卷帘对比」三种模式（双图共享缩放与拖拽平移，支持选 B 图与一键交换 A/B，卷帘分割线支持鼠标/触控拖拽与键盘调节）。本版不提供「固定参考图」与「引用继续对话」按钮。

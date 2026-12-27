@@ -6,7 +6,6 @@ import type { AssistantMessage, ToolExecutionItem } from "@shared/index";
 
 import { usePacedText } from "./usePacedText";
 import { MarkdownRenderer } from "./MarkdownRenderer";
-import { AgentImageCard } from "./AgentImageCard";
 import { ElapsedTimer } from "./RunStatusRow";
 import { processKeyFor, useApp } from "../../state/AppProvider";
 import { IconAborted, IconCheck, IconChevronRight, IconProcessChevron } from "../ui/Icons";
@@ -210,10 +209,6 @@ export const ProcessPanel = memo(function ProcessPanel({
                     isStreaming={part.isStreaming && part.phase === "answering"}
                   />
                 )}
-                {part !== message &&
-                  part.images.map((asset, i) => (
-                    <AgentImageCard key={asset.id} asset={asset} allAssets={part.images} index={i} />
-                  ))}
                 {part.tools.length > 0 && (
                   <div className="tool-group">
                     {part.tools.map((tool) => {

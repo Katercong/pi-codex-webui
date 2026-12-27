@@ -993,9 +993,10 @@
 
 .lb-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  flex-shrink: 0;
+  min-width: 0;
 }
 
 .lb-btn {
@@ -1017,9 +1018,213 @@
   background: var(--overlay-nav-hover);
 }
 
-.lb-btn[aria-pressed="true"] {
+.lb-btn[aria-pressed="true"],
+.lb-btn[aria-selected="true"] {
   background: var(--overlay-nav-hover);
   border-color: var(--overlay-ink-dim);
+}
+
+.lb-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.lb-split-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.lb-split-pane {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--overlay-line);
+  min-width: 0;
+  min-height: 0;
+}
+
+.lb-pane-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 4;
+  max-width: calc(100% - 16px);
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.58);
+  color: var(--overlay-ink);
+  font-size: var(--text-micro);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.lb-curtain-frame {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+  user-select: none;
+  touch-action: none;
+}
+
+.lb-curtain-frame.pannable {
+  cursor: grab;
+}
+
+.lb-curtain-frame.panning {
+  cursor: grabbing;
+}
+
+.lb-curtain-overlay {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  pointer-events: none;
+}
+
+.lb-curtain-tag-a {
+  left: auto;
+  right: 8px;
+}
+
+.lb-curtain-tag-b {
+  left: 8px;
+}
+
+.lb-curtain-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 22px;
+  margin-left: -11px;
+  z-index: 5;
+  cursor: ew-resize;
+  touch-action: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lb-curtain-handle::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--overlay-ink);
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.65);
+}
+
+.lb-curtain-knob {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  border-radius: 99px;
+  background: var(--overlay-ink);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+}
+
+.lb-filmstrip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px 2px;
+  overflow-x: auto;
+  flex-shrink: 0;
+  -webkit-overflow-scrolling: touch;
+}
+
+.lb-thumb {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 2px solid transparent;
+  background: var(--overlay-stage);
+  opacity: 0.7;
+  transition: opacity 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.lb-thumb:hover {
+  opacity: 1;
+}
+
+.lb-thumb.is-a {
+  opacity: 1;
+  border-color: var(--status-running);
+}
+
+.lb-thumb.is-b {
+  opacity: 1;
+  border-color: var(--status-warn);
+}
+
+.lb-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.lb-thumb-tag {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--status-running);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 14px;
+}
+
+.lb-thumb-tag.is-b {
+  background: var(--status-warn);
+}
+
+@media (max-width: 640px) {
+  .lb-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .lb-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .lb-btn {
+    height: 28px;
+    padding: 0 8px;
+    font-size: var(--text-num);
+  }
+
+  .lb-split-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .lb-thumb {
+    width: 48px;
+    height: 48px;
+  }
 }
 
 .lb-btn svg {
@@ -1096,7 +1301,8 @@
   cursor: grabbing;
 }
 
-.lb-img-frame.checker {
+.lb-img-frame.checker,
+.lb-curtain-frame.checker {
   background-color: var(--overlay-checker-b);
   background-image: linear-gradient(45deg, var(--overlay-checker-a) 25%, transparent 25%),
     linear-gradient(-45deg, var(--overlay-checker-a) 25%, transparent 25%),
@@ -1164,7 +1370,8 @@
   .tree-chevron,
   .lb-btn,
   .lb-nav,
-  .lb-img {
+  .lb-img,
+  .lb-thumb {
     transition: none;
   }
 }

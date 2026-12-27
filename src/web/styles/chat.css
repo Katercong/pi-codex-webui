@@ -850,8 +850,29 @@ ul.md-list { list-style: disc; }
 
 .agent-img-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.agent-img-grid[data-count="1"] {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 560px;
+}
+
+.agent-img-grid[data-count="2"],
+.agent-img-grid[data-count="many"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 560px) {
+  .agent-img-grid[data-count="2"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .agent-img-grid[data-count="many"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
 }
 
 .agent-img-card {
@@ -862,30 +883,46 @@ ul.md-list { list-style: disc; }
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  transition: border-color 140ms var(--ease-out);
+}
+
+.agent-img-card:hover {
+  border-color: var(--line-strong);
 }
 
 .agent-img-stage {
   display: block;
   width: 100%;
-  padding: 12px;
-  background-color: var(--checker-b);
-  background-image:
-    linear-gradient(45deg, var(--checker-a) 25%, transparent 25%),
-    linear-gradient(-45deg, var(--checker-a) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, var(--checker-a) 75%),
-    linear-gradient(-45deg, transparent 75%, var(--checker-a) 75%);
-  background-size: 16px 16px;
-  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  padding: 10px;
+  background-color: var(--bg-subtle);
   border-bottom: 1px solid var(--line);
   cursor: zoom-in;
 }
 
 .agent-img-stage img {
+  display: block;
   width: 100%;
-  max-height: 280px;
+  max-height: 300px;
   object-fit: contain;
   margin: 0 auto;
   border-radius: 4px;
+}
+
+.agent-img-grid[data-count="1"] .agent-img-stage img {
+  max-height: 460px;
+}
+
+.agent-img-grid[data-count="many"] .agent-img-stage img {
+  max-height: 240px;
+}
+
+.agent-img-fallback {
+  padding: 28px 12px;
+  text-align: center;
+  font-size: var(--text-ui);
+  color: var(--ink-3);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--line);
 }
 
 .agent-img-foot {

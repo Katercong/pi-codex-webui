@@ -159,6 +159,91 @@ try {
       await page.locator(".lightbox-backdrop.open .lb-img").waitFor();
       await page.getByRole("button", { name: "关闭预览" }).click();
 
+      // 4. Phase B: Workspace path auto-preview (hides missing path silently), adaptive grid, filmstrip, 800% zoom, and A/B compare
+      await fs.mkdir(path.join(realWs, "renders"), { recursive: true });
+      const pngA = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAADklEQVR42mP8z8AARwQMAF1ABflQ3n7oAAAAAElFTkSuQmCC",
+        "base64",
+      );
+      const pngB = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAADklEQVR42mNg+M/AQAQMAf8EBflW3n7oAAAAAElFTkSuQmCC",
+        "base64",
+      );
+      await fs.writeFile(path.join(realWs, "renders", "comfy_a.png"), pngA);
+      await fs.writeFile(path.join(realWs, "renders", "comfy_b.png"), pngB);
+
+      const s3Res = await fetch(`${server.url}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: realWs, title: "Gallery Compare QA" }),
+      });
+      const s3 = await s3Res.json();
+      await fs.appendFile(
+        s3.filePath,
+        [
+          JSON.stringify({
+            type: "message",
+            id: "u1",
+            message: { role: "user", content: [{ type: "text", text: "生成对比" }, { type: "image", data: tinyPngB64, mimeType: "image/png" }] },
+          }),
+          JSON.stringify({
+            type: "message",
+            id: "a1",
+            parentId: "u1",
+            message: {
+              role: "assistant",
+              content: [{ type: "text", text: "已输出：`renders/comfy_a.png`、`renders/comfy_b.png`，以及缺失 `renders/missing.png`。" }],
+            },
+          }),
+        ].join("\n") + "\n",
+      );
+
+      await page.goto(server.url);
+      if (width === 390 && (await btn("展开侧栏").isVisible())) await btn("展开侧栏").click();
+      await page.getByText("Gallery Compare QA", { exact: true }).first().click();
+      await page.locator('.agent-img-stage img[alt="comfy_a.png"]').waitFor();
+      await page.locator('.agent-img-stage img[alt="comfy_b.png"]').waitFor();
+      await page.waitForTimeout(350);
+
+      // Missing image path must be silently hidden (no broken image card)
+      assert.equal(await page.locator('.agent-img-card', { hasText: "missing.png" }).count(), 0);
+      assert.equal(await page.locator(".agent-img-card").count(), 2);
+
+      // Clean solid background (no checkerboard gradient by default)
+      const stageBg = await page.locator(".agent-img-stage").first().evaluate((el) => getComputedStyle(el).backgroundImage);
+      assert.equal(stageBg, "none");
+
+      // Open lightbox from comfy_a.png -> cross-session filmstrip shows 3 images (user + comfy_a + comfy_b)
+      await page.locator('.agent-img-stage', { has: page.locator('img[alt="comfy_a.png"]') }).click();
+      await page.locator(".lightbox-backdrop.open").waitFor();
+      assert.equal(await page.locator(".lb-filmstrip .lb-thumb").count(), 3);
+
+      // Zoom up past 400% (max 800%)
+      await page.locator(".lightbox-backdrop").getByRole("button", { name: "1:1", exact: true }).click();
+      for (let i = 0; i < 8; i += 1) {
+        await page.locator(".lightbox-backdrop").getByRole("button", { name: "放大", exact: true }).click();
+      }
+      const zoomPctText = (await page.locator(".lb-zoom-pct").textContent()) ?? "";
+      const zoomVal = Number(zoomPctText.replace("%", ""));
+      assert.ok(zoomVal >= 400 && zoomVal <= 800, zoomPctText);
+
+      // Side-by-side split compare
+      await page.getByRole("tab", { name: "并排对比" }).click();
+      await page.locator(".lb-split-grid .lb-split-pane").nth(1).waitFor();
+      assert.equal(await page.locator(".lb-split-grid .lb-split-pane").count(), 2);
+
+      // Curtain slider compare
+      await page.getByRole("tab", { name: "卷帘对比" }).click();
+      const slider = page.getByRole("slider", { name: "卷帘对比分割位置" });
+      await slider.waitFor();
+      await slider.focus();
+      await page.keyboard.press("ArrowLeft");
+      assert.equal(await slider.getAttribute("aria-valuenow"), "45");
+
+      // Verify no native <select> in lightbox and close
+      assert.equal(await page.locator(".lightbox-backdrop select").count(), 0);
+      await page.getByRole("button", { name: "关闭预览" }).click();
+
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
       assert.equal(overflow, false);
       assert.deepEqual(errors, []);

@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useMemo } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 
 import type { GeneratedImageAsset } from "@shared/index";
 
@@ -11,9 +11,11 @@ export interface AgentImageCardProps {
   asset: GeneratedImageAsset;
   allAssets?: GeneratedImageAsset[];
   index?: number;
+  /** 为 true 时若图片加载失败则静默隐藏（用于路径自动预览探测卡，杜绝破图）。 */
+  optional?: boolean;
 }
 
-function resolveImageSrc(data: string, mimeType: string): string {
+export function resolveImageSrc(data: string, mimeType: string): string {
   if (data.startsWith("data:") || data.startsWith("http://") || data.startsWith("https://") || data.startsWith("/")) {
     return data;
   }
@@ -40,8 +42,11 @@ export const AgentImageCard = memo(function AgentImageCard({
   asset,
   allAssets,
   index = 0,
+  optional = false,
 }: AgentImageCardProps) {
-  const { openLightbox, setDrawerTab, setDrawerOpen, selectFile } = useApp();
+  const { openSessionLightbox, markImageFailed, setDrawerTab, setDrawerOpen, selectFile } = useApp();
+  const [failed, setFailed] = useState(false);
+  const [loadedDims, setLoadedDims] = useState<{ w: number; h: number } | null>(null);
 
   const src = useMemo(() => resolveImageSrc(asset.data, asset.mimeType), [asset.data, asset.mimeType]);
   const downloadName = useMemo(() => resolveDownloadName(asset), [asset]);
@@ -56,8 +61,8 @@ export const AgentImageCard = memo(function AgentImageCard({
   }, [allAssets, asset]);
 
   const handleZoom = useCallback(() => {
-    openLightbox(lightboxItems, index);
-  }, [openLightbox, lightboxItems, index]);
+    openSessionLightbox(src, lightboxItems, index);
+  }, [openSessionLightbox, src, lightboxItems, index]);
 
   const handleLocate = useCallback(() => {
     if (!asset.path) return;
@@ -66,20 +71,42 @@ export const AgentImageCard = memo(function AgentImageCard({
     void selectFile(asset.path);
   }, [asset.path, setDrawerTab, setDrawerOpen, selectFile]);
 
-  const dims =
-    asset.width !== null && asset.height !== null ? `${asset.width} × ${asset.height}` : null;
+  if (failed && optional) {
+    return null;
+  }
+
+  const width = asset.width ?? loadedDims?.w ?? null;
+  const height = asset.height ?? loadedDims?.h ?? null;
+  const dims = width !== null && height !== null ? `${width} × ${height}` : null;
 
   return (
-    <figure className="agent-img-card">
-      <button
-        type="button"
-        className="agent-img-stage"
-        onClick={handleZoom}
-        title="点击放大查看"
-        aria-label={`放大查看 ${asset.alt ?? downloadName}`}
-      >
-        <img src={src} alt={asset.alt ?? downloadName} loading="lazy" />
-      </button>
+    <figure className={`agent-img-card${failed ? " is-failed" : ""}`}>
+      {failed ? (
+        <div className="agent-img-fallback">图片无法加载</div>
+      ) : (
+        <button
+          type="button"
+          className="agent-img-stage"
+          onClick={handleZoom}
+          title="点击放大查看"
+          aria-label={`放大查看 ${asset.alt ?? downloadName}`}
+        >
+          <img
+            src={src}
+            alt={asset.alt ?? downloadName}
+            loading="lazy"
+            onLoad={(event) => {
+              const w = event.currentTarget.naturalWidth;
+              const h = event.currentTarget.naturalHeight;
+              if (w > 0 && h > 0) setLoadedDims({ w, h });
+            }}
+            onError={() => {
+              setFailed(true);
+              if (optional) markImageFailed(src);
+            }}
+          />
+        </button>
+      )}
 
       <figcaption className="agent-img-foot">
         <div className="agent-img-meta">
@@ -92,11 +119,13 @@ export const AgentImageCard = memo(function AgentImageCard({
         </div>
 
         <div className="agent-img-actions">
-          <button type="button" className="text-btn" onClick={handleZoom}>
-            <IconZoom />
-            <span>放大查看</span>
-          </button>
-          {asset.path && (
+          {!failed && (
+            <button type="button" className="text-btn" onClick={handleZoom}>
+              <IconZoom />
+              <span>放大查看</span>
+            </button>
+          )}
+          {asset.path && !asset.path.includes("/uploads/") && (
             <button type="button" className="text-btn" onClick={handleLocate}>
               <IconExternal />
               <span>右侧定位</span>
