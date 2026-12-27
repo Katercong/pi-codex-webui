@@ -70,17 +70,12 @@ try {
     });
     const btn = (name) => p.getByRole("button", { name, exact: true }).first();
     const open = async (name) => {
-      await p
-        .getByRole("button", { name })
-        .first()
-        .evaluate((e) => e.click());
+      await p.getByRole("button", { name }).first().click();
       await p.waitForTimeout(350);
     };
     await p.goto(base.origin);
-    await p
-      .getByRole("button", { name: "在此目录新建会话" })
-      .first()
-      .evaluate((e) => e.click());
+    if (width === 390) await btn("展开侧栏").click();
+    await p.getByRole("button", { name: "在此目录新建会话" }).first().click();
     await p.waitForTimeout(600);
     const composer = p.locator("textarea:visible").first();
     await composer.fill("DRAFT");
@@ -93,6 +88,7 @@ try {
       .last()
       .setInputFiles({ name: "draft.png", mimeType: "image/png", buffer: Buffer.from(img, "base64") });
     await p.locator(".attachment-thumb").waitFor();
+    if (width === 390) await btn("展开侧栏").click();
     await open("定时任务");
     await btn("删除任务 Task 0").click();
     assert.equal(actions, 0);

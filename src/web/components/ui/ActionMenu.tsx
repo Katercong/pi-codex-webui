@@ -27,7 +27,9 @@ export function ActionMenu({ label, children }: { label: string; children: React
         title={label}
         aria-expanded="false"
         aria-controls={id}
-        onClick={() => {
+        popoverTarget={id}
+        onClick={(e) => {
+          e.preventDefault();
           const node = menu.current!;
           node.togglePopover();
           place();

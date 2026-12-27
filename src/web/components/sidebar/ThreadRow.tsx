@@ -1,13 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 
 import { SessionTitleInput } from "../ui/SessionTitleInput";
 import { ActionMenu } from "../ui/ActionMenu";
 import { recall } from "../../state/tabMemory";
 import { useApp } from "../../state/AppProvider";
-import { IconChevronDown, IconCopy, IconFork, IconPencil, IconPlus, IconTrash } from "../ui/Icons";
-import type { SessionSummary, WorkspaceSummary } from "@shared/index";
+import { IconCopy, IconFork, IconPencil, IconTrash } from "../ui/Icons";
+import type { SessionSummary } from "@shared/index";
 
 /* -------------------------------------------------------------------------- */
 /* 时间与状态格式化                                                             */

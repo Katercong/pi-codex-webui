@@ -62,8 +62,7 @@ export function NewSessionModal({ open, onClose }: NewSessionModalProps) {
       if (busy) return;
       setBusy(true);
       try {
-        await createSession(path);
-        onClose();
+        if (await createSession(path)) onClose();
       } finally {
         setBusy(false);
       }
@@ -88,8 +87,7 @@ export function NewSessionModal({ open, onClose }: NewSessionModalProps) {
       setErrorMsg(null);
       setBusy(true);
       try {
-        await createSession(await addWorkspace(trimmed));
-        onClose();
+        if (await createSession(await addWorkspace(trimmed))) onClose();
       } catch (error) {
         setErrorMsg(error instanceof Error ? error.message : "添加工作区失败");
       } finally {

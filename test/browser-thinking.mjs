@@ -7,6 +7,11 @@ const b = await chromium.launch({ channel: "chrome" }),
   p = await b.newPage({ hasTouch: true });
 p.setDefaultTimeout(5500);
 let results = [];
+async function assertResults(count) {
+  for (let i = 0; i < 100 && results.length < count; i++) await p.waitForTimeout(100);
+  assert.equal(results.length, count);
+  await p.waitForTimeout(850);
+}
 await p.routeWebSocket("**/ws", (ws) => {
   let r = ws.connectToServer();
   r.onMessage((m) => {
@@ -36,13 +41,13 @@ try {
   await p.mouse.up();
   console.log("immediate", await v());
   assert.equal(await v(), "3");
-  await p.waitForTimeout(2100);
+  // Send the next changes before the delayed acknowledgement, even on a cold worker.
   console.log(results);
   assert.equal(await v(), "3");
   await rail.press("Home");
   await rail.press("ArrowRight");
   await rail.press("ArrowRight");
-  await p.waitForTimeout(1300);
+  await assertResults(4);
   console.log(results);
   assert.equal(await v(), "2");
   await p.reload();
@@ -53,7 +58,7 @@ try {
   await p.waitForTimeout(400);
   console.log("mobile", await p.locator(".mt-popover").boundingBox());
   await p.locator(".effort-step-btn").nth(1).tap();
-  await p.waitForTimeout(1200);
+  await assertResults(5);
   assert.equal(await v(), "1");
   console.log(results);
   assert.deepEqual(results, ["high", "off", "low", "medium", "low"]);

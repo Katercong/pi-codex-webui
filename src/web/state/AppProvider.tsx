@@ -152,7 +152,7 @@ export interface AppState {
   activeSession: SessionSummary | null;
   selectSession: (id: string, summary?: SessionSummary) => void;
   loadMoreSessions: (cwd: string) => Promise<void>;
-  createSession: (cwd: string) => Promise<void>;
+  createSession: (cwd: string) => Promise<boolean>;
   forkSessionAt: (entryId: string | null) => Promise<void>;
   cloneSession: (sessionId: string) => Promise<void>;
   renameSession: (sessionId: string, title: string) => Promise<boolean>;
@@ -982,22 +982,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const createSession = useCallback(
     async (cwd: string) => {
-      if (!transport) return;
+      if (!transport) return false;
       try {
         const created = await transport.createSession({ cwd });
-        setSessions((prev) => [created, ...prev]);
-        setActiveSessionId(created.id);
+        selectSession(created.id, created);
         void transport
           .listWorkspaces()
           .then(setWorkspaces)
           .catch(() => {});
         setMessagesState([]);
         pushToast("已创建会话草稿");
+        return true;
       } catch (error) {
         pushToast(error instanceof Error ? error.message : "创建会话失败", "err");
+        return false;
       }
     },
-    [transport, pushToast],
+    [transport, pushToast, selectSession],
   );
 
   const forkSessionAt = useCallback(
@@ -1005,14 +1006,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!transport || !activeSessionId || !entryId) return;
       try {
         const forked = await transport.forkSession(activeSessionId, { entryId });
-        setSessions((prev) => [forked, ...prev]);
-        setActiveSessionId(forked.id);
+        selectSession(forked.id, forked);
+        void transport
+          .listWorkspaces()
+          .then(setWorkspaces)
+          .catch(() => {});
         pushToast("已从该消息分叉出新会话");
       } catch (error) {
         pushToast(error instanceof Error ? error.message : "分叉失败", "err");
       }
     },
-    [transport, activeSessionId, pushToast],
+    [transport, activeSessionId, pushToast, selectSession],
   );
 
   const cloneSession = useCallback(
@@ -1020,14 +1024,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!transport) return;
       try {
         const cloned = await transport.cloneSession(sessionId);
-        setSessions((prev) => [cloned, ...prev]);
-        setActiveSessionId(cloned.id);
+        selectSession(cloned.id, cloned);
+        void transport
+          .listWorkspaces()
+          .then(setWorkspaces)
+          .catch(() => {});
         pushToast("已克隆会话");
       } catch (error) {
         pushToast(error instanceof Error ? error.message : "克隆失败", "err");
       }
     },
-    [transport, pushToast],
+    [transport, pushToast, selectSession],
   );
 
   const renameSession = useCallback(
@@ -1053,6 +1060,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!snapshot || !window.confirm("确定永久删除此会话及全部消息？")) return;
       try {
         await transport.deleteSession(sessionId);
+        void transport
+          .listWorkspaces()
+          .then(setWorkspaces)
+          .catch(() => {});
         removed.current.add(sessionId);
         drafts.current.delete(sessionId);
         remember("draft." + sessionId, "");

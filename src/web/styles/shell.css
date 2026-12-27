@@ -2000,3 +2000,13 @@
 .mgmt-state.on {
   color: var(--status-ok);
 }
+
+@media (max-width: 960px) {
+  #app { height: var(--visible-height, 100dvh); top: var(--visible-top, 0px); }
+}
+@media (max-width: 560px), (pointer: coarse) {
+  .action-trigger, .ws-add, .chat-header .icon-btn, .drawer-toggle-btn {
+    min-width: 44px; min-height: 44px;
+  }
+  .action-list button, .thread-select, .thread-row, .ws-header, .ws-toggle, .sidebar-section-head { min-height: 44px; }
+}

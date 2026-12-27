@@ -680,6 +680,22 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     }
   };
 
+  // Wait for prompt preflight (not generation) before steering or queueing another input.
+  // Also serialize model changes and their get_state readback. Stop and UI responses bypass this.
+  const commandTails = new Map<string, Promise<void>>();
+  const orderedCommand = async (...args: Parameters<typeof forwardWorkerCommand>) => {
+    const sessionId = args[2];
+    const apply = () => forwardWorkerCommand(...args);
+    const previous = commandTails.get(sessionId);
+    const current = previous ? previous.then(apply, apply) : apply();
+    commandTails.set(sessionId, current);
+    try {
+      await current;
+    } finally {
+      if (commandTails.get(sessionId) === current) commandTails.delete(sessionId);
+    }
+  };
+
   const handleWsMessage = async (
     conn: WsConnection,
     rawData: string | Buffer,
@@ -743,44 +759,20 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         conn.subscribedSessions.delete(msg.sessionId);
         return;
       }
-      case "prompt": {
-        await forwardWorkerCommand(
-          conn,
-          msg.requestId,
-          msg.sessionId,
-          "prompt",
-          {
-            message: msg.message,
-            ...(msg.images && msg.images.length > 0 ? { images: msg.images } : {}),
-            ...(msg.streamingBehavior ? { streamingBehavior: msg.streamingBehavior } : {}),
-          },
-          { lazySpawn: true },
-        );
-        return;
-      }
-      case "steer": {
-        await forwardWorkerCommand(
-          conn,
-          msg.requestId,
-          msg.sessionId,
-          "steer",
-          {
-            message: msg.message,
-            ...(msg.images && msg.images.length > 0 ? { images: msg.images } : {}),
-          },
-          { lazySpawn: true },
-        );
-        return;
-      }
+      case "prompt":
+      case "steer":
       case "followUp": {
-        await forwardWorkerCommand(
+        await orderedCommand(
           conn,
           msg.requestId,
           msg.sessionId,
-          "follow_up",
+          msg.type === "followUp" ? "follow_up" : msg.type,
           {
             message: msg.message,
             ...(msg.images && msg.images.length > 0 ? { images: msg.images } : {}),
+            ...(msg.type === "prompt" && msg.streamingBehavior
+              ? { streamingBehavior: msg.streamingBehavior }
+              : {}),
           },
           { lazySpawn: true },
         );
@@ -825,24 +817,15 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         await forwardWorkerCommand(conn, msg.requestId, msg.sessionId, "clear_queue");
         return;
       }
-      case "setModel": {
-        await forwardWorkerCommand(
-          conn,
-          msg.requestId,
-          msg.sessionId,
-          "set_model",
-          { provider: msg.provider, modelId: msg.modelId },
-          { lazySpawn: true },
-        );
-        return;
-      }
+      case "setModel":
       case "setThinkingLevel": {
-        await forwardWorkerCommand(
+        const { sessionId, requestId } = msg;
+        await orderedCommand(
           conn,
-          msg.requestId,
-          msg.sessionId,
-          "set_thinking_level",
-          { level: msg.level },
+          requestId,
+          sessionId,
+          msg.type === "setModel" ? "set_model" : "set_thinking_level",
+          msg.type === "setModel" ? { provider: msg.provider, modelId: msg.modelId } : { level: msg.level },
           { lazySpawn: true },
         );
         return;

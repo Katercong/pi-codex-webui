@@ -3,6 +3,9 @@
 import { IconImage, IconMention, IconSlash } from "../ui/Icons";
 
 export interface PlusMenuProps {
+  mobile?: boolean;
+  enterSends?: boolean;
+  onChangeEnter?: () => void;
   onUploadImage: () => void;
   onInsertMention: () => void;
   onInsertSlash: () => void;
@@ -10,6 +13,9 @@ export interface PlusMenuProps {
 }
 
 export function PlusMenu({
+  mobile,
+  enterSends,
+  onChangeEnter,
   onUploadImage,
   onInsertMention,
   onInsertSlash,
@@ -53,6 +59,17 @@ export function PlusMenu({
         <IconSlash width={15} height={15} />
         <span>调用命令与技能 /</span>
       </button>
+      {mobile && (
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={enterSends}
+          className="plus-menu-item"
+          onClick={onChangeEnter}
+        >
+          回车发送<span style={{ marginLeft: "auto" }}>{enterSends ? "已开启" : "已关闭"}</span>
+        </button>
+      )}
     </div>
   );
 }

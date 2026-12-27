@@ -117,18 +117,29 @@ export function AppShell({ sidebar, drawer, children, showTopbar = true }: AppSh
   /* ------------------------------ 键盘与窄屏 ------------------------------ */
 
   useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      if (window.innerWidth <= 1180 && drawerOpen) setDrawerOpen(false);
-      else if (window.innerWidth <= 960 && sidebarOpen) setSidebarOpen(false);
+    const viewport = window.visualViewport;
+    const app = document.getElementById("app");
+    const update = () => {
+      if (!app) return;
+      if (viewport && viewport.scale === 1 && innerWidth <= 960) {
+        app.style.setProperty("--visible-height", viewport.height + "px");
+        app.style.setProperty("--visible-top", viewport.offsetTop + "px");
+      } else {
+        app.style.removeProperty("--visible-height");
+        app.style.removeProperty("--visible-top");
+      }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [drawerOpen, sidebarOpen, setDrawerOpen, setSidebarOpen]);
-
+    update();
+    viewport?.addEventListener("resize", update);
+    viewport?.addEventListener("scroll", update);
+    return () => {
+      viewport?.removeEventListener("resize", update);
+      viewport?.removeEventListener("scroll", update);
+    };
+  }, []);
   const closeOverlays = useCallback(() => {
-    setSidebarOpen(false);
-    if (typeof window !== "undefined" && window.innerWidth <= 1180) setDrawerOpen(false);
+    if (window.innerWidth <= 960) setSidebarOpen(false);
+    if (window.innerWidth <= 1180) setDrawerOpen(false);
   }, [setSidebarOpen, setDrawerOpen]);
 
   const appStyle = { "--drawer-w": `${drawerWidth}px` } as CSSProperties;
@@ -147,7 +158,7 @@ export function AppShell({ sidebar, drawer, children, showTopbar = true }: AppSh
     >
       <div className="mobile-scrim" aria-hidden="true" onClick={closeOverlays} />
 
-      <aside className="sidebar" aria-label="工作区与会话导航">
+      <aside inert={!sidebarOpen} className="sidebar" aria-label="工作区与会话导航">
         {sidebar}
       </aside>
 
@@ -205,7 +216,7 @@ export function AppShell({ sidebar, drawer, children, showTopbar = true }: AppSh
         {children}
       </main>
 
-      <aside className="drawer" aria-label="变更审查与文件预览">
+      <aside inert={!drawerOpen} className="drawer" aria-label="变更审查与文件预览">
         <div
           className="drawer-resizer"
           role="separator"

@@ -65,7 +65,7 @@ function Workbench() {
         event.defaultPrevented ||
         event.isComposing ||
         event.keyCode === 229 ||
-        document.querySelector(".modal-backdrop.open")
+        document.querySelector(".modal-backdrop.open, .action-list:popover-open")
       )
         return;
       const key = event.key.toLowerCase();

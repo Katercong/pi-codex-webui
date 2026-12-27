@@ -52,7 +52,8 @@ try {
         });
         const btn = (name) => p.getByRole("button", { name, exact: true }).first();
         await p.goto(base.origin);
-        await btn("模型管理").evaluate((e) => e.click());
+        if (width === 390) await btn("展开侧栏").click();
+        await btn("模型管理").click();
         await btn("删除 Example").click();
         await btn("编辑 Example").click();
         const rows = p.locator(".model-entry"),

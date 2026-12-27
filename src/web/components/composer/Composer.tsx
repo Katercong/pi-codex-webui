@@ -157,6 +157,24 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const mobileQuery = "(max-width:560px), (pointer:coarse) and (max-width:960px)";
+  const [mobile, setMobile] = useState(() => matchMedia(mobileQuery).matches);
+  const [enterSends, setEnterSends] = useState(() => {
+    try {
+      return localStorage.getItem("pi.enterSends") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const [expanded, setExpanded] = useState(false);
+  const [long, setLong] = useState(false);
+  const [mode, setMode] = useState<"steer" | "followUp">("steer");
+  useEffect(() => {
+    const m = matchMedia(mobileQuery);
+    const change = () => setMobile(m.matches);
+    m.addEventListener("change", change);
+    return () => m.removeEventListener("change", change);
+  }, []);
   const [plusOpen, setPlusOpen] = useState(false);
   const [mtOpen, setMtOpen] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
@@ -181,21 +199,68 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     setPopoverIndex(0);
   }, [trigger?.kind, trigger?.query]);
 
-  /* 自适应输入框高度（46px ~ 180px） */
+  useEffect(() => {
+    setExpanded(false);
+    setMode("steer");
+    setPlusOpen(false);
+    setMtOpen(false);
+    setCaretPos(-1);
+  }, [activeSession?.id]);
+  useEffect(() => {
+    if (!isStreaming) setMode("steer");
+  }, [isStreaming]);
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    el.style.height = "auto";
-    const next = Math.min(180, Math.max(46, el.scrollHeight));
-    el.style.height = `${next}px`;
-  }, [composerText]);
+    const measure = () => {
+      const h = window.visualViewport?.height ?? innerHeight;
+      const max = mobile ? Math.min(180, Math.max(78, h - 470)) : 180;
+      const previous = el.scrollTop;
+      el.style.height = "auto";
+      setLong(el.scrollHeight > max);
+      el.style.height =
+        Math.min(expanded && mobile ? Math.max(max, h - 220) : max, Math.max(46, el.scrollHeight)) + "px";
+      el.scrollTop = previous;
+      if (!composerText) setExpanded(false);
+    };
+    measure();
+    window.visualViewport?.addEventListener("resize", measure);
+    window.addEventListener("resize", measure);
+    return () => {
+      window.visualViewport?.removeEventListener("resize", measure);
+      window.removeEventListener("resize", measure);
+    };
+  }, [composerText, mobile, expanded]);
+  useEffect(() => {
+    if (!plusOpen && !mtOpen) return;
+    function escape(e: globalThis.KeyboardEvent) {
+      if (e.key !== "Escape" || e.isComposing || document.querySelector(".modal-backdrop.open")) return;
+      e.stopPropagation();
+      e.preventDefault();
+      const el = rootRef.current;
+      if (mtOpen && el?.querySelector(".mt-back-btn")) {
+        el.querySelector<HTMLButtonElement>(".mt-back-btn")?.click();
+        requestAnimationFrame(() => el.querySelector<HTMLButtonElement>(".mt-model-switch")?.focus());
+        return;
+      }
+      setPlusOpen(false);
+      setMtOpen(false);
+      el?.querySelector<HTMLButtonElement>(mtOpen ? ".mt-pill" : ".plus-btn")?.focus({ preventScroll: true });
+    }
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, [plusOpen, mtOpen]);
 
   /* 点击外部关闭 PlusMenu 与 ModelThinkingPopover */
   useEffect(() => {
     if (!plusOpen && !mtOpen) return;
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
-      if (rootRef.current && target && !rootRef.current.contains(target)) {
+      if (
+        rootRef.current &&
+        target &&
+        (!(target instanceof Element) || !target.closest(".composer-anchor"))
+      ) {
         setPlusOpen(false);
         setMtOpen(false);
       }
@@ -369,7 +434,8 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    const composing = isComposing || event.nativeEvent.isComposing;
+    const composing = isComposing || event.nativeEvent.isComposing || event.keyCode === 229;
+    if (composing) return;
 
     if (trigger?.kind === "mention" && mentionHits.length > 0) {
       if (event.key === "ArrowDown") {
@@ -425,9 +491,10 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     }
 
     if (event.key === "Enter" && !event.shiftKey && !composing) {
+      if (mobile && !enterSends && !event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       if (!hasPayload) return;
-      dispatchSend(isStreaming ? "steer" : undefined);
+      dispatchSend(isStreaming ? (mobile ? mode : "steer") : undefined);
     }
   };
 
@@ -440,7 +507,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     (belowWidgets && belowWidgets.length > 0) || (statusItems && Object.keys(statusItems).length > 0);
 
   return (
-    <div className="composer-area" ref={rootRef}>
+    <div className="composer-area" ref={rootRef} data-compact={mobile}>
       {aboveWidgets && aboveWidgets.length > 0 && (
         <div className="composer-widgets is-above">
           {aboveWidgets.map((group, idx) => (
@@ -492,6 +559,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
 
         <textarea
           ref={textareaRef}
+          enterKeyHint={mobile && !enterSends ? "enter" : "send"}
           className="composer-textarea scroll-thin"
           value={composerText}
           placeholder={
@@ -513,6 +581,20 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
 
         <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={handleFileChange} />
 
+        {mobile && long && (
+          <button
+            type="button"
+            className="expand-input"
+            aria-expanded={expanded}
+            aria-label={expanded ? "收起输入框" : "展开输入框"}
+            onClick={() => {
+              setExpanded(!expanded);
+              textareaRef.current?.focus({ preventScroll: true });
+            }}
+          >
+            <IconChevronDown />
+          </button>
+        )}
         <div className="composer-bar">
           <div className="composer-bar-left">
             <div className="composer-anchor">
@@ -524,6 +606,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
                 aria-haspopup="menu"
                 aria-label="打开插入菜单"
                 onClick={() => {
+                  setExpanded(false);
                   setPlusOpen((prev) => !prev);
                   setMtOpen(false);
                 }}
@@ -533,6 +616,16 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
 
               {plusOpen && (
                 <PlusMenu
+                  mobile={mobile}
+                  enterSends={enterSends}
+                  onChangeEnter={() => {
+                    setEnterSends(!enterSends);
+                    try {
+                      localStorage.setItem("pi.enterSends", String(!enterSends));
+                    } catch {}
+                    setPlusOpen(false);
+                    pushToast(enterSends ? "回车换行" : "回车发送");
+                  }}
                   onUploadImage={() => fileInputRef.current?.click()}
                   onInsertMention={() => insertTokenPrefix("@")}
                   onInsertSlash={() => insertTokenPrefix("/")}
@@ -553,7 +646,30 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
           </div>
 
           <div className="composer-bar-right">
-            {isStreaming && (
+            {mobile && isStreaming && (
+              <>
+                <button
+                  type="button"
+                  className="stream-queue-btn mode-toggle"
+                  title="切换发送方式"
+                  aria-label="切换发送方式"
+                  onClick={() => setMode(mode === "steer" ? "followUp" : "steer")}
+                >
+                  {mode === "steer" ? "插话" : "排队"} ⇄
+                </button>
+                {hasPayload && (
+                  <button
+                    type="button"
+                    className="composer-action-btn is-stop"
+                    aria-label="停止生成"
+                    onClick={() => void stopGeneration()}
+                  >
+                    <IconStop width={16} height={16} />
+                  </button>
+                )}
+              </>
+            )}
+            {!mobile && isStreaming && (
               <div className="composer-stream-actions">
                 <button
                   type="button"
@@ -591,6 +707,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
                 aria-expanded={mtOpen}
                 aria-haspopup="dialog"
                 onClick={() => {
+                  setExpanded(false);
                   setMtOpen((prev) => !prev);
                   setPlusOpen(false);
                 }}
@@ -635,9 +752,11 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
                 type="button"
                 className="composer-action-btn is-send"
                 disabled={!hasPayload}
-                aria-label={isStreaming ? "插话引导" : "发送消息"}
-                title={isStreaming ? "插话引导" : "发送消息"}
-                onClick={() => dispatchSend(isStreaming ? "steer" : undefined)}
+                aria-label={
+                  isStreaming ? (mobile && mode === "followUp" ? "排队下条" : "插话引导") : "发送消息"
+                }
+                title={isStreaming ? (mobile && mode === "followUp" ? "排队下条" : "插话引导") : "发送消息"}
+                onClick={() => dispatchSend(isStreaming ? (mobile ? mode : "steer") : undefined)}
               >
                 <IconSend width={16} height={16} />
               </button>
