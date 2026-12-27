@@ -14,6 +14,9 @@
 
 ## 近期更新记录
 
+- **导入与新增模型默认值调整**：
+  - 拉取导入或手动新增模型时，上下文窗口默认至少 `262144`（256K），最大输出 Token 默认至少 `65536`（64K）；若上游目录返回更大值则保留原值（`discoverModels` 同步解析 `max_output_tokens` / `maxOutputTokens` / `outputTokenLimit` / `max_tokens` / `maxTokens`）。
+  - 「支持推理」「文本输入」「图像输入」三项开关在导入与新增时默认全部开启；已有已保存模型保持原值不被自动改写。
 - **插件导入信任面板与改名修复**：
   - 新增 `GET /api/trust` 与 `POST /api/trust`（需 `X-Webui-Action: confirm`），支持 WebUI 内查看与更新工作区信任状态及上级目录继承判断。
   - 未信任项目执行插件管理操作时，`POST /api/extensions/prepare` 返回 `403` 与 `details.reason = "untrusted"`，前端自动弹出信任选项面板，支持「信任当前项目并继续」「改用个人全局（保留草稿）」「设为不信任」与「取消」。

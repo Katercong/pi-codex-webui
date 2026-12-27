@@ -330,7 +330,7 @@ export interface DiscoverModelsRequest {
 /** `POST /api/models/discover` 返回。 */
 export interface DiscoverModelsResponse {
   ok: boolean;
-  models: { id: string; name: string; contextWindow: number | null }[];
+  models: { id: string; name: string; contextWindow: number | null; maxTokens?: number | null }[];
   statusCode: number | null;
   message: string | null;
 }

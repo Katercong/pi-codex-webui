@@ -243,7 +243,12 @@ describe("models-service", () => {
         return new Response(
           JSON.stringify({
             data: [
-              { id: "model-alpha", display_name: "Model Alpha", context_window: 64000 },
+              {
+                id: "model-alpha",
+                display_name: "Model Alpha",
+                context_window: 64000,
+                max_output_tokens: 32768,
+              },
               { id: "model-beta", name: "Model Beta", contextWindow: 128000 },
             ],
           }),
@@ -325,6 +330,8 @@ describe("models-service", () => {
     assert.equal(discovered.models.length, 2);
     assert.equal(discovered.models[0]?.id, "model-alpha");
     assert.equal(discovered.models[0]?.contextWindow, 64000);
+    assert.equal(discovered.models[0]?.maxTokens, 32768);
+    assert.equal(discovered.models[1]?.maxTokens, null);
 
     const probeFail = await service.probeProvider({
       protocol: "openai-compatible",

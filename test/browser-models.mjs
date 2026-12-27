@@ -62,6 +62,24 @@ try {
         await btn("拉取模型").click();
         await btn("选择本页").click();
         await btn("导入所选（1）").click();
+        await btn("编辑模型 Example 99").click();
+        assert.equal(await p.locator("#model-ctx-input").inputValue(), "262144");
+        assert.equal(await p.locator("#model-max-input").inputValue(), "65536");
+        for (const chip of ["支持推理", "文本输入", "图像输入"]) {
+          const active = await btn(chip).evaluate((el) => el.classList.contains("is-active"));
+          assert.equal(active, true, `${chip} should default on for imported model`);
+        }
+        await btn("收起").click();
+        await btn("撤销本行").click();
+        assert.equal(await rows.count(), count);
+        await btn("新增模型").click();
+        assert.equal(await p.locator("#model-ctx-input").inputValue(), "262144");
+        assert.equal(await p.locator("#model-max-input").inputValue(), "65536");
+        for (const chip of ["支持推理", "文本输入", "图像输入"]) {
+          const active = await btn(chip).evaluate((el) => el.classList.contains("is-active"));
+          assert.equal(active, true, `${chip} should default on for new model`);
+        }
+        await btn("收起").click();
         await btn("撤销本行").click();
         assert.equal(await rows.count(), count);
         for (const n of new Set([0, Math.floor(count / 2), count - 1])) {

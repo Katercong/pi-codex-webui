@@ -62,14 +62,17 @@ interface ModelDraft {
   imageInput: boolean;
 }
 
+const DEFAULT_MIN_CONTEXT_WINDOW = 262144;
+const DEFAULT_MIN_MAX_TOKENS = 65536;
+
 const EMPTY_MODEL_DRAFT: ModelDraft = {
   id: "",
   name: "",
-  contextWindow: "128000",
-  maxTokens: "8192",
-  reasoning: false,
+  contextWindow: String(DEFAULT_MIN_CONTEXT_WINDOW),
+  maxTokens: String(DEFAULT_MIN_MAX_TOKENS),
+  reasoning: true,
   textInput: true,
-  imageInput: false,
+  imageInput: true,
 };
 
 type Row = { key: string; value: ModelDraft; original?: ModelDraft; removed?: boolean };
@@ -326,7 +329,18 @@ export function ModelManagerModal({ open, onClose }: ModelManagerModalProps) {
   }
   function upload() {
     setRows([
-      ...additions.map((m) => row({ ...m, input: ["text"], reasoning: false, maxTokens: 8192 }, true)),
+      ...additions.map((m) =>
+        row(
+          {
+            ...m,
+            contextWindow: Math.max(m.contextWindow ?? 0, DEFAULT_MIN_CONTEXT_WINDOW),
+            maxTokens: Math.max(m.maxTokens ?? 0, DEFAULT_MIN_MAX_TOKENS),
+            input: ["text", "image"],
+            reasoning: true,
+          },
+          true,
+        ),
+      ),
       ...rows,
     ]);
     setQuery("");

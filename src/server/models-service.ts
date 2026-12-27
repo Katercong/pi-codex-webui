@@ -590,7 +590,8 @@ export class ModelsService {
               : []
           : [];
 
-      const models: { id: string; name: string; contextWindow: number | null }[] = [];
+      const models: { id: string; name: string; contextWindow: number | null; maxTokens: number | null }[] =
+        [];
       for (const item of rawList) {
         if (!item || typeof item !== "object") {
           continue;
@@ -621,11 +622,22 @@ export class ModelsService {
               : typeof rec.inputTokenLimit === "number"
                 ? rec.inputTokenLimit
                 : null;
+        const rawMaxTokens =
+          rec.max_output_tokens ??
+          rec.maxOutputTokens ??
+          rec.outputTokenLimit ??
+          rec.max_tokens ??
+          rec.maxTokens;
+        const maxTokens =
+          typeof rawMaxTokens === "number" && Number.isFinite(rawMaxTokens) && rawMaxTokens > 0
+            ? rawMaxTokens
+            : null;
 
         models.push({
           id: rawId.trim(),
           name: displayName,
           contextWindow,
+          maxTokens,
         });
       }
 
