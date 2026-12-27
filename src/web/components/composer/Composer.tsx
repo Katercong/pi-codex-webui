@@ -145,6 +145,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   const {
     activeSession,
     streamingStatus,
+    runStage,
     composerText,
     setComposerText,
     composerAttachments,
@@ -200,6 +201,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   const [slashItems, setSlashItems] = useState<SlashCommandItem[]>([]);
 
   const isStreaming = streamingStatus === "running" || streamingStatus === "compacting";
+  const isStopping = runStage === "stopping";
   const effectiveModelId = activeModelId ?? selectedModelId;
   const activeModel = useMemo(
     () => findModelDisplay(providers, effectiveModelId),
@@ -235,12 +237,15 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     if (!el) return;
     const measure = () => {
       const h = window.visualViewport?.height ?? innerHeight;
-      const max = mobile ? Math.min(180, Math.max(78, h - 470)) : 180;
+      const max = mobile ? Math.min(180, Math.max(72, h - 360)) : 180;
       const previous = el.scrollTop;
       el.style.height = "auto";
       setLong(el.scrollHeight > max);
       el.style.height =
-        Math.min(expanded && mobile ? Math.max(max, h - 220) : max, Math.max(46, el.scrollHeight)) + "px";
+        Math.min(
+          expanded && mobile ? Math.min(h - 140, Math.max(max + 64, h - 200)) : max,
+          Math.max(46, el.scrollHeight),
+        ) + "px";
       el.scrollTop = previous;
       if (!composerText) setExpanded(false);
     };
@@ -699,6 +704,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
 
         <textarea
           ref={textareaRef}
+          data-long={mobile && long ? "true" : "false"}
           enterKeyHint={mobile && !enterSends ? "enter" : "send"}
           className="composer-textarea scroll-thin"
           value={composerText}
@@ -779,7 +785,12 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
               className="composer-ctx-trigger"
               title={contextTooltip}
               aria-label={contextTooltip}
-              onClick={() => void compactContext()}
+              disabled={isStreaming}
+              onClick={() => {
+                if (isStreaming) return;
+                if (!window.confirm("压缩当前上下文？")) return;
+                void compactContext();
+              }}
             >
               <ProgressRing percent={percent} size={18} showLabel />
             </button>
@@ -793,7 +804,11 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
                   className="stream-queue-btn mode-toggle"
                   title="切换发送方式"
                   aria-label="切换发送方式"
-                  onClick={() => setMode(mode === "steer" ? "followUp" : "steer")}
+                  onClick={() => {
+                    const next = mode === "steer" ? "followUp" : "steer";
+                    setMode(next);
+                    pushToast(next === "steer" ? "已切为插话引导" : "已切为排队下条");
+                  }}
                 >
                   {mode === "steer" ? "插话" : "排队"} ⇄
                 </button>
@@ -801,7 +816,9 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
                   <button
                     type="button"
                     className="composer-action-btn is-stop"
-                    aria-label="停止生成"
+                    disabled={isStopping}
+                    aria-label={isStopping ? "正在停止" : "停止生成"}
+                    title={isStopping ? "正在停止" : "停止生成"}
                     onClick={() => void stopGeneration()}
                   >
                     <IconStop width={16} height={16} />
@@ -827,15 +844,6 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
                 >
                   排队下条
                 </button>
-                {hasPayload && (
-                  <button
-                    type="button"
-                    className="stream-queue-btn is-stop-inline"
-                    onClick={() => void stopGeneration()}
-                  >
-                    停止
-                  </button>
-                )}
               </div>
             )}
 
@@ -877,12 +885,13 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
               )}
             </div>
 
-            {isStreaming && !hasPayload ? (
+            {isStreaming && (!mobile || !hasPayload) ? (
               <button
                 type="button"
                 className="composer-action-btn is-stop"
-                aria-label="停止生成"
-                title="停止生成"
+                disabled={isStopping}
+                aria-label={isStopping ? "正在停止" : "停止生成"}
+                title={isStopping ? "正在停止" : "停止生成"}
                 onClick={() => void stopGeneration()}
               >
                 <IconStop width={16} height={16} />
@@ -891,6 +900,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
               <button
                 type="button"
                 className="composer-action-btn is-send"
+                data-mode={isStreaming ? mode : "send"}
                 disabled={!hasPayload}
                 aria-label={
                   isStreaming ? (mobile && mode === "followUp" ? "排队下条" : "插话引导") : "发送消息"

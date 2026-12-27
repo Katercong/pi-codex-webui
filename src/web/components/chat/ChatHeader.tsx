@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { SessionTitleInput } from "../ui/SessionTitleInput";
 import { useApp } from "../../state/AppProvider";
@@ -8,20 +8,6 @@ import { IconDrawerRight, IconNewSession, IconSidebarLeft } from "../ui/Icons";
 
 export interface ChatHeaderProps {
   onOpenNewSession?: () => void;
-}
-
-function RunTimer({ label }: { label: string }) {
-  const [start] = useState(() => performance.now());
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - start) / 1000)), 250);
-    return () => window.clearInterval(timer);
-  }, [start]);
-  return (
-    <span className="tnum" role="timer">
-      {label} {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
-    </span>
-  );
 }
 
 export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
@@ -134,16 +120,9 @@ export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
       </div>
 
       <div className="chat-header-right">
-        <span className="ssh-pill" data-state={connectionState} data-busy={busy} title={sshLabel}>
+        <span className="ssh-pill" data-state={connectionState} data-busy={busy} title={sshLabel} aria-label={sshLabel}>
           <span className={`ssh-dot ${connectionState}`} aria-hidden="true" />
-          {busy ? (
-            <RunTimer
-              key={activeSession?.id}
-              label={connectionState !== "connected" ? sshLabel : streamingStatus === "compacting" ? "压缩中" : "处理中"}
-            />
-          ) : (
-            <span className="ssh-label">{sshLabel}</span>
-          )}
+          <span className="ssh-label">{sshLabel}</span>
         </span>
 
         <button

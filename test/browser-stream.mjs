@@ -43,13 +43,31 @@ try {
   await synced;
   await p.waitForTimeout(300);
   assert.equal(historyCount(), 2);
+  const emit = (type, fields = {}) =>
+    socket.send(JSON.stringify({ type: "rpcEvent", sessionId: id, seq: ++seq, event: { type, ...fields } }));
+  const start = () => emit("message_start", { message: { role: "assistant" } });
+  const delta = (text) =>
+    emit("message_update", { assistantMessageEvent: { type: "text_delta", delta: text } });
+  const thinkingDelta = (text) =>
+    emit("message_update", { assistantMessageEvent: { type: "thinking_delta", delta: text } });
   const input = p.locator(".composer-textarea");
-  await input.fill("等待首字测试");
-  await input.press("Enter");
-  const clock = p.getByRole("timer");
-  await clock.waitFor();
   await p.setViewportSize({ width: 320, height: 560 });
-  await p.waitForFunction(() => document.querySelector('[role="timer"]')?.textContent.includes("0:01"));
+  const pillWidthIdle = await p.locator(".ssh-pill").evaluate((el) => el.getBoundingClientRect().width);
+  await input.fill("等待首字测试");
+  await p.getByRole("button", { name: "发送消息" }).click();
+  const statusRow = p.locator(".chat-thread .run-status-row");
+  await statusRow.waitFor();
+  assert.match(await statusRow.innerText(), /连接中/);
+  const clock = p.locator(".chat-thread [role='timer']");
+  await clock.waitFor();
+  assert.equal(await p.locator(".chat-header [role='timer']").count(), 0);
+  const pillWidthBusy = await p.locator(".ssh-pill").evaluate((el) => el.getBoundingClientRect().width);
+  assert.ok(Math.abs(pillWidthBusy - pillWidthIdle) < 2, `ssh-pill jumped: ${pillWidthIdle} -> ${pillWidthBusy}`);
+  await p.waitForFunction(() => /^\d+s$/.test(document.querySelector(".chat-thread [role='timer']")?.textContent?.trim() || ""));
+  await p.waitForFunction(() => {
+    const t = document.querySelector(".chat-thread [role='timer']")?.textContent?.trim() || "";
+    return parseInt(t, 10) >= 1;
+  });
   assert.ok(await clock.isVisible());
   const box = p.locator(".composer-box");
   assert.ok(await box.evaluate((el) => {
@@ -58,17 +76,38 @@ try {
   }));
   await p.emulateMedia({ reducedMotion: "reduce" });
   assert.equal(await box.evaluate((el) => getComputedStyle(el, "::before").animationName), "none");
+  await p.waitForFunction(() => {
+    const el = document.querySelector(".run-status-label");
+    return el && getComputedStyle(el).color !== "rgba(0, 0, 0, 0)";
+  });
   await p.emulateMedia({ reducedMotion: "no-preference" });
+  socket.send(JSON.stringify({ type: "workerStateChanged", sessionId: id, status: "starting" }));
+  await p.waitForFunction(() => document.querySelector(".run-status-row")?.textContent?.includes("启动会话中"));
+  assert.ok(await p.getByRole("button", { name: "停止生成" }).isVisible());
+  start();
+  await p.waitForFunction(() => document.querySelector(".run-status-row")?.textContent?.includes("等待模型响应"));
+  assert.equal(await p.locator(".process-trigger").count(), 0);
+  thinkingDelta("分析需求");
+  await p.waitForFunction(() => document.querySelector(".process-trigger")?.textContent?.includes("思考中"));
+  assert.equal(await p.locator("[role='timer']").count(), 1);
+  emit("message_end", { message: { role: "assistant", stopReason: "stop" } });
+  socket.send(JSON.stringify({ type: "workerStateChanged", sessionId: id, status: "idle" }));
+  await p.waitForFunction(() => !document.querySelector(".run-status-row"));
+  socket.send(JSON.stringify({
+    type: "threadSnapshot", sessionId: id, seq, status: "running", isStreaming: true,
+    partialAssistant: null, activeTools: {}, widgets: {}, statusMap: {}, queue: { steering: [], followUp: [] },
+  }));
+  await statusRow.waitFor();
+  assert.match(await statusRow.innerText(), /等待模型响应/);
+  socket.send(JSON.stringify({
+    type: "error", error: { code: "INTERNAL_ERROR", message: "模拟错误" },
+  }));
+  await p.waitForFunction(() => !document.querySelector(".run-status-row"));
   await p.setViewportSize({ width: 1400, height: 800 });
   const reloaded = p.waitForResponse((r) => r.url().endsWith("/" + id + "/history"));
   await p.reload();
   await reloaded;
   await clock.waitFor({ state: "detached" });
-  const emit = (type, fields = {}) =>
-    socket.send(JSON.stringify({ type: "rpcEvent", sessionId: id, seq: ++seq, event: { type, ...fields } }));
-  const start = () => emit("message_start", { message: { role: "assistant" } });
-  const delta = (text) =>
-    emit("message_update", { assistantMessageEvent: { type: "text_delta", delta: text } });
   const panel = p.locator(".process-trigger");
   for (let i = 0; i < 8; i++) {
     start();
@@ -79,10 +118,15 @@ try {
     if (i === 0) {
       await panel.waitFor();
       assert.equal(await panel.getAttribute("aria-expanded"), "false");
+      assert.match(await panel.innerText(), /正在读取/);
+      assert.match(await panel.innerText(), /sample\.txt/);
       await panel.click();
       await p.locator(".tool-head").waitFor();
     }
     emit("tool_execution_end", { toolCallId, isError: i === 1, result: "sample ".repeat(5000) });
+    if (i === 0) {
+      await p.waitForFunction(() => document.querySelector(".process-trigger")?.textContent?.includes("等待模型响应"));
+    }
   }
   await p.locator(".tool-head").nth(7).waitFor();
   assert.equal(await panel.count(), 1);

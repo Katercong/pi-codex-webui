@@ -408,9 +408,10 @@
   width: 12px;
   height: 12px;
   border-radius: 50%;
-  border: 1.7px solid var(--line-strong);
+  border: 2px solid var(--line-strong);
   border-top-color: var(--status-running);
-  animation: proc-spin 0.75s linear infinite;
+  animation: proc-spin 1.1s linear infinite;
+  flex-shrink: 0;
 }
 
 @keyframes proc-spin {
@@ -473,7 +474,14 @@
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-  animation: shimmer-sweep 1.8s linear infinite;
+  animation: shimmer-sweep 2.4s ease-in-out infinite;
+}
+
+.process-trigger:hover .shimmer-text {
+  background: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  color: var(--ink-1);
 }
 
 @keyframes shimmer-sweep {
@@ -485,14 +493,14 @@
   }
 }
 
-/* 过程面板：CSS Grid 行高展开收起 260ms */
+/* 过程面板：CSS Grid 行高展开收起 200ms */
 .process-body {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
   margin-top: 0;
-  transition: grid-template-rows 260ms ease-out, opacity 220ms var(--ease-out),
-    margin-top 260ms var(--ease-out);
+  transition: grid-template-rows 200ms var(--ease-out), opacity 200ms var(--ease-out),
+    margin-top 200ms var(--ease-out);
 }
 
 .process-shell[data-open="true"] > .process-body {
@@ -510,9 +518,9 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 2px 0 4px 12px;
-  border-left: 2px solid var(--line-strong);
-  transition: border-color 220ms var(--ease-out);
+  padding: 4px 0 4px 12px;
+  border-left: 1.5px solid var(--line-strong);
+  transition: border-color 200ms var(--ease-out);
 }
 
 .process-shell[data-running="true"] .process-stream {
@@ -536,7 +544,7 @@
   vertical-align: -2px;
   border-radius: 1px;
   background: var(--ink-1);
-  animation: blink-caret 0.9s steps(2, start) infinite;
+  animation: blink-caret 1.2s steps(2, start) infinite;
 }
 
 .stream-caret.is-subtle {
@@ -561,7 +569,7 @@
   flex-direction: column;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  background: var(--bg-surface);
+  background: var(--bg-elevated);
   overflow: hidden;
 }
 
@@ -654,7 +662,7 @@
 .tool-body-wrap {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows 200ms ease-out;
+  transition: grid-template-rows 200ms var(--ease-out);
 }
 
 .tool-item[data-open="true"] > .tool-body-wrap {
@@ -1277,6 +1285,16 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  .shimmer-text {
+    background: none;
+    background-image: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: var(--ink-2);
+    animation: none;
+    transition: none;
   }
 }
 
@@ -2008,5 +2026,6 @@
   .action-trigger, .ws-add, .chat-header .icon-btn, .drawer-toggle-btn {
     min-width: 44px; min-height: 44px;
   }
-  .action-list button, .thread-select, .thread-row, .ws-header, .ws-toggle, .sidebar-section-head { min-height: 44px; }
+  .action-list button, .thread-select, .thread-row, .ws-header, .ws-toggle, .sidebar-section-head,
+  .queue-clear-btn, .scroll-bottom-btn { min-height: 44px; }
 }

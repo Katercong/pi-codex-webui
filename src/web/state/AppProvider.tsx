@@ -43,6 +43,16 @@ import { useTheme, type ResolvedTheme, type ThemePreference } from "./useTheme";
 
 export type ToastKind = "ok" | "warn" | "err";
 
+export type RunStage =
+  | "connecting"
+  | "starting"
+  | "waiting"
+  | "thinking"
+  | "tools"
+  | "answering"
+  | "stopping"
+  | "compacting";
+
 export interface ToastItem {
   id: string;
   message: string;
@@ -184,6 +194,8 @@ export interface AppState {
   toggleProcess: (key: string, defaultOpen: boolean) => void;
   setProcessOpen: (key: string, open: boolean, userToggled?: boolean) => void;
   streamingStatus: WorkerStatus | null;
+  runStage: RunStage | null;
+  runStartedAt: number | null;
   activeThinkingLevel: string | null;
   activeModelId: string | null;
 
@@ -317,8 +329,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [messages, setMessagesState] = useState<ChatMessage[]>([]);
   const [processUi, setProcessUi] = useState<ProcessUiMap>({});
   const [streamingStatus, setStreamingStatus] = useState<WorkerStatus | null>(null);
+  const [runStage, setRunStage] = useState<RunStage | null>(null);
+  const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
   const [activeThinkingLevel, setActiveThinkingLevel] = useState<string | null>("medium");
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
+
+  const runStageBySessionRef = useRef(new Map<string, RunStage>());
+  const runStartBySessionRef = useRef(new Map<string, number>());
+
+  const setSessionRun = useCallback((sessionId: string, stage: RunStage, ensureStart = true) => {
+    runStageBySessionRef.current.set(sessionId, stage);
+    if (ensureStart && !runStartBySessionRef.current.has(sessionId)) {
+      runStartBySessionRef.current.set(sessionId, performance.now());
+    }
+    if (activeSessionRef.current?.id === sessionId) {
+      setRunStage(stage);
+      const started = runStartBySessionRef.current.get(sessionId) ?? null;
+      if (started !== null) setRunStartedAt(started);
+    }
+  }, []);
+
+  const clearSessionRun = useCallback((sessionId: string) => {
+    runStageBySessionRef.current.delete(sessionId);
+    runStartBySessionRef.current.delete(sessionId);
+    if (activeSessionRef.current?.id === sessionId) {
+      setRunStage(null);
+      setRunStartedAt(null);
+    }
+  }, []);
 
   const [widgets, setWidgets] = useState<Record<string, WidgetPayload>>({});
   const [statusItems, setStatusItems] = useState<Record<string, string>>({});
@@ -557,6 +595,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setActiveThinkingLevel(activeSessionRef.current?.lastThinkingLevel ?? "medium");
     setActiveModelId(activeSessionRef.current?.lastModel ?? null);
     setStreamingStatus(activeSessionRef.current?.workerStatus ?? null);
+    if (activeSessionId) {
+      const savedStage = runStageBySessionRef.current.get(activeSessionId) ?? null;
+      const savedStart = runStartBySessionRef.current.get(activeSessionId) ?? null;
+      setRunStage(savedStage);
+      setRunStartedAt(savedStart);
+    } else {
+      setRunStage(null);
+      setRunStartedAt(null);
+    }
     if (!transport || !activeSessionId) return;
     transport.subscribe(activeSessionId);
     // HTTP may be available even while the socket is down.
@@ -616,12 +663,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
             ? {
                 ...current,
                 thinking: current.thinking + delta,
-                phase: "thinking" as const,
+                phase: current.phase === "answering" ? current.phase : ("thinking" as const),
                 isStreaming: true,
               }
             : field === "text_delta"
               ? { ...current, text: current.text + delta, phase: "answering" as const, isStreaming: true }
               : { ...current, phase: "tools" as const, isStreaming: true };
+        if (activeSessionId) {
+          if (field === "thinking_delta") setSessionRun(activeSessionId, "thinking", true);
+          else if (field === "text_delta") setSessionRun(activeSessionId, "answering", true);
+          else setSessionRun(activeSessionId, "tools", true);
+        }
         const copy = prev.slice();
         copy[idx] = next;
         return copy;
@@ -653,12 +705,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
         );
         // Cold workers report starting and idle before acknowledging the initial prompt.
         // Do not move the stop / queue controls under the user's pointer during that window.
+        const curStage = runStageBySessionRef.current.get(message.sessionId);
+        const inColdStartWindow = curStage === "connecting" || curStage === "starting";
+        const startingPrompt =
+          inColdStartWindow &&
+          (message.status === "starting" || message.status === "idle") &&
+          Array.from(pending.current.values()).some(
+            (item) => item.sessionId === message.sessionId && item.bubble.delivery === "pending",
+          );
+        if (message.status === "starting") {
+          setSessionRun(message.sessionId, "starting", true);
+        } else if (message.status === "compacting") {
+          setSessionRun(message.sessionId, "compacting", true);
+        } else if (message.status === "running") {
+          const cur = runStageBySessionRef.current.get(message.sessionId);
+          if (!cur || cur === "connecting" || cur === "starting") {
+            setSessionRun(message.sessionId, "waiting", true);
+          }
+        } else if (
+          (message.status === "idle" || message.status === null || message.status === "error") &&
+          !startingPrompt
+        ) {
+          clearSessionRun(message.sessionId);
+        }
         if (message.sessionId === activeSessionId) {
-          const startingPrompt =
-            (message.status === "starting" || message.status === "idle") &&
-            Array.from(pending.current.values()).some(
-              (item) => item.sessionId === message.sessionId && item.bubble.delivery === "pending",
-            );
           if (!startingPrompt) setStreamingStatus(message.status);
         }
         return;
@@ -704,14 +774,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
               : "操作失败，请检查连接和模型设置",
             "err",
           );
-          if (item) setStreamingStatus("idle");
+          if (item) {
+            clearSessionRun(message.sessionId);
+            setStreamingStatus("idle");
+            setMessagesState((ms) =>
+              ms.map((m) =>
+                m.role === "assistant" && m.isStreaming
+                  ? { ...m, isStreaming: false, failed: true, phase: "done" }
+                  : m,
+              ),
+            );
+          } else if (runStageBySessionRef.current.get(message.sessionId) === "compacting") {
+            clearSessionRun(message.sessionId);
+            setStreamingStatus("idle");
+          }
         }
-        if (
-          item &&
-          message.success &&
-          (message.data as { disposition?: string } | undefined)?.disposition === "handled"
-        )
-          setStreamingStatus("idle");
+        if (item && message.success) {
+          const disposition = (message.data as { disposition?: string } | undefined)?.disposition;
+          const curStage = runStageBySessionRef.current.get(message.sessionId);
+          if (disposition === "handled") {
+            if (curStage === "connecting" || curStage === "starting" || !curStage) {
+              setMessagesState((ms) => {
+                const hasLiveAssistant = ms.some((m) => m.role === "assistant" && m.isStreaming);
+                if (!hasLiveAssistant) {
+                  clearSessionRun(message.sessionId);
+                  setStreamingStatus("idle");
+                }
+                return ms;
+              });
+            }
+          } else if (curStage === "connecting" || curStage === "starting") {
+            setSessionRun(message.sessionId, "waiting", true);
+          }
+        }
         if (item)
           setMessagesState((ms) =>
             ms.map((m) =>
@@ -733,28 +828,58 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (message.sessionId !== activeSessionId) return;
         setWidgets(message.widgets);
         setStatusItems(message.statusMap);
-        if (message.isStreaming && message.partialAssistant) {
-          const partial = message.partialAssistant as {
-            text?: string;
-            thinking?: string;
-            content?: Array<{ type: string; text?: string; thinking?: string }>;
-          };
+        const hasPendingPrompt = Array.from(pending.current.values()).some(
+          (item) => item.sessionId === message.sessionId && item.bubble.delivery === "pending",
+        );
+        if (message.isStreaming) {
           const tools = Object.values(message.activeTools).filter(
             (v): v is ReturnType<typeof emptyReply>["tools"][number] =>
               !!v && typeof v === "object" && "toolCallId" in v,
           );
-          const reply = emptyReply();
-          reply.text = partial.text ?? partial.content?.map((c) => c.text ?? "").join("") ?? "";
-          reply.thinking = partial.thinking ?? partial.content?.map((c) => c.thinking ?? "").join("") ?? "";
-          reply.tools = tools;
-          reply.phase = tools.length ? "tools" : reply.text ? "answering" : "thinking";
-          setMessagesState((ms) => [...ms.filter((m) => m.role !== "assistant" || !m.isStreaming), reply]);
+          const hasRunningTool = tools.some((t) => t.status === "running");
+          if (message.partialAssistant) {
+            const partial = message.partialAssistant as {
+              text?: string;
+              thinking?: string;
+              content?: Array<{ type: string; text?: string; thinking?: string }>;
+            };
+            const reply = emptyReply();
+            reply.text = partial.text ?? partial.content?.map((c) => c.text ?? "").join("") ?? "";
+            reply.thinking = partial.thinking ?? partial.content?.map((c) => c.thinking ?? "").join("") ?? "";
+            reply.tools = tools;
+            reply.phase = hasRunningTool
+              ? "tools"
+              : reply.text
+                ? "answering"
+                : reply.thinking
+                  ? "thinking"
+                  : "thinking";
+            setMessagesState((ms) => [...ms.filter((m) => m.role !== "assistant" || !m.isStreaming), reply]);
+            setSessionRun(
+              message.sessionId,
+              hasRunningTool ? "tools" : reply.text ? "answering" : reply.thinking ? "thinking" : "waiting",
+              true,
+            );
+          } else {
+            setMessagesState((ms) => ms.filter((m) => m.role !== "assistant" || !m.isStreaming));
+            setSessionRun(message.sessionId, hasRunningTool ? "tools" : "waiting", true);
+          }
+        } else if (!hasPendingPrompt) {
+          setMessagesState((ms) =>
+            ms.map((m) =>
+              m.role === "assistant" && m.isStreaming ? { ...m, isStreaming: false, phase: "done" } : m,
+            ),
+          );
+          if (message.status === "compacting") setSessionRun(message.sessionId, "compacting", true);
+          else if (message.status === "starting") setSessionRun(message.sessionId, "starting", true);
+          else clearSessionRun(message.sessionId);
         }
         if (message.model && typeof message.model === "object" && "id" in message.model)
           setActiveModelId(String(message.model.id));
         // The connection effect already hydrates history for both snapshot and replay.
         setQueue(mergeQueueState(message.queue.steering, message.queue.followUp));
-        setStreamingStatus(message.isStreaming ? "running" : message.status);
+        if (message.isStreaming) setStreamingStatus("running");
+        else if (!hasPendingPrompt) setStreamingStatus(message.status);
         if (message.thinkingLevel && !latestLevel.current.has(message.sessionId))
           setActiveThinkingLevel(message.thinkingLevel);
         return;
@@ -762,7 +887,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (message.type === "rpcEvent") {
         if (message.sessionId !== activeSessionId) return;
         const event = message.event as Record<string, unknown>;
-        if (event.type === "compaction_end") void refreshActiveHistory(message.sessionId);
+        if (event.type === "compaction_end") {
+          clearSessionRun(message.sessionId);
+          void refreshActiveHistory(message.sessionId);
+        }
+        if (event.type === "agent_start") {
+          const cur = runStageBySessionRef.current.get(message.sessionId);
+          if (!cur || cur === "connecting" || cur === "starting") {
+            setSessionRun(message.sessionId, "waiting", true);
+          }
+          return;
+        }
         if (event.type === "queue_update") {
           const steering = (event.steering as string[] | undefined) ?? [];
           const followUp = (event.followUp as string[] | undefined) ?? [];
@@ -772,10 +907,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (event.type === "message_start") {
           const m = event.message as { role?: string; model?: string; provider?: string; content?: unknown };
           if (m?.role === "assistant") {
+            for (const [key, item] of pending.current) {
+              if (item.sessionId === message.sessionId && item.bubble.delivery === "pending") {
+                pending.current.delete(key);
+                clearPending(message.sessionId, key);
+              }
+            }
             const reply = emptyReply();
             reply.model = m.model ?? null;
             reply.provider = m.provider ?? null;
             setMessagesState((ms) => [...ms, reply]);
+            setSessionRun(message.sessionId, "waiting", true);
           }
           if (m?.role === "user") {
             const text =
@@ -804,16 +946,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return;
         }
         if (event.type === "message_end" && (event.message as { role?: string })?.role === "assistant") {
-          const toolTurn = (event.message as { stopReason?: string }).stopReason === "toolUse";
+          const stopReason = (event.message as { stopReason?: string }).stopReason;
+          const toolTurn = stopReason === "toolUse";
+          const abortedTurn = stopReason === "aborted";
           setMessagesState((ms) =>
             ms.map((m, i) =>
               m.role === "assistant" && m.isStreaming
                 ? toolTurn && i === ms.length - 1
                   ? { ...m, phase: "tools" }
-                  : { ...m, phase: "done", isStreaming: false }
+                  : { ...m, phase: abortedTurn ? "aborted" : "done", isStreaming: false }
                 : m,
             ),
           );
+          if (!toolTurn) clearSessionRun(message.sessionId);
           return;
         }
         if (event.type === "extension_ui_request") {
@@ -876,6 +1021,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const toolName = typeof event.toolName === "string" ? event.toolName : "tool";
           const args = (event.args as Record<string, unknown> | undefined) ?? {};
           if (!toolCallId) return;
+          setSessionRun(message.sessionId, "tools", true);
           setMessagesState((prev) => {
             let idx = -1;
             for (let i = prev.length - 1; i >= 0; i -= 1) {
@@ -917,6 +1063,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : "";
           const partial = typeof event.partial === "string" ? event.partial : resultText(event.partialResult);
           if (!toolCallId) return;
+          setSessionRun(message.sessionId, "tools", true);
           setMessagesState((prev) => {
             let idx = -1;
             for (let i = prev.length - 1; i >= 0; i -= 1) {
@@ -943,6 +1090,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const isError = Boolean(event.isError);
           const durationMs = typeof event.durationMs === "number" ? event.durationMs : null;
           if (!toolCallId) return;
+          setSessionRun(message.sessionId, "tools", true);
           setMessagesState((prev) => {
             let idx = -1;
             for (let i = prev.length - 1; i >= 0; i -= 1) {
@@ -967,12 +1115,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
             };
             const copy = prev.slice();
             copy[idx] = { ...current, tools: nextTools };
+            const stillRunning = nextTools.some((t) => t.status === "running");
+            if (!stillRunning) setSessionRun(message.sessionId, "waiting", true);
             return copy;
           });
           return;
         }
         if (event.type === "agent_settled") {
+          for (const [key, item] of pending.current) {
+            if (item.sessionId === message.sessionId && item.bubble.delivery === "pending") {
+              pending.current.delete(key);
+              clearPending(message.sessionId, key);
+            }
+          }
+          clearSessionRun(message.sessionId);
           setStreamingStatus("idle");
+          setMessagesState((ms) =>
+            ms.map((m) =>
+              m.role === "assistant" && m.isStreaming ? { ...m, isStreaming: false, phase: "done" } : m,
+            ),
+          );
           void refreshActiveHistory(message.sessionId);
           return;
         }
@@ -982,6 +1144,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const text = message.error.message;
         if (text && text !== "连接已恢复") {
           pushToast(text, message.error.code === "WORKER_LIMIT_REACHED" ? "err" : "warn");
+          const errSessionId = activeSessionId;
+          if (errSessionId && errSessionId === activeSessionId) {
+            const hasActiveRun =
+              runStageBySessionRef.current.has(errSessionId) ||
+              Array.from(pending.current.values()).some(
+                (item) => item.sessionId === errSessionId && item.bubble.delivery === "pending",
+              );
+            if (hasActiveRun) {
+              clearSessionRun(errSessionId);
+              setStreamingStatus("idle");
+              setMessagesState((ms) =>
+                ms.map((m) =>
+                  m.role === "assistant" && m.isStreaming
+                    ? { ...m, isStreaming: false, failed: true, phase: "done" }
+                    : m,
+                ),
+              );
+            }
+          }
         }
       }
     });
@@ -989,7 +1170,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cancelAnimationFrame(frame);
       unsubscribe();
     };
-  }, [transport, activeSessionId, pushToast]);
+  }, [transport, activeSessionId, pushToast, setSessionRun, clearSessionRun]);
 
   /* ------------------------------ 会话操作 ------------------------------ */
 
@@ -1248,9 +1429,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       window.dispatchEvent(new CustomEvent("pi:outgoing", { detail: sessionId }));
       if (!retry && text.trim() === "/compact") {
+        setSessionRun(sessionId, "compacting", true);
         transport.send({ type: "compact", requestId, sessionId });
         setComposerText("");
 
+        return;
+      }
+
+      if (streamingStatus === "compacting") {
+        pushToast("正在压缩上下文，请稍候", "warn");
         return;
       }
 
@@ -1291,9 +1478,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
       pending.current.set(requestId, { sessionId, bubble, baseline: messages.length });
       setMessagesState((ms) => [
-        ...ms.filter((m) => m.role !== "user" || !m.delivery || m.text !== text),
+        ...ms.filter(
+          (m) => m.role !== "user" || !m.delivery || m.text !== text || m.images.length !== images.length,
+        ),
         bubble,
       ]);
+      setSessionRun(sessionId, "connecting", true);
       setStreamingStatus("running");
       transport.send({
         type: "prompt",
@@ -1305,15 +1495,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...(behavior && behavior !== "retry" ? { streamingBehavior: behavior } : {}),
       });
     },
-    [transport, activeSession, streamingStatus, pushToast, connectionState, messages, composerAttachments],
+    [
+      transport,
+      activeSession,
+      streamingStatus,
+      pushToast,
+      connectionState,
+      messages,
+      composerAttachments,
+      setSessionRun,
+    ],
   );
 
   const stopGeneration = useCallback(async () => {
     if (!transport || !activeSession) return;
     const sessionId = activeSession.id;
+    if (runStageBySessionRef.current.get(sessionId) === "stopping") return;
+    setSessionRun(sessionId, "stopping", true);
     transport.send({ type: "abort", requestId: nextRequestId(), sessionId });
-    pushToast("已请求停止");
-  }, [transport, activeSession, pushToast]);
+    pushToast("正在请求停止");
+  }, [transport, activeSession, pushToast, setSessionRun]);
 
   const clearQueue = useCallback(async () => {
     if (!transport || !activeSession) return;
@@ -1325,8 +1526,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const compactContext = useCallback(async () => {
     if (!transport || !activeSession) return;
     const sessionId = activeSession.id;
+    setSessionRun(sessionId, "compacting", true);
     transport.send({ type: "compact", requestId: nextRequestId(), sessionId });
-  }, [transport, activeSession, pushToast, refreshActiveHistory]);
+  }, [transport, activeSession, setSessionRun]);
 
   const setModel = useCallback(
     async (providerId: string, modelId: string) => {
@@ -1599,6 +1801,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleProcess,
       setProcessOpen,
       streamingStatus,
+      runStage,
+      runStartedAt,
       activeThinkingLevel,
       activeModelId,
 
@@ -1687,6 +1891,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleProcess,
       setProcessOpen,
       streamingStatus,
+      runStage,
+      runStartedAt,
       activeThinkingLevel,
       activeModelId,
       widgets,

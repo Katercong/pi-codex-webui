@@ -19,7 +19,7 @@ export function EmptyState({ onOpenModelManager }: EmptyStateProps) {
         </h2>
         <p className="chat-empty-desc">
           {hasProviders
-            ? "输入任务描述，使用 @ 引用工作区文件，或输入 / 调用扩展命令。"
+            ? "输入任务开始对话，支持 @ 引用文件与 / 命令。"
             : "请先添加模型与 Provider，配置完成后即可开始对话与代码协作。"}
         </p>
 

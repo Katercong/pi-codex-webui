@@ -24,9 +24,17 @@
   height: var(--topbar-h);
   padding: 0 12px 0 14px;
   border-bottom: 1px solid var(--line);
-  background: var(--bg-main);
+  background: var(--bg-header-glass);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   flex-shrink: 0;
   min-width: 0;
+  z-index: 10;
+  transition: box-shadow 180ms var(--ease-out), border-color 180ms var(--ease-out);
+}
+
+.chat-pane[data-scrolled="true"] .chat-header {
+  box-shadow: var(--shadow-header);
 }
 
 .chat-header-left {
@@ -239,7 +247,7 @@
   padding: 6px 10px 6px 7px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--line);
-  background: var(--bg-surface);
+  background: var(--bg-elevated);
   color: var(--ink-1);
   text-align: left;
   transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
@@ -260,7 +268,7 @@
   border-radius: 5px;
   background: var(--bg-subtle);
   border: 1px solid var(--line);
-  font-size: 10px;
+  font-size: var(--text-micro);
   font-weight: 700;
   color: var(--ink-2);
   flex-shrink: 0;
@@ -284,7 +292,7 @@
 }
 
 .user-file-meta {
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: var(--ink-3);
 }
 
@@ -347,7 +355,78 @@
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 0;
+}
+
+.chat-thread > .msg-row + .msg-row {
+  margin-top: 28px;
+}
+
+.chat-thread > .msg-row.is-user + .msg-row.is-assistant {
+  margin-top: 14px;
+}
+
+.chat-thread > .msg-row + .run-status-row {
+  margin-top: 14px;
+}
+
+.run-status-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  align-self: flex-start;
+  padding: 2px 2px;
+  font-size: var(--text-ui);
+  color: var(--ink-2);
+  transition: opacity 160ms var(--ease-out);
+}
+
+.run-status-row[data-subtle="true"] {
+  font-size: var(--text-num);
+  opacity: 0.85;
+}
+
+.run-status-label {
+  white-space: nowrap;
+}
+
+.run-timer {
+  font-size: var(--text-num);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.process-target {
+  min-width: 0;
+  max-width: min(360px, 46vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-num);
+  color: var(--ink-3);
+}
+
+.process-timer {
+  margin-left: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .run-status-row {
+    animation: status-row-in 160ms var(--ease-out);
+  }
+}
+
+@keyframes status-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .scroll-bottom-btn {
@@ -361,7 +440,7 @@
   padding: 0 11px;
   border-radius: 99px;
   border: 1px solid var(--line-strong);
-  background: var(--bg-surface);
+  background: var(--bg-elevated);
   box-shadow: var(--shadow-pane);
   color: var(--ink-1);
   font-size: var(--text-ui);
@@ -434,14 +513,32 @@
 }
 
 .user-bubble {
-  padding: 11px 15px;
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--line);
+  padding: 11px 16px;
+  border-radius: 16px 16px 4px 16px;
   background: var(--bg-user-bubble);
   color: var(--ink-1);
   font-size: var(--text-body);
   line-height: 1.6;
   word-break: break-word;
+}
+
+.user-delivery-retry {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 8px;
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--status-err);
+  background: var(--status-err-soft);
+  color: var(--status-err);
+  font-size: var(--text-num);
+  font-weight: 500;
+  transition: background-color 140ms var(--ease-out), opacity 140ms var(--ease-out);
+}
+
+.user-delivery-retry:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .user-text {
@@ -576,8 +673,8 @@
 
 /* 强化 shell.css 中过程面板的曲线变量 */
 .process-body {
-  transition: grid-template-rows 260ms var(--ease-out), opacity 220ms var(--ease-out),
-    margin-top 260ms var(--ease-out);
+  transition: grid-template-rows 200ms var(--ease-out), opacity 200ms var(--ease-out),
+    margin-top 200ms var(--ease-out);
 }
 
 .tool-body-wrap {

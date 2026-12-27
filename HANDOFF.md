@@ -1,4 +1,4 @@
-# v0.3.0 开发交接
+# v0.3.1 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -14,6 +14,12 @@
 
 ## 近期更新记录
 
+- **对话等待状态机、流光动效与双主题视觉体验升级（v0.3.1）**：
+  - 在 `AppProvider` 新增按会话持久化的 8 态运行阶段（`connecting` / `starting` / `waiting` / `thinking` / `tools` / `answering` / `stopping` / `compacting`）与轮次起始时间，修复冷启动 `starting` 被隐藏、`thinking=off` 误闪「思考中」、多轮工具间隙停留旧状态、`threadSnapshot` 缺少 `partialAssistant` 时无占位、`stopping` 缺少中间态防重复点击与 `error` 事件不清理残留流式态等边界问题。
+  - 新增 `RunStatusRow` 组件在对话流尾部无缝展示真实阶段小字与同行紧凑耗时（如 `6s`、`1m 12s`，全局唯一 `[role="timer"]`，切会话不归零）；顶栏 `ChatHeader` 瘦身为纯连接状态，消除移动端发送时顶栏宽度跳变。
+  - 折叠态 `ProcessPanel` 直接露出当前工具目标并内联运行耗时；`EmptyState` 在已配置模型时文案瘦身；桌面端流式态停止按钮固定最右侧；移动端切换插话/排队增加 Toast 提示与发送按钮 `data-mode` 视觉区分，修复小屏/键盘弹出时展开输入高度计算并按需保留右内边距，补全粗指针 44px 触控热区；上下文环点击压缩增加确认提示。
+  - 升级明暗双主题与动效主次：浅色引入 `--bg-elevated` 消除白底白卡、暗色拉开侧栏与主区明度差并提升 `--ink-3` 对比度，统一 `--effort-fill` 与 `--status-running` 蓝色，新增 `--text-micro: 11px`；输入框流光调整为单主弧柔光（`4.2s`）并与聚焦环分离，状态文字扫光调整为 `2.4s` 并修复 hover 与 `prefers-reduced-motion` 实色兜底；统一 2px 旋圈（`1.1s`）与 `200ms` 面板展开曲线，顶栏增加轻量毛玻璃与滚动微影，对话流调整为同轮紧（`14px`）、跨轮松（`28px`）节奏，用户气泡改为柔底微指向圆角。
+  - 扩充 `test/browser-stream.mjs` 覆盖等待状态机全链路、320px 顶栏零跳宽、`reducedMotion` 实色兜底、工具折叠目标与异常清理断言。
 - **多格式本地文件上传与文档解析系统依赖（方案 A）**：
   - 后端新增零外部依赖流式上传服务 `src/server/uploads-service.ts` 与 `/api/uploads` 系列路由（单文件上限 `50 MB`），落盘至 `~/.pi/agent/uploads/<sessionId>/` 不污染工作区 Git 状态，含文件名安全净化、路径越界与符号链接拦截、`413` 超限清理、SVG/HTML `sandbox` CSP 及删除会话同步清理。
   - 前端适配多格式文件选择、拖拽与粘贴（单次最多 `10` 个附件），支持 XHR 上传进度、失败重试、移除即删，普通图片（`<= 10 MB` 且模型支持图像输入）保留多模态直传通道；发送后消息气泡将上传文件渲染为可点击卡片，可在右侧抽屉预览或下载。

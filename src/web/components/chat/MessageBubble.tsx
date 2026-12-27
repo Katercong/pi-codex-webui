@@ -211,10 +211,10 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
             </div>
           )}
           {bodyText && <div className="user-text">{renderedText}</div>}
-          {message.delivery === "pending" && <small>发送中…</small>}
           {message.delivery && message.delivery !== "pending" && (
             <button
               type="button"
+              className="user-delivery-retry"
               disabled={streamingStatus === "running" || streamingStatus === "compacting"}
               onClick={() => {
                 if (

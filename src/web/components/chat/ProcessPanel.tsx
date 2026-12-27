@@ -7,6 +7,7 @@ import type { AssistantMessage, ToolExecutionItem } from "@shared/index";
 import { usePacedText } from "./usePacedText";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { AgentImageCard } from "./AgentImageCard";
+import { ElapsedTimer } from "./RunStatusRow";
 import { processKeyFor, useApp } from "../../state/AppProvider";
 import { IconAborted, IconCheck, IconChevronRight, IconProcessChevron } from "../ui/Icons";
 
@@ -117,34 +118,47 @@ export const ProcessPanel = memo(function ProcessPanel({
   preamble,
   onOpenDiff,
 }: ProcessPanelProps) {
-  const { processUi, toggleProcess } = useApp();
+  const { processUi, toggleProcess, runStage, runStartedAt } = useApp();
   const [openTools, setOpenTools] = useState<Record<string, boolean>>({});
   const key = processKeyFor(sessionId, turn === undefined ? message.id : "turn-" + turn);
   const isOpen = processUi[key]?.open ?? false;
   const parts = [...steps, message];
   const tools = parts.flatMap((part) => part.tools);
+  const hasThinking = parts.some((part) => part.thinking.length > 0);
+  const hasPreamble = Boolean(preamble && message.text.length > 0);
   const active = tools.find((tool) => tool.status === "running");
+  const activeTarget = active ? getToolTarget(active) : "";
   const aborted = message.phase === "aborted" || tools.some((tool) => tool.status === "aborted");
   const errors = tools.filter((tool) => tool.isError || tool.status === "error").length;
   const processRunning =
-    !aborted && (preamble || Boolean(active) || message.phase === "thinking" || message.phase === "tools");
-  if (!processRunning && !tools.length && !parts.some((part) => part.thinking)) return null;
+    !aborted &&
+    message.isStreaming &&
+    (hasPreamble ||
+      Boolean(active) ||
+      (hasThinking && message.phase === "thinking") ||
+      (tools.length > 0 && message.phase === "tools"));
+  if (!processRunning && !tools.length && !hasThinking && !hasPreamble) return null;
   const completed = tools.filter((tool) => tool.status !== "running").length;
   const progressText = processRunning && tools.length ? `${completed}/${tools.length}` : "";
   const duration = parts.reduce((sum, part) => sum + (part.thinkingDurationMs ?? 0), 0);
+  const showActiveTarget = processRunning && Boolean(active) && Boolean(activeTarget) && runStage !== "stopping";
   const statusText = aborted
     ? "过程已中止"
-    : active
-      ? "正在" + getToolVerb(active.toolName)
-      : processRunning
-        ? tools.length
-          ? "正在处理"
-          : "正在思考"
-        : tools.length
-          ? `已调用 ${tools.length} 次工具`
-          : duration
-            ? `已思考 ${(duration / 1000).toFixed(1)} 秒`
-            : "思考已完成";
+    : processRunning && runStage === "stopping"
+      ? "正在停止…"
+      : active
+        ? "正在" + getToolVerb(active.toolName)
+        : processRunning
+          ? tools.length
+            ? "等待模型响应…"
+            : hasThinking
+              ? "思考中…"
+              : "等待模型响应…"
+          : tools.length
+            ? `已调用 ${tools.length} 次工具`
+            : duration
+              ? `已思考 ${(duration / 1000).toFixed(1)} 秒`
+              : "思考已完成";
   const toggleToolRow = (id: string, open: boolean) => setOpenTools((prev) => ({ ...prev, [id]: !open }));
 
   return (
@@ -170,8 +184,14 @@ export const ProcessPanel = memo(function ProcessPanel({
           )}
         </span>
         <span className={`process-label${processRunning ? " shimmer-text" : ""}`}>{statusText}</span>
+        {showActiveTarget && (
+          <span className="process-target mono" title={activeTarget}>
+            {activeTarget}
+          </span>
+        )}
         {errors > 0 && <span className="process-errors">{errors} 项失败</span>}
         <span className="process-progress tnum">{progressText}</span>
+        {processRunning && <ElapsedTimer startedAt={runStartedAt} className="process-timer" />}
         <IconProcessChevron className="process-chev" />
       </button>
 

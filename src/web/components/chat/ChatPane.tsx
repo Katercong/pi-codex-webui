@@ -9,6 +9,7 @@ import { IconChevronDown } from "../ui/Icons";
 import { ChatHeader } from "./ChatHeader";
 import { EmptyState } from "./EmptyState";
 import { MessageBubble } from "./MessageBubble";
+import { RunStatusRow } from "./RunStatusRow";
 
 export interface ChatPaneProps {
   onOpenModelManager: () => void;
@@ -45,7 +46,8 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
     activeSessionId,
     messages,
     pendingUi,
-    reconnectBanner,
+    streamingStatus,
+    runStage,
     setSelectedChangePath,
     setDrawerTab,
     setDrawerOpen,
@@ -56,6 +58,7 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
   const restored = useRef(false);
   const disclosureTimer = useRef<number | undefined>(undefined);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [scrolled, setScrolled] = useState(false);
   const [unread, setUnread] = useState(false);
   const lastReply = useRef("");
   const key = "reading." + activeSessionId;
@@ -71,7 +74,9 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
   }, [key]);
   const handleScroll = () => {
     const el = scrollRef.current;
-    if (!el || !restored.current || !messages.length) return;
+    if (!el) return;
+    setScrolled(el.scrollTop > 4);
+    if (!restored.current || !messages.length) return;
     const near = el.scrollHeight - el.clientHeight - el.scrollTop <= NEAR_BOTTOM_PX;
     following.current = near;
     setShowScrollBottom(!near);
@@ -98,6 +103,7 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
     following.current = true;
     lastReply.current = "";
     setShowScrollBottom(false);
+    setScrolled(false);
     setUnread(false);
     const outgoing = (e: Event) => {
       if ((e as CustomEvent).detail === activeSessionId) scrollToBottom();
@@ -163,9 +169,27 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
 
   const rows = useMemo(() => conversationRows(messages), [messages]);
   const firstUi = pendingUi[0] ?? null;
+  const busy = streamingStatus === "running" || streamingStatus === "compacting" || runStage !== null;
+  const lastRow = rows.at(-1);
+  const lastRowShowsProcessTimer = useMemo(() => {
+    if (!lastRow || lastRow.message.role !== "assistant" || !lastRow.message.isStreaming) return false;
+    const msg = lastRow.message;
+    const parts = [...(lastRow.steps ?? []), msg];
+    const tools = parts.flatMap((part) => part.tools);
+    const hasThinking = parts.some((part) => part.thinking.length > 0);
+    const hasRunningTool = tools.some((tool) => tool.status === "running");
+    const aborted = msg.phase === "aborted" || tools.some((tool) => tool.status === "aborted");
+    if (aborted) return false;
+    return (
+      hasRunningTool ||
+      (hasThinking && msg.phase === "thinking") ||
+      (tools.length > 0 && msg.phase === "tools")
+    );
+  }, [lastRow]);
+  const showRunStatusRow = busy && !lastRowShowsProcessTimer;
 
   return (
-    <section className="chat-pane" aria-label="主对话区">
+    <section className="chat-pane" data-scrolled={scrolled ? "true" : "false"} aria-label="主对话区">
       <ChatHeader />
 
       {bannerSlot}
@@ -200,7 +224,7 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
             disclosureTimer.current = window.setTimeout(handleScroll, 300);
           }}
         >
-          {messages.length === 0 ? (
+          {messages.length === 0 && !showRunStatusRow ? (
             <EmptyState onOpenModelManager={onOpenModelManager} />
           ) : (
             <div className="chat-thread">
@@ -214,6 +238,7 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
                   onOpenDiff={handleOpenDiff}
                 />
               ))}
+              {showRunStatusRow && <RunStatusRow />}
             </div>
           )}
         </div>
