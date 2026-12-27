@@ -503,8 +503,14 @@ export type ServerWsMessage =
 ### 模型探测
 POST /api/models/probe 无 modelId 时只检查目录。带 modelId 时发送可能收费的短对话，必须收到非空模型文本才视为推理成功。服务端只向已保存的对应地址附加已存密钥。配置变化后回收空闲进程，繁忙进程完成后再回收。
 
-### 扩展管理
-GET /api/extensions?cwd=... 读取项目配置，省略 cwd 时读取个人配置。POST /api/extensions/prepare 解析来源与范围，返回有效期两分钟的单次 ticket；用户确认后 POST /api/extensions/apply 只接受该 ticket。两个请求均需要 X-Webui-Action: confirm。项目需先在 pi 中信任，凭据只填写环境变量名。npm 和 Git 使用固定版本或提交，本地来源引用路径。斜杠菜单通过 getCommands 查询当前运行进程。
+### 扩展管理与项目信任
+`GET /api/trust?cwd=...` 读取指定工作区的项目信任状态（`{ cwd, trusted, decision, inherited }`），继承自上级目录的决定会标记 `inherited: true`。`POST /api/trust`（需 `X-Webui-Action: confirm`）接收 `{ cwd, trusted: boolean | null }` 并原子写入 `trust.json`（键按字典序排列），同时触发空闲 Worker 回收。
+
+`GET /api/extensions?cwd=...` 读取项目配置，省略 `cwd` 时读取个人配置。条目可选携带 `source`（脱敏后的原始来源字符串）。`POST /api/extensions/prepare` 解析来源与范围，返回有效期两分钟的单次 `ticket`；用户确认后 `POST /api/extensions/apply` 只接受该 `ticket`。两个请求均需要 `X-Webui-Action: confirm`。
+
+当项目尚未信任时，`POST /api/extensions/prepare` 返回 HTTP `403` 及结构化详情 `{ details: { reason: "untrusted", cwd } }`，前端据此弹出信任选项面板，支持信任并自动继续原操作或保留表单草稿切换至个人全局。
+
+`ResourceChange.action` 支持 `install` / `rename` / `remove` / `enable` / `disable` / `check`。扩展/技能的自定义名称保存在 `settings.json` 顶层 `webuiPackageNames` 映射中（保持 `packages` 原始字符串条目不被 `pi` 标记为 filtered），留空恢复默认来源名称；MCP 服务通过重命名 `mcpServers` 键实现改名并保留启用状态。Git 来源解析支持规范化 `https://github.com/owner/repo`、`.git`、尾部 `/`、`/tree/<ref>`、`/commit/<sha>` 与 `git:` 格式，解析带注记标签时优先解引用 `^{}` 提交哈希。更新已停用包时会同步刷新 `webuiDisabled` 中的来源版本。凭据只填写环境变量名，npm 和 Git 使用固定版本或提交，本地来源引用路径。斜杠菜单通过 `getCommands` 查询当前运行进程。
 
 ### 定时任务
 SQLite 版本 2 保存每次执行、权限与独立会话。POST /api/schedules 新建或按 id 编辑，writable 默认 false，开启需重新确认和 X-Webui-Action: confirm。日历按北京时间计算，runAt 为带时区时间，存储使用 UTC。每两秒检查，单次迟到超过 30 秒记为错过，周期按当前时间重算且不并发重入。旧版任务升级时暂停，需复核后开启。只读任务限制 pi 内置工具并关闭项目扩展、MCP、技能等，不提供操作系统级文件隔离。执行超时 15 分钟。

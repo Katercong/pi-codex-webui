@@ -1,0 +1,121 @@
+// Self-contained isolated browser E2E for plugin project trust & global/project rename flows.
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createWebUiServer } from "../dist/src/server/server.js";
+
+const staticDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist/web");
+
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || "playwright-core");
+const pkgSrc = "git:github.com/Katercong/pi-gemini-purge@78258d7da18918e9f636a3ab988456db2b58cfe2";
+
+const browser = await chromium.launch({ channel: "chrome" });
+try {
+  for (const width of [1440, 390]) {
+    const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), `pi-webui-plugins-${width}-`));
+    const agentDir = path.join(tempRoot, "agent");
+    const workspaceDir = path.join(tempRoot, "workspace");
+    await fs.mkdir(agentDir, { recursive: true });
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await fs.writeFile(path.join(agentDir, "settings.json"), JSON.stringify({ packages: [pkgSrc] }, null, 2));
+
+    const server = await createWebUiServer({ host: "127.0.0.1", port: 0, agentDir, staticDir });
+    const page = await browser.newPage({ viewport: { width, height: 844 } });
+    page.setDefaultTimeout(7000);
+    const errors = [];
+    let confirmAction = "accept";
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("dialog", (d) => (confirmAction === "accept" ? d.accept() : d.dismiss()));
+
+    try {
+      // Register workspace and create one session so PluginsModal has activeSession.cwd
+      const wsRes = await fetch(`${server.url}/api/workspaces`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: workspaceDir }),
+      });
+      assert.equal(wsRes.status, 201);
+      const realWs = (await wsRes.json()).path;
+
+      const btn = (name) => page.getByRole("button", { name, exact: true }).first();
+      await page.goto(server.url);
+      if (width === 390) await btn("展开侧栏").click();
+      await page.getByRole("button", { name: "在此目录新建会话" }).first().click();
+      await page.waitForTimeout(400);
+      if (width === 390) await btn("展开侧栏").click();
+      await page.getByRole("button", { name: "插件与扩展" }).first().click();
+      await page.locator(".modal-backdrop.open").waitFor();
+
+      // 1. Project scope initially shows untrusted status card
+      await page.getByText("当前项目尚未信任", { exact: true }).waitFor();
+
+      // 2. Trying to install on untrusted project pops Trust Options Panel; "改用个人全局" preserves draft
+      await page.getByRole("tab", { name: "MCP 服务", exact: true }).click();
+      await page.locator("#plugin-add-name").fill("demo-mcp");
+      await page.locator("#plugin-add-source").fill("https://example.invalid/mcp");
+      await btn("安装或更新").click();
+      await page.getByRole("alertdialog", { name: "项目信任确认" }).waitFor();
+      await btn("改用个人全局").click();
+      assert.equal(await page.locator("#plugin-add-name").inputValue(), "demo-mcp");
+      assert.equal(await page.locator("#plugin-add-source").inputValue(), "https://example.invalid/mcp");
+
+      // 3. Switch back to project scope, trigger Trust Options Panel, trust & proceed seamlessly
+      confirmAction = "accept";
+      await btn("当前项目").click();
+      await page.getByText("当前项目尚未信任", { exact: true }).waitFor();
+      await page.getByRole("tab", { name: "MCP 服务", exact: true }).click();
+      await page.locator("#plugin-add-name").fill("proj-mcp");
+      await page.locator("#plugin-add-source").fill("https://example.invalid/proj-mcp");
+      await btn("安装或更新").click();
+      await page.getByRole("alertdialog", { name: "项目信任确认" }).waitFor();
+      await btn("信任当前项目并继续").click();
+      await page.getByText("当前项目已信任", { exact: true }).waitFor();
+      await page.getByText("proj-mcp", { exact: true }).first().waitFor();
+      const trustJson = JSON.parse(await fs.readFile(path.join(agentDir, "trust.json"), "utf8"));
+      assert.equal(trustJson[realWs], true);
+
+      // 4. Rename the installed project MCP server
+      await page.locator(".plugin-entry").filter({ hasText: "proj-mcp" }).getByRole("button", { name: "编辑" }).click();
+      assert.equal(await page.locator("#plugin-add-name").evaluate((el) => el.readOnly), false);
+      await page.locator("#plugin-add-name").fill("proj-mcp-renamed");
+      await btn("保存名称").click();
+      await page.getByText("proj-mcp-renamed", { exact: true }).first().waitFor();
+      const mcpJson = JSON.parse(await fs.readFile(path.join(realWs, ".pi", "mcp.json"), "utf8"));
+      assert.ok(Object.hasOwn(mcpJson.mcpServers, "proj-mcp-renamed"));
+      assert.equal(Object.hasOwn(mcpJson.mcpServers, "proj-mcp"), false);
+
+      // 5. Switch to global scope, rename git extension (empty source), verify persistence & clean settings.json
+      await btn("个人全局").click();
+      await page.locator(".plugin-entry").filter({ hasText: pkgSrc }).getByRole("button", { name: "编辑" }).click();
+      assert.equal(await page.locator("#plugin-add-name").evaluate((el) => el.readOnly), false);
+      await page.locator("#plugin-add-name").fill("pi-gemini-purge");
+      await btn("保存名称").click();
+      await page.getByText("pi-gemini-purge", { exact: true }).first().waitFor();
+      await page.locator(".plugin-entry .ov-row-meta", { hasText: pkgSrc }).waitFor();
+
+      const settingsJson = JSON.parse(await fs.readFile(path.join(agentDir, "settings.json"), "utf8"));
+      assert.equal(typeof settingsJson.packages[0], "string");
+      assert.equal(settingsJson.packages[0], pkgSrc);
+      assert.equal(settingsJson.webuiPackageNames[pkgSrc], "pi-gemini-purge");
+
+      // Reopen modal and confirm global custom name persists
+      await btn("关闭").click();
+      await page.waitForTimeout(250);
+      if (width === 390 && (await btn("展开侧栏").isVisible())) await btn("展开侧栏").click();
+      await page.getByRole("button", { name: "插件与扩展" }).first().click();
+      await btn("个人全局").click();
+      await page.getByText("pi-gemini-purge", { exact: true }).first().waitFor();
+
+      assert.deepEqual(errors, []);
+      console.log(width, "plugins pass");
+    } finally {
+      await page.close();
+      await server.close();
+      await fs.rm(tempRoot, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+} finally {
+  await browser.close();
+}

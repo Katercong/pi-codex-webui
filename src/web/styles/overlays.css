@@ -691,6 +691,35 @@
 }
 
 /* 长列表的编辑区随对应行展开，操作栏留在滚动容器外。 */
+.ov-trust-card,
+.ov-trust-panel {
+  border-color: var(--status-warn);
+  background: var(--status-warn-soft);
+}
+
+.ov-trust-summary {
+  flex-wrap: wrap;
+}
+
+.ov-trust-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.ov-trust-actions {
+  justify-content: flex-start;
+}
+
+.ov-trust-panel .ov-row-meta,
+.ov-trust-card .ov-row-meta,
+.ov-trust-info .ov-row-meta {
+  overflow-wrap: anywhere;
+}
+
 .modal-foot, .modal-head { flex-shrink: 0; }
 .modal-body { overscroll-behavior: contain; }
 .modal-body > .ov-stack { flex-shrink: 0; }

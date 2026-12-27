@@ -2,12 +2,18 @@
 
 本文件约束 `pi-codex-webui` 仓库内所有开发协作行为。架构与接口契约以 [SPEC.md](./SPEC.md) 为唯一真值源，视觉验收使用真实服务。
 
-## 1. 阶段性自动推送规范（强制协作规则）
+## 1. 阶段性验证、文档与双端同步规范（强制协作规则）
 
-每完成一个阶段性目标并通过本地验证，必须自动执行以下收尾动作，确认工作区干净后再进入下一阶段：
+每完成一个阶段性修复或功能更新，必须按顺序完成以下全部收尾动作，确认工作区干净后再进入下一阶段：
 
-1. 本地验证：`pnpm typecheck`、`pnpm build` 以及该阶段对应的自测（单测 / 浏览器端到端自测），全部通过。
-2. 提交推送：
+1. **本地验证（隔离测试，禁用高价线上模型）**：
+   - 运行 `pnpm typecheck`、`pnpm build`、`pnpm test`，确认全部通过。
+   - 涉及前端交互、浮层、流式展示或移动端时，在独立临时目录和回环模拟环境下运行对应浏览器回归脚本（如 `node test/browser-plugins.mjs`、`node test/browser-lists.mjs`、`node test/browser-focus.mjs`、`node test/browser-markdown.mjs`、`node test/browser-stream.mjs`、`node test/browser-mobile.mjs`）。
+   - 未经明确要求，禁止在测试中调用 Neon 或其他线上付费模型，也禁止向生产服务发送测试写请求。
+2. **同步更新仓库文档**：
+   - 将本阶段修复内容、新增交互与验证方式同步更新至 [README.md](./README.md)、[HANDOFF.md](./HANDOFF.md)；若涉及接口、数据结构或协议契约变更，必须同步更新 [SPEC.md](./SPEC.md)。
+   - 公开仓库文档严禁写入私有 IP、SSH 配置、密钥、会话正文、备份路径或生产凭据。
+3. **提交并推送到远端 GitHub 仓库**：
 
    ```bash
    git add -A
@@ -15,8 +21,11 @@
    git push origin main
    ```
 
-3. 提交信息使用 Conventional Commits（`feat:` / `fix:` / `chore:` / `docs:` / `refactor:` / `test:`），如 `feat: add shared contract types and vite scaffold`。
-4. 推送后确认工作区干净（`git status` 无未提交变更）再进入下一阶段。
+   - 提交信息使用 Conventional Commits（`feat:` / `fix:` / `chore:` / `docs:` / `refactor:` / `test:`），如 `fix: add project trust prompt panel and plugin renaming`。
+   - 推送后确认 `git status` 无未提交变更，且本地 `HEAD` 与远端 `origin/main` 一致。
+4. **同步部署 VPS 与更新本机交接文档**：
+   - 全量阶段验收通过且远端推送完成后，将对应 Git 修订产物同步部署至目标 VPS 服务目录（先确认无活动任务和待确认交互，备份回滚覆盖文件，核对包校验值、静态资源、健康接口以及既有配置和会话文件哈希前后一致）。
+   - 部署核验完成后，同步更新仓库外本机私有交接文档中的当前修订号、运行路径、回滚指令与本阶段更新记录。
 
 ## 2. 核心开发红线
 

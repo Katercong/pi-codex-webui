@@ -26,12 +26,28 @@ import type {
 import type {
   ExtensionItem,
   ExtensionUiRequest,
+  ProjectTrustStatus,
   ScheduledTask,
   SessionHistoryResponse,
   SessionSummary,
   WorkspaceSummary,
 } from "@shared/index";
 import type { ConnectionState, SystemMetrics } from "@shared/index";
+
+/** 带 HTTP 状态码与结构化详情的 API 请求错误。 */
+export class ApiRequestError extends Error {
+  readonly code?: string;
+  readonly status?: number;
+  readonly details?: Record<string, unknown>;
+
+  constructor(message: string, options?: { code?: string; status?: number; details?: Record<string, unknown> }) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.code = options?.code;
+    this.status = options?.status;
+    this.details = options?.details;
+  }
+}
 
 /* -------------------------------------------------------------------------- */
 /* 传输接口                                                                    */
@@ -127,6 +143,10 @@ export interface CodexTransport {
 
   /** 扩展 / MCP / 技能 条目列表。 */
   listExtensions(cwd?: string): Promise<ExtensionItem[]>;
+  /** 查询项目信任状态。 */
+  getProjectTrust(cwd: string): Promise<ProjectTrustStatus>;
+  /** 更新项目信任状态（true 信任，false 不信任，null 清除）。 */
+  setProjectTrust(cwd: string, trusted: boolean | null): Promise<ProjectTrustStatus>;
   manage<T>(path: string, data: unknown): Promise<T>;
 
   /** 定时任务列表。 */

@@ -1288,6 +1288,28 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
 
     /* ------------------------------ 插件与定时任务 ------------------------------ */
 
+    if (method === "GET" && pathname === "/api/trust") {
+      const cwd = url.searchParams.get("cwd");
+      if (!cwd) throw new ServerApiError("BAD_REQUEST", "缺少 cwd 参数", 400);
+      sendJson(res, 200, await resources.getTrust(cwd));
+      return;
+    }
+    if (method === "POST" && pathname === "/api/trust") {
+      if (req.headers["x-webui-action"] !== "confirm")
+        throw new ServerApiError("BAD_REQUEST", "缺少确认", 400);
+      const body = await readJsonBody<{ cwd?: unknown; trusted?: unknown }>(req);
+      if (typeof body.cwd !== "string" || !body.cwd.trim()) {
+        throw new ServerApiError("BAD_REQUEST", "缺少 cwd 参数", 400);
+      }
+      if (body.trusted !== true && body.trusted !== false && body.trusted !== null) {
+        throw new ServerApiError("BAD_REQUEST", "trusted 必须为布尔值或 null", 400);
+      }
+      const state = await resources.setTrust(body.cwd, body.trusted);
+      await reloadIdle();
+      sendJson(res, 200, state);
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/extensions") {
       sendJson(res, 200, await resources.list(url.searchParams.get("cwd") || undefined));
       return;

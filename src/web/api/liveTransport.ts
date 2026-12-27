@@ -22,6 +22,7 @@ import type {
   HealthResponse,
   ProbeProviderRequest,
   ProbeProviderResponse,
+  ProjectTrustStatus,
   ProviderUpsertRequest,
   ProvidersResponse,
   RenameSessionRequest,
@@ -33,7 +34,7 @@ import type {
   SystemMetrics,
   WorkspaceSummary,
 } from "@shared/index";
-import type { CodexTransport } from "./transport";
+import { ApiRequestError, type CodexTransport } from "./transport";
 
 const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 15_000;
@@ -267,13 +268,23 @@ export class LiveTransport implements CodexTransport {
     });
     if (!response.ok) {
       let message = `请求失败 (${response.status})`;
+      let code: string | undefined;
+      let details: Record<string, unknown> | undefined;
       try {
-        const body = (await response.json()) as { message?: string; code?: string };
+        const body = (await response.json()) as {
+          message?: string;
+          code?: string;
+          details?: Record<string, unknown>;
+        };
         if (body?.message) message = body.message;
+        if (typeof body?.code === "string") code = body.code;
+        if (body?.details && typeof body.details === "object" && !Array.isArray(body.details)) {
+          details = body.details;
+        }
       } catch {
         /* 忽略解析错误 */
       }
-      throw new Error(message);
+      throw new ApiRequestError(message, { code, status: response.status, details });
     }
     if (response.status === 204) return undefined as T;
     return (await response.json()) as T;
@@ -480,6 +491,18 @@ export class LiveTransport implements CodexTransport {
   }
   listExtensions(cwd?: string): Promise<ExtensionItem[]> {
     return this.request<ExtensionItem[]>("/api/extensions" + this.qs({ cwd }));
+  }
+
+  getProjectTrust(cwd: string): Promise<ProjectTrustStatus> {
+    return this.request<ProjectTrustStatus>("/api/trust" + this.qs({ cwd }));
+  }
+
+  setProjectTrust(cwd: string, trusted: boolean | null): Promise<ProjectTrustStatus> {
+    return this.request<ProjectTrustStatus>("/api/trust", {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify({ cwd, trusted }),
+    });
   }
 
   listSchedules(): Promise<ScheduledTask[]> {

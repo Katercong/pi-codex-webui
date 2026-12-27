@@ -198,8 +198,17 @@ export interface ExtensionItem {
   id: string;
   group: ExtensionItemGroup;
   name: string;
+  source?: string;
   description: string;
   enabled: boolean;
+}
+
+/** 项目信任状态。 */
+export interface ProjectTrustStatus {
+  cwd: string;
+  trusted: boolean;
+  decision: boolean | null;
+  inherited: boolean;
 }
 
 /** 定时任务调度频率（零 Cron 术语）。 */
@@ -242,7 +251,7 @@ export interface WorkspaceFileHint {
 export interface ResourceChange {
   cwd?: string;
   group: ExtensionItemGroup;
-  action: "install" | "remove" | "enable" | "disable" | "check";
+  action: "install" | "rename" | "remove" | "enable" | "disable" | "check";
   name: string;
   id?: string;
   source: string;

@@ -636,4 +636,117 @@ describe("HTTP & WebSocket Server", () => {
       await server.close();
     }
   });
+
+  it("handles GET/POST /api/trust, structured untrusted prepare 403, and extension rename over HTTP", async () => {
+    const agentDir = await makeTempDir("pi-webui-trust-agent-");
+    const workspaceDir = await makeTempDir("pi-webui-trust-ws-");
+    const pkgSrc = "git:github.com/Katercong/pi-gemini-purge@78258d7da18918e9f636a3ab988456db2b58cfe2";
+    await fs.writeFile(path.join(agentDir, "settings.json"), JSON.stringify({ packages: [pkgSrc] }));
+    const server = await createWebUiServer({ host: "127.0.0.1", port: 0, agentDir });
+    try {
+      const wsRes = await fetch(`${server.url}/api/workspaces`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: workspaceDir }),
+      });
+      assert.equal(wsRes.status, 201);
+      const realWs = ((await wsRes.json()) as WorkspaceSummary).path;
+
+      // Initially untrusted
+      const getUntrusted = await fetch(`${server.url}/api/trust?cwd=${encodeURIComponent(realWs)}`);
+      assert.equal(getUntrusted.status, 200);
+      assert.deepEqual(await getUntrusted.json(), {
+        cwd: realWs,
+        trusted: false,
+        decision: null,
+        inherited: false,
+      });
+
+      // Prepare on untrusted project returns 403 with details.reason === "untrusted"
+      const prepUntrusted = await fetch(`${server.url}/api/extensions/prepare`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Webui-Action": "confirm" },
+        body: JSON.stringify({
+          cwd: realWs,
+          group: "mcp",
+          action: "install",
+          name: "demo",
+          source: "https://example.invalid/mcp",
+        }),
+      });
+      assert.equal(prepUntrusted.status, 403);
+      const untrustedErr = (await prepUntrusted.json()) as {
+        message: string;
+        details?: { reason?: string; cwd?: string };
+      };
+      assert.equal(untrustedErr.details?.reason, "untrusted");
+      assert.equal(untrustedErr.details?.cwd, realWs);
+
+      // POST /api/trust requires X-Webui-Action: confirm
+      const missingConfirm = await fetch(`${server.url}/api/trust`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: realWs, trusted: true }),
+      });
+      assert.equal(missingConfirm.status, 400);
+
+      // Trust the project
+      const trustOk = await fetch(`${server.url}/api/trust`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Webui-Action": "confirm" },
+        body: JSON.stringify({ cwd: realWs, trusted: true }),
+      });
+      assert.equal(trustOk.status, 200);
+      assert.equal(((await trustOk.json()) as { trusted: boolean }).trusted, true);
+
+      // Now prepare succeeds
+      const prepOk = await fetch(`${server.url}/api/extensions/prepare`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Webui-Action": "confirm" },
+        body: JSON.stringify({
+          cwd: realWs,
+          group: "mcp",
+          action: "install",
+          name: "demo",
+          source: "https://example.invalid/mcp",
+        }),
+      });
+      assert.equal(prepOk.status, 200);
+
+      // Global extension rename over HTTP
+      const globalList = (await (await fetch(`${server.url}/api/extensions`)).json()) as Array<{
+        id: string;
+        name: string;
+        source?: string;
+      }>;
+      assert.equal(globalList[0]?.name, pkgSrc);
+      const renamePrep = await fetch(`${server.url}/api/extensions/prepare`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Webui-Action": "confirm" },
+        body: JSON.stringify({
+          group: "ext",
+          action: "rename",
+          id: globalList[0]!.id,
+          name: "pi-gemini-purge",
+          source: "",
+        }),
+      });
+      assert.equal(renamePrep.status, 200);
+      const { ticket } = (await renamePrep.json()) as { ticket: string };
+      const renameApply = await fetch(`${server.url}/api/extensions/apply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Webui-Action": "confirm" },
+        body: JSON.stringify({ ticket }),
+      });
+      assert.equal(renameApply.status, 200);
+      const afterList = (await (await fetch(`${server.url}/api/extensions`)).json()) as Array<{
+        name: string;
+        source?: string;
+      }>;
+      assert.equal(afterList[0]?.name, "pi-gemini-purge");
+      assert.equal(afterList[0]?.source, pkgSrc);
+    } finally {
+      await server.close();
+    }
+  });
 });

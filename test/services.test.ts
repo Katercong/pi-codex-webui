@@ -708,3 +708,203 @@ it("unregisters a workspace without touching its chat files", async () => {
     db.close();
   }
 });
+
+it("normalizes GitHub and Git package URLs and rejects invalid inputs", async () => {
+  const { normalizeGitInput } = await import("../src/server/resources.js");
+  assert.deepEqual(normalizeGitInput("https://github.com/Katercong/pi-gemini-purge"), {
+    repo: "github.com/Katercong/pi-gemini-purge",
+    ref: "HEAD",
+  });
+  assert.deepEqual(normalizeGitInput("https://github.com/Katercong/pi-gemini-purge/"), {
+    repo: "github.com/Katercong/pi-gemini-purge",
+    ref: "HEAD",
+  });
+  assert.deepEqual(normalizeGitInput("https://github.com/Katercong/pi-gemini-purge.git"), {
+    repo: "github.com/Katercong/pi-gemini-purge",
+    ref: "HEAD",
+  });
+  assert.deepEqual(normalizeGitInput("https://github.com/Katercong/pi-gemini-purge/tree/main"), {
+    repo: "github.com/Katercong/pi-gemini-purge",
+    ref: "main",
+  });
+  const sha = "78258d7da18918e9f636a3ab988456db2b58cfe2";
+  assert.deepEqual(
+    normalizeGitInput(`https://github.com/Katercong/pi-gemini-purge/commit/${sha.toUpperCase()}`),
+    { repo: "github.com/Katercong/pi-gemini-purge", ref: sha },
+  );
+  assert.deepEqual(normalizeGitInput(`git:github.com/Katercong/pi-gemini-purge@${sha}`), {
+    repo: "github.com/Katercong/pi-gemini-purge",
+    ref: sha,
+  });
+  assert.deepEqual(normalizeGitInput("github.com/Katercong/pi-gemini-purge@v1.0.0"), {
+    repo: "github.com/Katercong/pi-gemini-purge",
+    ref: "v1.0.0",
+  });
+  assert.equal(normalizeGitInput("https://github.com/owner/../repo"), null);
+  assert.equal(normalizeGitInput("https://github.com/owner/repo@-bad"), null);
+  assert.equal(normalizeGitInput("https://user:pass@github.com/owner/repo"), null);
+  assert.equal(normalizeGitInput("not-a-git-url"), null);
+  assert.equal(normalizeGitInput("npm:@scope/pkg@1.2.3"), null);
+});
+
+it("manages project trust state including parent inheritance and structured untrusted error", async () => {
+  const { Resources } = await import("../src/server/resources.js");
+  const root = await fs.realpath(await makeTempDir("trust-state-"));
+  const parent = path.join(root, "parent");
+  const child = path.join(parent, "child");
+  await fs.mkdir(child, { recursive: true });
+  const guard = new PathGuard();
+  await guard.allowRoot(parent);
+  await guard.allowRoot(child);
+  const r = new Resources(root, guard);
+
+  assert.deepEqual(await r.getTrust(child), {
+    cwd: child,
+    trusted: false,
+    decision: null,
+    inherited: false,
+  });
+
+  await assert.rejects(
+    () =>
+      r.prepare({
+        action: "install",
+        group: "mcp",
+        name: "demo",
+        source: "https://example.invalid/mcp",
+        cwd: child,
+      }),
+    (err: unknown) =>
+      err instanceof ServerApiError &&
+      err.statusCode === 403 &&
+      err.details?.reason === "untrusted" &&
+      err.details?.cwd === child &&
+      /trust/.test(err.message),
+  );
+
+  // Trust parent -> child inherits
+  assert.deepEqual(await r.setTrust(parent, true), {
+    cwd: parent,
+    trusted: true,
+    decision: true,
+    inherited: false,
+  });
+  assert.deepEqual(await r.getTrust(child), {
+    cwd: child,
+    trusted: true,
+    decision: true,
+    inherited: true,
+  });
+
+  // Explicitly untrust child overrides parent
+  assert.deepEqual(await r.setTrust(child, false), {
+    cwd: child,
+    trusted: false,
+    decision: false,
+    inherited: false,
+  });
+
+  // Clear child decision (null) falls back to parent inheritance
+  assert.deepEqual(await r.setTrust(child, null), {
+    cwd: child,
+    trusted: true,
+    decision: true,
+    inherited: true,
+  });
+
+  const savedTrust = JSON.parse(await fs.readFile(path.join(root, "trust.json"), "utf8")) as Record<
+    string,
+    boolean
+  >;
+  assert.deepEqual(Object.keys(savedTrust), [parent]);
+
+  // Symlink .pi rejected
+  const symProject = path.join(root, "sym-project");
+  const outsidePi = path.join(root, "outside-pi");
+  await fs.mkdir(symProject);
+  await fs.mkdir(outsidePi);
+  await fs.symlink(outsidePi, path.join(symProject, ".pi"));
+  await guard.allowRoot(symProject);
+  await assert.rejects(() => r.setTrust(symProject, true), /符号链接/);
+});
+
+it("renames global git packages cleanly via webuiPackageNames and renames MCP servers", async () => {
+  const { Resources } = await import("../src/server/resources.js");
+  const root = await fs.realpath(await makeTempDir("rename-pkg-"));
+  const guard = new PathGuard();
+  const r = new Resources(root, guard);
+  const pkgSrc = "git:github.com/Katercong/pi-gemini-purge@78258d7da18918e9f636a3ab988456db2b58cfe2";
+  const settingsPath = path.join(root, "settings.json");
+  await fs.writeFile(settingsPath, JSON.stringify({ packages: [pkgSrc] }, null, 2));
+
+  const initial = await r.list();
+  assert.equal(initial.length, 1);
+  assert.equal(initial[0]!.name, pkgSrc);
+  assert.equal(initial[0]!.source, pkgSrc);
+
+  // Rename global package
+  const renamePreview = await r.prepare({
+    action: "rename",
+    group: "ext",
+    id: initial[0]!.id,
+    name: "  pi-gemini-purge  ",
+    source: "",
+  });
+  assert.equal(renamePreview.name, "pi-gemini-purge");
+  assert.equal(renamePreview.source, pkgSrc);
+  assert.equal(await r.apply(renamePreview.ticket), "名称已更新");
+
+  const afterRename = await r.list();
+  assert.equal(afterRename[0]!.name, "pi-gemini-purge");
+  assert.equal(afterRename[0]!.source, pkgSrc);
+  const rawSettings = JSON.parse(await fs.readFile(settingsPath, "utf8")) as Record<string, any>;
+  // Package entry stays a plain string so pi doesn't treat it as filtered
+  assert.equal(typeof rawSettings.packages[0], "string");
+  assert.equal(rawSettings.packages[0], pkgSrc);
+  assert.equal(rawSettings.webuiPackageNames[pkgSrc], "pi-gemini-purge");
+
+  // Clear custom name back to default
+  const clearPreview = await r.prepare({
+    action: "rename",
+    group: "ext",
+    id: afterRename[0]!.id,
+    name: "",
+    source: "",
+  });
+  await r.apply(clearPreview.ticket);
+  assert.equal((await r.list())[0]!.name, pkgSrc);
+  const clearedSettings = JSON.parse(await fs.readFile(settingsPath, "utf8")) as Record<string, any>;
+  assert.equal("webuiPackageNames" in clearedSettings, false);
+
+  // MCP rename + preserve enabled + collision check
+  const mcpPath = path.join(root, "mcp.json");
+  await fs.writeFile(
+    mcpPath,
+    JSON.stringify(
+      {
+        mcpServers: {
+          alpha: { url: "https://example.invalid/a", enabled: false },
+          beta: { url: "https://example.invalid/b", enabled: true },
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  await assert.rejects(
+    () => r.prepare({ action: "rename", group: "mcp", id: "mcp:alpha", name: "beta", source: "" }),
+    /已存在/,
+  );
+  const mcpRename = await r.prepare({
+    action: "rename",
+    group: "mcp",
+    id: "mcp:alpha",
+    name: "alpha-renamed",
+    source: "",
+  });
+  await r.apply(mcpRename.ticket);
+  const mcpAfter = (await r.list()).find((item) => item.id === "mcp:alpha-renamed");
+  assert.ok(mcpAfter);
+  assert.equal(mcpAfter.enabled, false);
+  assert.equal((await r.list()).some((item) => item.id === "mcp:alpha"), false);
+});
