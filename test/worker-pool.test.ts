@@ -148,6 +148,51 @@ describe("resolveTierPolicy", () => {
 describe("WorkerPool", () => {
   const pools: WorkerPool[] = [];
 
+  it("reserves starting slots without blocking other handshakes and ignores late state", { timeout: 5000 }, async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    let signal!: () => void;
+    const entered = new Promise<void>((resolve) => { signal = resolve; });
+    const clients = new Map<string, FakeRpcClient>();
+    const pool = new WorkerPool({
+      initialStateHandshake: true, maxWorkers: 2, reaperIntervalMs: 0,
+      clientFactory: ({ sessionId }) => {
+        const client = new FakeRpcClient(sessionId);
+        clients.set(sessionId, client);
+        if (sessionId === "s1") client.commandHandler = async (command) => {
+          if (command === "get_state") {
+            signal();
+            await blocked;
+          }
+          return { type: "response", command, success: true, data: { isStreaming: true } };
+        };
+        return client;
+      },
+    });
+    pools.push(pool);
+    const start = (id: string) => pool.ensureWorker(id, "/tmp", id, id);
+    const first = start("s1");
+    try {
+      await entered;
+      await start("s2");
+      clients.get("s2")!.emitRpcEvent({ type: "agent_start" });
+      assert.equal(pool.getWorkerStatus("s2"), "running");
+      await assert.rejects(start("s3"), { statusCode: 429, code: "WORKER_LIMIT_REACHED" });
+      assert.equal(pool.getWorkerStatus("s1"), "starting");
+      assert.equal(clients.get("s1")!.closedCount, 0);
+      await pool.stopWorker("s1");
+      const late: string[] = [];
+      for (const event of ["workerStateChanged", "metricsChanged"]) pool.on(event, () => late.push(event));
+      release();
+      await assert.rejects(first, { code: "INTERNAL_ERROR" });
+      assert.equal(pool.hasWorker("s1"), false);
+      assert.deepEqual(late, []);
+    } finally {
+      release();
+      await first.catch(() => undefined);
+    }
+  });
+
   function createTestPool(opts?: {
     maxWorkers?: number;
     idleTtlSec?: number;

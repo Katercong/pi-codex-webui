@@ -125,6 +125,19 @@ pi-codex-webui/
   - 若 `lastSeq` 缺失、过期（被驱逐）或首次订阅活跃会话：服务端下发完整 `threadSnapshot`，前端一次性原子覆盖当前运行态并继续消费后续 `seq` 事件。
 - 客户端按 `(sessionId, seq)` 去重，杜绝重连时文字重复追加或工具卡片错乱。
 
+### 3.5 交互式 Worker 参数与并发握手优化（v0.7.0）
+
+1. **交互式 Worker 工具与静态引导**：
+   - 服务端 `src/server/server.ts` 导出静态常量 `INTERACTIVE_TOOL_ADDITIONS = "+grep,+find,+ls"` 与 `INTERACTIVE_EFFICIENCY_PROMPT`（保持完全静态，避免破坏 Prompt KV Cache）。
+   - 导出 `buildInteractiveWorkerArgs(imageBudgetExtensionPath?: string): string[]`。交互式会话 Worker 启动参数自动附加 `--tools +grep,+find,+ls`、`--append-system-prompt <INTERACTIVE_EFFICIENCY_PROMPT>` 及可选 `-e image-budget-extension.js`；保留所有用户扩展与 MCP 工具；定时任务参数维持原样。
+2. **图片预算零图快路径与缓存友好淘汰**：
+   - `src/server/image-budget-core.ts` 新增 `hasInlineImages`（由 `src/server/image-budget-extension.ts` 在 `context` 钩子首部调用）：无内联图片轮次跳过配置读取与预算计算，仅在状态变化时调用 `setStatus("image-budget", ...)`。
+   - 新增 `readImageBudgetConfigCached(agentDir)`：按 `ino + mtimeMs + size` 缓存 `webui-image-budget.json`（含 `ENOENT` 缓存），避免每轮同步读盘；保留 `readImageBudgetConfigSync`。
+   - `applyImageBudget` 的非图片文本字节预留按 `128 KiB` 向上量化（`stats.nonImageBytes` 仍报精确值）；超预算时触发 `75%` 低水位批量淘汰滞回（固定/近期 `tier >= 2` 图片保留至 `budgetBytes`，旧 `tier < 2` 图片收紧至 `75%` 低水位）。
+3. **WorkerPool 并发握手**：
+   - `WorkerPoolOptions` 新增可选 `initialStateHandshake?: boolean`（默认 `!options.clientFactory`）。
+   - 将 `get_state` RPC 握手移出全局 `spawnMutex` 临界区，允许不同会话并发握手；前置 `startingPromises` 检查确保同会话并发调用等待握手完成；握手回包仅在 `workers.get(sessionId) === worker && !worker.stopping` 时写入状态。
+
 ---
 
 ## 4. `pi` v1.12.0 RPC 桥接规范与避坑约束

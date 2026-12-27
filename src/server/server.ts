@@ -51,7 +51,20 @@ import { WsHub, type WsConnection } from "./ws.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 5174;
-const DEFAULT_VERSION = "0.6.0";
+export const INTERACTIVE_TOOL_ADDITIONS = "+grep,+find,+ls";
+export const INTERACTIVE_EFFICIENCY_PROMPT =
+  "Prefer grep, find, ls, and read over bash for code search, directory listing, and file inspection. " +
+  "Batch independent read-only tool calls in parallel in the same turn instead of running one per turn. " +
+  "When using bash, combine related read-only checks or dependent shell steps (&& or ;) to minimize round-trips. " +
+  "Avoid re-reading unchanged files already present in the current conversation.";
+
+export function buildInteractiveWorkerArgs(imageBudgetExtensionPath?: string): string[] {
+  const args = ["--tools", INTERACTIVE_TOOL_ADDITIONS, "--append-system-prompt", INTERACTIVE_EFFICIENCY_PROMPT];
+  if (imageBudgetExtensionPath) args.push("-e", imageBudgetExtensionPath);
+  return args;
+}
+
+const DEFAULT_VERSION = "0.7.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -654,7 +667,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       throw new ServerApiError("NOT_FOUND", "会话不存在或缺少工作区路径", 404);
     }
     const cwd = await pathGuard.assertAllowedWorkspace(session.cwd);
-    const extraArgs = hasImageBudgetExtension ? ["-e", imageBudgetExtensionPath] : undefined;
+    const extraArgs = buildInteractiveWorkerArgs(hasImageBudgetExtension ? imageBudgetExtensionPath : undefined);
     const extraEnv = hasImageBudgetExtension
       ? { PI_WEBUI_AGENT_DIR: agentDir, PI_WEBUI_SESSION_ID: sessionId }
       : undefined;

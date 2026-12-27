@@ -83,6 +83,7 @@ export interface WorkerPoolOptions {
   idleTtlSec?: number;
   memoryTier?: MemoryTier;
   reaperIntervalMs?: number;
+  initialStateHandshake?: boolean;
   clientFactory?: (opts: { sessionId: string; cwd: string; filePath: string }) => PiRpcClientLike;
 }
 
@@ -278,17 +279,17 @@ export class WorkerPool extends EventEmitter {
       throw new WorkerPoolError("CONFLICT", 409, "WorkerPool has been disposed");
     }
 
+    const inFlight = this.startingPromises.get(sessionId);
+    if (inFlight) {
+      return inFlight;
+    }
+
     const existing = this.workers.get(sessionId);
     if (existing && !existing.stopping && existing.client.isAlive() && existing.status !== "error") {
       existing.lastActiveAt = Date.now();
       if (title) existing.title = title;
       if (cwd) existing.cwd = cwd;
       return;
-    }
-
-    const inFlight = this.startingPromises.get(sessionId);
-    if (inFlight) {
-      return inFlight;
     }
 
     const startPromise = this.enqueueSpawn(async () => {
@@ -301,7 +302,7 @@ export class WorkerPool extends EventEmitter {
         current.lastActiveAt = Date.now();
         if (title) current.title = title;
         if (cwd) current.cwd = cwd;
-        return;
+        return { alreadyReady: true } as const;
       }
 
       if (current) {
@@ -354,10 +355,16 @@ export class WorkerPool extends EventEmitter {
         throw err;
       }
 
-      if (!this.options.clientFactory && client.isAlive()) {
+      return { alreadyReady: false, worker, client } as const;
+    }).then(async (slot) => {
+      if (slot.alreadyReady) return;
+      const { worker, client } = slot;
+      const shouldHandshake = this.options.initialStateHandshake ?? !this.options.clientFactory;
+      if (shouldHandshake && client.isAlive()) {
         try {
           const stateRes = await client.sendCommand("get_state", undefined, 5_000);
-          if (stateRes.success && stateRes.data && typeof stateRes.data === "object") {
+          if (this.workers.get(sessionId) === worker && !worker.stopping &&
+              stateRes.success && stateRes.data && typeof stateRes.data === "object") {
             this.applyStateData(worker, stateRes.data as Record<string, unknown>);
           }
         } catch {

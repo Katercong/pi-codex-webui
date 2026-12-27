@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -41,6 +41,38 @@ export function readImageBudgetConfigSync(agentDir: string): PersistedImageBudge
   }
 }
 
+type ConfigEntry =
+  | { exists: false; config: PersistedImageBudget }
+  | { exists: true; ino: number; mtimeMs: number; size: number; config: PersistedImageBudget };
+const configCache = new Map<string, ConfigEntry>();
+
+export function readImageBudgetConfigCached(agentDir: string): PersistedImageBudget {
+  const file = configPath(agentDir);
+  const cached = configCache.get(agentDir);
+  let st;
+  try {
+    st = statSync(file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return defaults();
+    if (cached?.exists === false) return cached.config;
+    const config = defaults();
+    configCache.set(agentDir, { exists: false, config });
+    return config;
+  }
+  const { ino, mtimeMs, size } = st;
+  if (cached?.exists && cached.ino === ino && cached.mtimeMs === mtimeMs && cached.size === size) {
+    return cached.config;
+  }
+  try {
+    const config = parseConfig(readFileSync(file, "utf8"));
+    configCache.set(agentDir, { exists: true, ino, mtimeMs, size, config });
+    return config;
+  } catch {
+    configCache.delete(agentDir);
+    return defaults();
+  }
+}
+
 export async function readImageBudgetConfig(agentDir: string): Promise<PersistedImageBudget> {
   try {
     return parseConfig(await readFile(configPath(agentDir), "utf8"));
@@ -71,6 +103,22 @@ export async function writeImageBudgetConfig(
 export function getPinnedForSession(cfg: PersistedImageBudget, sessionId: string | undefined): Set<string> {
   const ids = sessionId && cfg.pinnedBySession?.[sessionId];
   return new Set(Array.isArray(ids) ? ids : []);
+}
+
+const externalImage = /^(?:\/|https?:\/\/)/i;
+const emptyDataUri = /^data:[^,]*;base64,$/i;
+
+export function hasInlineImages(messages: readonly Message[]): boolean {
+  for (const { role, content } of messages) {
+    if ((role !== "user" && role !== "toolResult") || !Array.isArray(content)) continue;
+    for (const block of content) {
+      if (block?.type !== "image") continue;
+      const data = block.data;
+      // Equivalent to checking rawData(data).length without slicing a large data URI.
+      if (typeof data === "string" && data.length && !externalImage.test(data) && !emptyDataUri.test(data)) return true;
+    }
+  }
+  return false;
 }
 
 function rawData(data: string): string {
@@ -178,7 +226,7 @@ function scan(messages: readonly Message[]) {
     content.forEach((block, blockIndex) => {
       if (block?.type !== "image" || typeof block.data !== "string") return;
       const sourcePath = user ? uploads[ordinal++] : toolSource;
-      if (!block.data || /^(?:\/|https?:\/\/)/i.test(block.data)) return;
+      if (!block.data || externalImage.test(block.data)) return;
       const raw = rawData(block.data);
       if (!raw) return;
       images.push({
@@ -250,7 +298,9 @@ export async function applyImageBudget<T extends Message>(
   const rawBudgetBytes = options.budgetMb * MB;
   const nonImageBytes = estimateNonImageBytes(messages);
   // 扣减文本/工具参数请求体余量，避免超长文本叠加图片意外撞上网关上限。
-  const budgetBytes = Math.max(512 * 1024, rawBudgetBytes - nonImageBytes);
+  const HEADROOM_STEP = 128 * 1024;
+  const reservedNonImageBytes = nonImageBytes > 0 ? Math.ceil(nonImageBytes / HEADROOM_STEP) * HEADROOM_STEP : 0;
+  const budgetBytes = Math.max(512 * 1024, rawBudgetBytes - reservedNonImageBytes);
   const originalBytes = images.reduce((n, img) => n + img.bytes, 0);
 
   function tier(img: Candidate) {
@@ -284,11 +334,13 @@ export async function applyImageBudget<T extends Message>(
   const active = images.filter((img) => !omitted.has(img));
   let keptBytes = active.reduce((n, img) => n + img.bytes, 0);
   if (keptBytes > budgetBytes) {
+    const targetBytes = Math.max(512 * 1024, Math.floor(budgetBytes * 0.75));
     active.sort((a, b) => tier(b) - tier(a) || Number(b.user) - Number(a.user)
       || b.msgIndex - a.msgIndex || b.blockIndex - a.blockIndex);
     keptBytes = 0;
     for (const img of active) {
-      if (keptBytes + img.bytes <= budgetBytes) keptBytes += img.bytes;
+      const limit = tier(img) >= 2 ? budgetBytes : targetBytes;
+      if (keptBytes + img.bytes <= limit) keptBytes += img.bytes;
       else omitted.add(img);
     }
     if (!keptBytes && active.length && active[0].bytes <= Math.floor(budgetBytes * 1.25)) {

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
-  applyImageBudget, formatImageBudgetStatus, getPinnedForSession, readImageBudgetConfigSync,
+  applyImageBudget, formatImageBudgetStatus, getPinnedForSession, hasInlineImages, readImageBudgetConfigCached,
   type ImageCompressor, type ImageCompressResult,
 } from "./image-budget-core.js";
 
@@ -94,20 +94,34 @@ const defaultCompressor: ImageCompressor = async (base64, mimeType, { maxDim }) 
 };
 
 export default function registerWebUiImageBudget(pi: PiExtensionApi) {
+  let lastStatus = "";
   pi.on("context", async (event, ctx) => {
+    if (!hasInlineImages(event.messages)) {
+      if (lastStatus !== "") {
+        try {
+          ctx?.ui?.setStatus?.("image-budget", "");
+        } catch {}
+        lastStatus = "";
+      }
+      return undefined;
+    }
     const agentDir = process.env.PI_WEBUI_AGENT_DIR;
     if (!agentDir) return undefined;
     const sessionId = process.env.PI_WEBUI_SESSION_ID;
-    const cfg = readImageBudgetConfigSync(agentDir);
+    const cfg = readImageBudgetConfigCached(agentDir);
     const result = await applyImageBudget(event.messages, {
       budgetMb: cfg.budgetMb,
       pinnedIds: getPinnedForSession(cfg, sessionId),
       compressImage: defaultCompressor,
       cache,
     });
-    try {
-      ctx?.ui?.setStatus?.("image-budget", formatImageBudgetStatus(result.stats));
-    } catch {}
+    const nextStatus = formatImageBudgetStatus(result.stats);
+    if (nextStatus !== lastStatus) {
+      try {
+        ctx?.ui?.setStatus?.("image-budget", nextStatus);
+      } catch {}
+      lastStatus = nextStatus;
+    }
     return result.changed ? { messages: result.messages } : undefined;
   });
 }

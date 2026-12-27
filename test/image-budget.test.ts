@@ -8,11 +8,14 @@ import {
   applyImageBudget,
   formatImageBudgetStatus,
   imageHash,
+  hasInlineImages,
+  readImageBudgetConfigCached,
   readImageBudgetConfig,
   writeImageBudgetConfig,
 } from "../src/server/image-budget-core.js";
+import registerWebUiImageBudget from "../src/server/image-budget-extension.js";
 import { checkPiAvailability, PiRpcClient } from "../src/server/rpc-client.js";
-import { createWebUiServer } from "../src/server/server.js";
+import { buildInteractiveWorkerArgs, createWebUiServer, INTERACTIVE_EFFICIENCY_PROMPT } from "../src/server/server.js";
 import { readSessionHistory, readSessionImage } from "../src/server/session-reader.js";
 
 const tempDirs: string[] = [];
@@ -37,6 +40,85 @@ after(async () => {
 });
 
 describe("Image budget core", () => {
+  it("builds stable interactive arguments with an optional extension", () => {
+    const args = ["--tools", "+grep,+find,+ls", "--append-system-prompt", INTERACTIVE_EFFICIENCY_PROMPT];
+    assert.match(INTERACTIVE_EFFICIENCY_PROMPT, /parallel in the same turn/);
+    assert.deepEqual(buildInteractiveWorkerArgs(), args);
+    assert.deepEqual(buildInteractiveWorkerArgs("a b.js"), [...args, "-e", "a b.js"]);
+  });
+
+  it("caches missing and unchanged configs and observes atomic replacement and deletion", async () => {
+    const dir = await makeTempDir("pi-img-cache-");
+    const read = () => readImageBudgetConfigCached(dir);
+    const missing = read();
+    assert.equal(missing.budgetMb, 4);
+    assert.equal(read(), missing);
+    await writeImageBudgetConfig(dir, { budgetMb: 2 });
+    const first = read();
+    assert.equal(first.budgetMb, 2);
+    assert.equal(read(), first);
+    await writeImageBudgetConfig(dir, { budgetMb: 8 });
+    assert.equal(read().budgetMb, 8);
+    await fs.unlink(path.join(dir, "webui-image-budget.json"));
+    assert.equal(read().budgetMb, 4);
+  });
+
+  it("detects only inline user and tool images", () => {
+    assert.equal(hasInlineImages([{ role: "user", content: "text" }]), false);
+    const image = (data: unknown) => ({ type: "image", data });
+    const content = [null, ...["", 42, "/local", "HTTPS://host", "http://host", "data:image/png;base64,"].map(image)];
+    assert.equal(hasInlineImages([{ role: "user", content }]), false);
+    for (const role of ["user", "toolResult", "assistant"]) {
+      assert.equal(hasInlineImages([{ role, content: [...content, image("YQ==")] }]), role !== "assistant");
+    }
+  });
+
+  it("deduplicates image status per extension and clears it once on text-only turns", async () => {
+    const dir = await makeTempDir("pi-img-status-");
+    const previous = process.env.PI_WEBUI_AGENT_DIR;
+    process.env.PI_WEBUI_AGENT_DIR = dir;
+    try {
+      const statuses: string[] = [];
+      const ctx = { ui: { setStatus: (_key: string, value: string) => statuses.push(value) } };
+      const image = { messages: [{ role: "user", content: [fakeImage("small", 100)] }] };
+      const text = { messages: [{ role: "user", content: "hello" }] };
+      type Api = Parameters<typeof registerWebUiImageBudget>[0];
+      let handle!: Parameters<Api["on"]>[1];
+      registerWebUiImageBudget({ on: (_, handler) => { handle = handler; } });
+      for (const event of [text, image, image, text, text]) {
+        assert.equal(await handle(event, ctx), undefined);
+      }
+      assert.deepEqual(statuses, ["带图 1 张 · 约 0.0 MB", ""]);
+    } finally {
+      if (previous === undefined) delete process.env.PI_WEBUI_AGENT_DIR;
+      else process.env.PI_WEBUI_AGENT_DIR = previous;
+    }
+  });
+
+  it("reserves whole 128 KiB buckets while reporting exact text bytes", async () => {
+    const step = 128 * 1024;
+    for (const n of [0, 1, step - 1, step, step + 1]) {
+      const { stats } = await applyImageBudget([{ role: "user", content: "x".repeat(n) }], { budgetMb: 2 });
+      assert.equal(stats.nonImageBytes, n);
+      assert.equal(stats.budgetBytes, (16 - Math.ceil(n / step)) * step);
+    }
+  });
+
+  it("trims old images to 75% only on overflow and allows pins and recent images above it", async () => {
+    const unit = 256 * 1024;
+    const pin = fakeImage("pin", 3 * unit);
+    const old = fakeImage("old", unit);
+    for (const recent of [2, 3, 4]) {
+      const { stats } = await applyImageBudget([
+        { role: "user", content: [pin, old, old, old] },
+        { role: "user", content: [] },
+        { role: "user", content: [fakeImage("recent", recent * unit)] },
+      ], { budgetMb: 2, pinnedIds: new Set([imageHash(pin.data)]) });
+      assert.equal(stats.keptBytes, (recent === 2 ? 8 : 3 + recent) * unit);
+      assert.equal(stats.omittedImages, recent === 2 ? 0 : 3);
+    }
+  });
+
   it("persists budget config atomically and defaults to 4 MB", async () => {
     const agentDir = await makeTempDir("pi-img-cfg-");
     const def = await readImageBudgetConfig(agentDir);
@@ -292,7 +374,7 @@ describe("Lazy history images & HTTP image-budget endpoints", () => {
     const client = new PiRpcClient({
       cwd: root,
       noSession: true,
-      extraArgs: ["-e", extPath, "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-context-files"],
+      extraArgs: [...buildInteractiveWorkerArgs(extPath), "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-context-files"],
       extraEnv: { PI_WEBUI_AGENT_DIR: root, PI_WEBUI_SESSION_ID: "test-s1" },
     });
     try {
