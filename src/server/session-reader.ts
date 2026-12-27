@@ -76,43 +76,243 @@ export function encodeCwdDirName(cwd: string): string {
   return `--${sanitized || "root"}--`;
 }
 
-function splitJsonlLines(buf: Buffer): string[] {
-  const text = buf.toString("utf8");
-  const rawLines = text.split("\n");
-  const lines: string[] = [];
-  for (let i = 0; i < rawLines.length; i += 1) {
-    let line = rawLines[i]!;
-    if (line.endsWith("\r")) {
-      line = line.slice(0, -1);
-    }
-    if (i === 0 && line.charCodeAt(0) === 0xfeff) {
-      line = line.slice(1);
-    }
-    if (line.length > 0) {
-      lines.push(line);
-    }
-  }
-  return lines;
+const MAX_CACHE_ENTRIES = 24;
+const MAX_CACHE_BYTES = 16 * 1024 * 1024;
+interface ParsedSessionFileCache {
+  filePath: string;
+  dev: number;
+  ino: number;
+  mtimeMs: number;
+  size: number;
+  completeOffset: number;
+  completeRecordCount: number;
+  tailSignature: Buffer;
+  records: RawRecord[];
+  recordRanges: { offset: number; length: number }[];
+  hasStrippedImages: boolean;
+  activeHeader: RawRecord | null;
+  activeBranchIndices: number[];
+  indexEntry: SessionIndexEntry | null;
+  lazyHistory: { fallbackSessionId: string | undefined; response: SessionHistoryResponse } | null;
+  approxBytes: number;
+}
+const cache = new Map<string, ParsedSessionFileCache>();
+const loading = new Map<string, Promise<ParsedSessionFileCache>>();
+const stats = { cacheHits: 0, incrementalReads: 0, fullReads: 0, imageTargetedReads: 0 };
+let totalBytes = 0;
+function removeCached(key: string) {
+  totalBytes -= cache.get(key)?.approxBytes ?? 0;
+  cache.delete(key);
 }
 
-function parseJsonlRecords(buf: Buffer): RawRecord[] {
-  const lines = splitJsonlLines(buf);
+export function invalidateSessionFileCache(filePath: string) {
+  const key = path.resolve(filePath);
+  removeCached(key);
+  for (const k of loading.keys()) if (k.startsWith(key + "\0")) loading.delete(k);
+}
+
+export function clearSessionFileCache() {
+  cache.clear();
+  loading.clear();
+  totalBytes = 0;
+  Object.assign(stats, { cacheHits: 0, incrementalReads: 0, fullReads: 0, imageTargetedReads: 0 });
+}
+
+export function getSessionFileCacheStats() {
+  return { entries: cache.size, approxBytes: totalBytes, ...stats };
+}
+
+function retain(entry: ParsedSessionFileCache, extra = 0) {
+  removeCached(entry.filePath);
+  entry.approxBytes += extra;
+  cache.set(entry.filePath, entry);
+  totalBytes += entry.approxBytes;
+  while (cache.size > MAX_CACHE_ENTRIES || totalBytes > MAX_CACHE_BYTES)
+    removeCached(cache.keys().next().value!);
+}
+
+function parseJsonlBufferChunk(buf: Buffer, baseOffset: number, isStartOfFile: boolean, strip = false) {
   const records: RawRecord[] = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    if (!line.trim()) {
-      continue;
-    }
-    try {
-      const parsed: unknown = JSON.parse(line);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        records.push(parsed as RawRecord);
+  const recordRanges: ParsedSessionFileCache["recordRanges"] = [];
+  let completeOffset = baseOffset,
+    completeRecordCount = 0;
+  for (let pos = 0; pos < buf.length;) {
+    const lf = buf.indexOf(0x0a, pos);
+    let lineStart = pos,
+      lineEnd = lf < 0 ? buf.length : lf;
+    if (buf[lineEnd - 1] === 13) lineEnd--;
+    if (isStartOfFile && lineStart === 0 && buf[0] === 239 && buf[1] === 187 && buf[2] === 191)
+      lineStart += 3;
+    const line = buf.toString("utf8", lineStart, lineEnd);
+    if (line.trim()) {
+      try {
+        const rec: unknown = JSON.parse(line);
+        if (rec && typeof rec === "object" && !Array.isArray(rec)) {
+          if (strip) stripImages(rec);
+          records.push(rec as RawRecord);
+          recordRanges.push({ offset: baseOffset + lineStart, length: lineEnd - lineStart });
+        }
+      } catch {
+        /* Ignore malformed or partially flushed lines. */
       }
-    } catch {
-      // Tolerates malformed or partially flushed trailing JSONL lines.
+    }
+    if (lf < 0) break;
+    pos = lf + 1;
+    completeOffset = baseOffset + pos;
+    completeRecordCount = records.length;
+  }
+  return { records, recordRanges, completeOffset, completeRecordCount };
+}
+
+function parseJsonlRecords(buf: Buffer) {
+  return parseJsonlBufferChunk(buf, 0, true).records;
+}
+
+// Keep estimates out of the records themselves so projections see only native fields.
+const recordSizes = new WeakMap<object, { bytes: number; stripped: boolean }>();
+function stripImages(record: object) {
+  let stripped = false;
+  let bytes = 256;
+  const stack: object[] = [record];
+  while (stack.length) {
+    const block = stack.pop()! as RawRecord;
+    if (
+      block.type === "image" &&
+      typeof block.mimeType === "string" &&
+      typeof block.data === "string" &&
+      block.data
+    ) {
+      block.data = "";
+      stripped = true;
+    }
+    bytes += 64;
+    for (const value of Object.values(block)) {
+      bytes += 32;
+      if (typeof value === "string") bytes += value.length * 2;
+      else if (value && typeof value === "object") stack.push(value);
     }
   }
-  return records;
+  recordSizes.set(record, { bytes, stripped });
+}
+
+async function readRange(
+  filePath: string,
+  offset: number,
+  length: number,
+  expected?: ParsedSessionFileCache,
+) {
+  const fh = await fs.open(filePath, "r");
+  try {
+    if (expected && !sameFile(expected, await fh.stat())) throw new Error("Session changed");
+    const buf = Buffer.allocUnsafe(length);
+    for (let pos = 0; pos < length;) {
+      const { bytesRead } = await fh.read(buf, pos, length - pos, offset + pos);
+      if (!bytesRead) throw new Error("Short session read");
+      pos += bytesRead;
+    }
+    return buf;
+  } finally {
+    await fh.close();
+  }
+}
+type FileStamp = Pick<ParsedSessionFileCache, "dev" | "ino" | "mtimeMs" | "size">;
+function sameFile(a: FileStamp, b: FileStamp) {
+  return a.dev === b.dev && a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.size === b.size;
+}
+
+async function parseFile(
+  filePath: string,
+  stamp: FileStamp,
+  old?: ParsedSessionFileCache,
+): Promise<ParsedSessionFileCache> {
+  let buf: Buffer | undefined,
+    start = 0,
+    skip = 0;
+  if (old && stamp.dev === old.dev && stamp.ino === old.ino && stamp.size > old.size) {
+    const verifyStart = old.completeOffset - old.tailSignature.length;
+    const candidate = await readRange(filePath, verifyStart, stamp.size - verifyStart);
+    if (candidate.subarray(0, old.tailSignature.length).equals(old.tailSignature)) {
+      buf = candidate;
+      start = verifyStart;
+      skip = old.tailSignature.length;
+      stats.incrementalReads++;
+    }
+  }
+  // Copy the complete prefix so concurrent readers keep a consistent snapshot.
+  const count = buf ? old!.completeRecordCount : 0;
+  if (!buf) {
+    buf = await fs.readFile(filePath);
+    stats.fullReads++;
+  }
+  const chunk = parseJsonlBufferChunk(buf.subarray(skip), start + skip, start + skip === 0, true);
+  const records = count ? old!.records.slice(0, count).concat(chunk.records) : chunk.records;
+  const recordRanges = count
+    ? old!.recordRanges.slice(0, count).concat(chunk.recordRanges)
+    : chunk.recordRanges;
+  const end = chunk.completeOffset - start;
+  const { header, branch } = extractActiveBranch(records);
+  const indices = new Map<RawRecord, number>();
+  let approxBytes = 512,
+    hasStrippedImages = false;
+  records.forEach((rec, i) => {
+    indices.set(rec, i);
+    const meta = recordSizes.get(rec)!;
+    approxBytes += meta.bytes;
+    hasStrippedImages ||= meta.stripped;
+  });
+  return {
+    filePath,
+    ...stamp,
+    records,
+    recordRanges,
+    completeOffset: chunk.completeOffset,
+    completeRecordCount: count + chunk.completeRecordCount,
+    tailSignature: Buffer.from(buf.subarray(Math.max(0, end - 64), end)),
+    activeHeader: header,
+    activeBranchIndices: branch.map((rec) => indices.get(rec)!),
+    hasStrippedImages,
+    approxBytes,
+    indexEntry: null,
+    lazyHistory: null,
+  };
+}
+
+async function loadSessionFileCached(filePath: string) {
+  filePath = path.resolve(filePath);
+  try {
+    const stat = await fs.stat(filePath);
+    if (!stat.isFile()) {
+      invalidateSessionFileCache(filePath);
+      return null;
+    }
+    const old = cache.get(filePath);
+    if (old && sameFile(old, stat)) {
+      stats.cacheHits++;
+      retain(old);
+      return old;
+    }
+    const { dev, ino, mtimeMs, size } = stat;
+    const key = filePath + "\0" + [dev, ino, mtimeMs, size].join(":");
+    const pending = loading.get(key);
+    if (pending) return await pending;
+    const task = parseFile(filePath, { dev, ino, mtimeMs, size }, old);
+    loading.set(key, task);
+    try {
+      const entry = await task;
+      if (loading.get(key) === task && cache.get(filePath) === old) retain(entry);
+      return entry;
+    } finally {
+      if (loading.get(key) === task) loading.delete(key);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    invalidateSessionFileCache(filePath);
+    return null;
+  }
+}
+
+function projection(entry: ParsedSessionFileCache) {
+  return { header: entry.activeHeader, branch: entry.activeBranchIndices.map((i) => entry.records[i]!) };
 }
 
 function asNonEmptyString(value: unknown): string | null {
@@ -228,18 +428,12 @@ function buildMiniDiff(toolName: string, args: Record<string, unknown>): MiniDif
   return lines.length > 0 ? lines : null;
 }
 
-function extractToolUiResource(
-  toolName: string,
-  msg: Record<string, unknown>,
-): ToolUiResourceRef | null {
-  const recMeta =
-    msg._meta && typeof msg._meta === "object" ? (msg._meta as Record<string, unknown>) : null;
+function extractToolUiResource(toolName: string, msg: Record<string, unknown>): ToolUiResourceRef | null {
+  const recMeta = msg._meta && typeof msg._meta === "object" ? (msg._meta as Record<string, unknown>) : null;
   const details =
     msg.details && typeof msg.details === "object" ? (msg.details as Record<string, unknown>) : null;
   const detailsMeta =
-    details?._meta && typeof details._meta === "object"
-      ? (details._meta as Record<string, unknown>)
-      : null;
+    details?._meta && typeof details._meta === "object" ? (details._meta as Record<string, unknown>) : null;
   const resultObj =
     msg.result && typeof msg.result === "object" ? (msg.result as Record<string, unknown>) : null;
   const resultMeta =
@@ -420,29 +614,10 @@ function computeDurationMs(startedAt: string, finishedAt: string): number | null
  * Reads lightweight metadata for a single `.jsonl` session file.
  */
 export async function readSessionIndexEntry(filePath: string): Promise<SessionIndexEntry | null> {
-  let stat;
-  try {
-    stat = await fs.stat(filePath);
-  } catch {
-    return null;
-  }
-  if (!stat.isFile()) {
-    return null;
-  }
-
-  let buf: Buffer;
-  try {
-    buf = await fs.readFile(filePath);
-  } catch {
-    return null;
-  }
-
-  const records = parseJsonlRecords(buf);
-  if (records.length === 0) {
-    return null;
-  }
-
-  const { header, branch } = extractActiveBranch(records);
+  const stat = await loadSessionFileCached(filePath).catch(() => null);
+  if (!stat || !stat.records.length) return null;
+  if (stat.indexEntry) return { ...stat.indexEntry };
+  const { header, branch } = projection(stat);
   if (!header && branch.length === 0) {
     return null;
   }
@@ -521,7 +696,7 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
     }
   }
 
-  return {
+  stat.indexEntry = {
     id,
     filePath,
     cwd,
@@ -536,6 +711,8 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
     lastModel,
     lastThinkingLevel,
   };
+  if (cache.get(stat.filePath) === stat) retain(stat, stat.indexEntry.searchText.length * 2 + 256);
+  return { ...stat.indexEntry };
 }
 
 /**
@@ -546,10 +723,29 @@ export async function readSessionHistory(
   fallbackSessionId?: string,
   options?: { lazyImages?: boolean },
 ): Promise<SessionHistoryResponse> {
-  const buf = await fs.readFile(filePath);
-  const records = parseJsonlRecords(buf);
-  const { header, branch } = extractActiveBranch(records);
+  const cached =
+    options?.lazyImages || cache.has(path.resolve(filePath)) ? await loadSessionFileCached(filePath) : null;
+  if (cached && options?.lazyImages) {
+    if (!cached.lazyHistory || cached.lazyHistory.fallbackSessionId !== fallbackSessionId) {
+      const response = projectHistory(filePath, projection(cached), fallbackSessionId, options);
+      if (!cached.lazyHistory && cache.get(cached.filePath) === cached) retain(cached, cached.approxBytes);
+      cached.lazyHistory = { fallbackSessionId, response };
+    }
+    return { ...cached.lazyHistory.response };
+  }
+  const source =
+    cached && !cached.hasStrippedImages
+      ? projection(cached)
+      : extractActiveBranch(parseJsonlRecords(await fs.readFile(filePath)));
+  return projectHistory(filePath, source, fallbackSessionId, options);
+}
 
+function projectHistory(
+  filePath: string,
+  { header, branch }: ReturnType<typeof extractActiveBranch>,
+  fallbackSessionId?: string,
+  options?: { lazyImages?: boolean },
+): SessionHistoryResponse {
   const nowIso = new Date().toISOString();
   const sessionId = asNonEmptyString(header?.id) ?? fallbackSessionId ?? deriveSessionIdFromPath(filePath);
   const cwd = typeof header?.cwd === "string" ? header.cwd : "";
@@ -854,31 +1050,35 @@ export async function readSessionImage(
     return null;
   }
 
-  const buf = await fs.readFile(filePath);
-  const records = parseJsonlRecords(buf);
-  const { branch } = extractActiveBranch(records);
-  const entry = branch[branchIndex];
-  if (!entry || entry.type !== "message" || !entry.message || typeof entry.message !== "object") {
-    return null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const cached = await loadSessionFileCached(filePath);
+    const idx = cached?.activeBranchIndices[branchIndex];
+    if (!cached || idx === undefined) return null;
+    const range = cached.recordRanges[idx]!;
+    try {
+      const buf = await readRange(cached.filePath, range.offset, range.length, cached);
+      const entry = JSON.parse(buf.toString("utf8").replace(/^\uFEFF/, ""));
+      const msg = entry?.message;
+      const rec = Array.isArray(msg?.content) ? msg.content[blockIndex] : null;
+      if (
+        entry?.type !== "message" ||
+        entry.id !== cached.records[idx]!.id ||
+        msg?.role !== (kind === "u" ? "user" : "toolResult") ||
+        rec?.type !== "image" ||
+        typeof rec.data !== "string" ||
+        typeof rec.mimeType !== "string"
+      )
+        throw new Error("Invalid session image");
+      stats.imageTargetedReads++;
+      const rawData = rec.data.replace(/^data:[^;]+;base64,/i, "");
+      const data = Buffer.from(rawData, "base64");
+      const etag = `"${createHash("sha256").update(data).digest("hex").slice(0, 24)}"`;
+      return { data, mimeType: rec.mimeType, etag };
+    } catch {
+      invalidateSessionFileCache(filePath);
+    }
   }
-  const msg = entry.message as Record<string, unknown>;
-  const expectedRole = kind === "u" ? "user" : "toolResult";
-  if (msg.role !== expectedRole || !Array.isArray(msg.content)) {
-    return null;
-  }
-  const block = msg.content[blockIndex];
-  if (!block || typeof block !== "object") {
-    return null;
-  }
-  const rec = block as Record<string, unknown>;
-  if (rec.type !== "image" || typeof rec.data !== "string" || typeof rec.mimeType !== "string") {
-    return null;
-  }
-
-  const rawData = rec.data.replace(/^data:[^;]+;base64,/i, "");
-  const data = Buffer.from(rawData, "base64");
-  const etag = `"${createHash("sha256").update(data).digest("hex").slice(0, 24)}"`;
-  return { data, mimeType: rec.mimeType, etag };
+  return null;
 }
 
 /**
@@ -966,8 +1166,9 @@ export async function createDraftSessionFile(
  * Appends a `session_info` rename entry with LF line ending.
  */
 export async function appendSessionRename(filePath: string, title: string): Promise<void> {
-  const buf = await fs.readFile(filePath);
-  const records = parseJsonlRecords(buf);
+  const cached = await loadSessionFileCached(filePath);
+  const records = cached?.records ?? parseJsonlRecords(await fs.readFile(filePath));
+  const { size } = await fs.stat(filePath);
   let lastEntryId: string | null = null;
   for (let i = records.length - 1; i >= 0; i -= 1) {
     const rec = records[i]!;
@@ -985,7 +1186,7 @@ export async function appendSessionRename(filePath: string, title: string): Prom
     name: title.trim(),
   });
 
-  const needsLeadingLf = buf.length > 0 && buf[buf.length - 1] !== 0x0a;
+  const needsLeadingLf = size > 0 && (await readRange(filePath, size - 1, 1))[0] !== 10;
   await fs.appendFile(filePath, `${needsLeadingLf ? "\n" : ""}${line}\n`, "utf8");
 }
 

@@ -1,10 +1,11 @@
 "use client";
 
-import { memo, useCallback, useMemo, type ReactNode } from "react";
+import { memo, useRef, useCallback, useMemo, type ReactNode } from "react";
 
 import type { AssistantMessage, ChatMessage, ImageAttachment, UserMessage } from "@shared/index";
 
-import { useApp, type LightboxImage } from "../../state/AppProvider";
+import { stepsEqual } from "../../state/messageReconcile";
+import { type RunStage, useChatActions, type LightboxImage } from "../../state/AppProvider";
 import { parseUploadedFilesFromMessage } from "../composer/uploadedFiles";
 import { getFileBadge } from "../composer/uploadedFiles";
 import { ActionMenu } from "../ui/ActionMenu";
@@ -20,6 +21,10 @@ export interface MessageBubbleProps {
   sessionId: string | null;
   message: ChatMessage;
   steps?: AssistantMessage[];
+  processOpen?: boolean;
+  failedPrompt?: UserMessage | null;
+  runStage?: RunStage | null;
+  runStartedAt?: number | null;
   turn?: number;
   onOpenDiff?: (path: string) => void;
 }
@@ -33,8 +38,8 @@ function MessageActions({
   onFork: () => void;
   retry?: () => void;
 }) {
-  const { pushToast, streamingStatus } = useApp();
-  const busy = streamingStatus === "running" || streamingStatus === "compacting";
+  const { pushToast, isBusy } = useChatActions();
+  const busy = isBusy;
   if (!message.entryId || (message.role === "assistant" && message.isStreaming)) return null;
   return (
     <ActionMenu label="消息操作">
@@ -93,7 +98,7 @@ function formatTokens(tokens: number | null): string | null {
 const UserBubble = memo(function UserBubble({ message }: { message: UserMessage }) {
   const {
     sendPrompt,
-    streamingStatus,
+    isBusy,
     setDrawerTab,
     setDrawerOpen,
     selectFile,
@@ -101,7 +106,7 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
     openSessionLightbox,
     forkSessionAt,
     transport,
-  } = useApp();
+  } = useChatActions();
 
   const { files: uploadedFiles, bodyText } = useMemo(
     () => parseUploadedFilesFromMessage(message.text),
@@ -202,7 +207,9 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
                   className="user-img-thumb"
                   title="放大查看图片"
                   aria-label={`放大查看附件图片 ${idx + 1}`}
-                  onClick={() => openSessionLightbox(lightboxItems[idx]?.src ?? toImageSrc(img), lightboxItems, idx)}
+                  onClick={() =>
+                    openSessionLightbox(lightboxItems[idx]?.src ?? toImageSrc(img), lightboxItems, idx)
+                  }
                 >
                   <img src={toImageSrc(img)} alt={`用户附件 ${idx + 1}`} loading="lazy" />
                 </button>
@@ -233,7 +240,7 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
             <button
               type="button"
               className="user-delivery-retry"
-              disabled={streamingStatus === "running" || streamingStatus === "compacting"}
+              disabled={isBusy}
               onClick={() => {
                 if (
                   message.delivery === "failed" ||
@@ -257,65 +264,82 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
 /* Agent 消息列                                                                */
 /* -------------------------------------------------------------------------- */
 
+function bubbleEqual(a: MessageBubbleProps, b: MessageBubbleProps) {
+  return (
+    stepsEqual(a.steps, b.steps) &&
+    a.message === b.message &&
+    a.turn === b.turn &&
+    a.sessionId === b.sessionId &&
+    a.onOpenDiff === b.onOpenDiff &&
+    a.processOpen === b.processOpen &&
+    a.failedPrompt === b.failedPrompt &&
+    a.runStage === b.runStage &&
+    a.runStartedAt === b.runStartedAt
+  );
+}
 const AssistantBubble = memo(function AssistantBubble({
   sessionId,
   message,
-  steps,
+  steps: incoming,
   turn,
   onOpenDiff,
-}: {
-  sessionId: string | null;
-  message: AssistantMessage;
-  steps?: AssistantMessage[];
-  turn?: number;
-  onOpenDiff?: (path: string) => void;
-}) {
-  const { activeSession, transport, forkSessionAt, isLiveReveal, messages, sendPrompt, streamingStatus } = useApp();
-  const failedPrompt = message.failed
-    ? messages
-        .slice(0, messages.indexOf(message))
-        .reverse()
-        .find((m) => m.role === "user")
-    : null;
-
+  processOpen,
+  failedPrompt,
+  runStage,
+  runStartedAt,
+}: MessageBubbleProps & { message: AssistantMessage }) {
+  const { activeCwd, transport, forkSessionAt, isLiveReveal, sendPrompt, isBusy } = useChatActions();
+  const stepsRef = useRef(incoming);
+  if (!stepsEqual(stepsRef.current, incoming)) stepsRef.current = incoming;
+  const steps = stepsRef.current;
+  const direct = useMemo(
+    () => [...(steps ?? []).flatMap((p) => p.images), ...message.images],
+    [steps, message.images],
+  );
+  const options = useMemo(
+    () =>
+      transport
+        ? {
+            cwd: activeCwd,
+            rawFileUrl: (cwd: string, rel: string) => transport.rawFileUrl(cwd, rel),
+            rawUploadUrl: (sid: string, id: string) => transport.rawUploadUrl(sid, id),
+          }
+        : null,
+    [activeCwd, transport],
+  );
+  const toolAssets = useMemo(() => {
+    if (!options) return [];
+    const tools = [...(steps ?? []).flatMap((p) => p.tools), ...message.tools].filter(
+      (t) => t.status !== "running",
+    );
+    return extractLocalImageAssets(
+      { texts: [], toolArgs: tools.map((t) => t.args), toolOutputs: tools.map((t) => t.output ?? "") },
+      options,
+    );
+  }, [options, steps, message.tools]);
+  const settledText = message.isStreaming ? "" : message.text;
+  const textAssets = useMemo(
+    () =>
+      options && !message.isStreaming
+        ? extractLocalImageAssets({ texts: [...(steps ?? []).map((p) => p.text), settledText] }, options)
+        : [],
+    [options, steps, settledText, message.isStreaming],
+  );
   const galleryAssets = useMemo(() => {
-    const parts = [...(steps ?? []), message];
-    const direct: Array<{ asset: (typeof message.images)[number]; optional: boolean }> = [];
-    const seenUrls = new Set<string>();
-    const seenPaths = new Set<string>();
-
-    for (const part of parts) {
-      for (const asset of part.images) {
-        if (seenUrls.has(asset.data)) continue;
+    const seenUrls = new Set<string>(),
+      seenPaths = new Set<string>();
+    const result: Array<{ asset: AssistantMessage["images"][number]; optional: boolean }> = [];
+    for (const assets of [direct, toolAssets, textAssets]) {
+      for (const asset of assets) {
+        const path = asset.path?.replace(/\\/g, "/").toLowerCase();
+        if (seenUrls.has(asset.data) || (path && seenPaths.has(path))) continue;
         seenUrls.add(asset.data);
-        if (asset.path) seenPaths.add(asset.path.replace(/\\/g, "/").toLowerCase());
-        direct.push({ asset, optional: false });
+        if (path) seenPaths.add(path);
+        result.push({ asset, optional: assets !== direct });
       }
     }
-
-    if (transport) {
-      const texts = parts.map((part) => part.text).filter(Boolean);
-      const toolArgs = parts.flatMap((part) => part.tools.map((t) => t.args));
-      const toolOutputs = parts.flatMap((part) =>
-        part.tools.map((t) => t.output ?? "").filter(Boolean),
-      );
-      const auto = extractLocalImageAssets(
-        { texts, toolArgs, toolOutputs },
-        {
-          cwd: activeSession?.cwd ?? null,
-          rawFileUrl: (cwd, rel) => transport.rawFileUrl(cwd, rel),
-          rawUploadUrl: (sid, id) => transport.rawUploadUrl(sid, id),
-          existingPaths: seenPaths,
-          existingUrls: seenUrls,
-        },
-      );
-      for (const asset of auto) {
-        direct.push({ asset, optional: true });
-      }
-    }
-
-    return direct;
-  }, [steps, message, activeSession?.cwd, transport]);
+    return result;
+  }, [direct, toolAssets, textAssets]);
 
   const galleryAllAssets = useMemo(() => galleryAssets.map((item) => item.asset), [galleryAssets]);
   const galleryCountAttr = galleryAssets.length <= 1 ? "1" : galleryAssets.length === 2 ? "2" : "many";
@@ -340,6 +364,9 @@ const AssistantBubble = memo(function AssistantBubble({
     <article data-message-id={message.entryId ?? message.id} className="msg-row is-assistant">
       <div className="assistant-col">
         <ProcessPanel
+          isOpen={processOpen}
+          runStage={runStage}
+          runStartedAt={runStartedAt}
           preamble={false}
           steps={steps}
           turn={turn}
@@ -374,7 +401,7 @@ const AssistantBubble = memo(function AssistantBubble({
         {failedPrompt?.role === "user" && (
           <button
             className="text-btn bordered"
-            disabled={streamingStatus === "running" || streamingStatus === "compacting"}
+            disabled={isBusy}
             onClick={() => void sendPrompt(failedPrompt.text, failedPrompt.images, "retry")}
           >
             重新发送
@@ -402,7 +429,7 @@ const AssistantBubble = memo(function AssistantBubble({
       </div>
     </article>
   );
-});
+}, bubbleEqual);
 
 /* -------------------------------------------------------------------------- */
 /* 消息分发                                                                    */
@@ -412,6 +439,10 @@ export const MessageBubble = memo(function MessageBubble({
   sessionId,
   message,
   steps,
+  processOpen,
+  failedPrompt,
+  runStage,
+  runStartedAt,
   turn,
   onOpenDiff,
 }: MessageBubbleProps) {
@@ -423,6 +454,10 @@ export const MessageBubble = memo(function MessageBubble({
   }
   return (
     <AssistantBubble
+      processOpen={processOpen}
+      failedPrompt={failedPrompt}
+      runStage={runStage}
+      runStartedAt={runStartedAt}
       steps={steps}
       turn={turn}
       sessionId={sessionId}
@@ -430,4 +465,4 @@ export const MessageBubble = memo(function MessageBubble({
       onOpenDiff={onOpenDiff}
     />
   );
-});
+}, bubbleEqual);

@@ -1,5 +1,6 @@
 "use client";
 
+import { reuseUnchangedMessages } from "./messageReconcile";
 import { recall, remember } from "./tabMemory";
 import { resolveImageSrc } from "../components/chat/AgentImageCard";
 import { extractLiveToolImages, extractLocalImageAssets } from "../components/chat/imagePaths";
@@ -318,6 +319,103 @@ export interface AppState {
   transport: CodexTransport;
 }
 
+export type ChatActionsState = Pick<
+  AppState,
+  | "transport"
+  | "isLiveReveal"
+  | "sendPrompt"
+  | "forkSessionAt"
+  | "pushToast"
+  | "setDrawerTab"
+  | "setDrawerOpen"
+  | "selectFile"
+  | "selectUploadFile"
+  | "openSessionLightbox"
+  | "markImageFailed"
+  | "toggleProcess"
+  | "openToolUiPanel"
+> & { activeCwd: string | null; isBusy: boolean };
+const ChatActionsContext = createContext<ChatActionsState | null>(null);
+export function useChatActions() {
+  const actions = useContext(ChatActionsContext);
+  if (!actions) throw new Error("useChatActions 必须在 AppProvider 内使用");
+  return actions;
+}
+function collectSessionImages(
+  messages: ChatMessage[],
+  cwd: string | null,
+  transport: CodexTransport | null,
+  failedUrls: ReadonlySet<string>,
+) {
+  const out: LightboxImage[] = [];
+  const seenSrcs = new Set<string>();
+  const add = (item: LightboxImage) => {
+    if (!item.src || seenSrcs.has(item.src) || failedUrls.has(item.src)) return;
+    seenSrcs.add(item.src);
+    out.push(item);
+  };
+
+  for (const msg of messages) {
+    if (msg.role === "user") {
+      const { files } = parseUploadedFilesFromMessage(msg.text);
+      const uploadedImgs = files.filter((f) => f.mimeType.startsWith("image/"));
+      msg.images.forEach((img, idx) => {
+        const matched = uploadedImgs.length === msg.images.length ? uploadedImgs[idx] : undefined;
+        if (matched && transport) {
+          add({
+            src: transport.rawUploadUrl(matched.sessionId, matched.uploadId),
+            title: matched.name,
+            path: matched.path,
+          });
+        } else {
+          add({
+            src: resolveImageSrc(img.data, img.mimeType),
+            title: `参考图 ${out.length + 1}`,
+            path: null,
+          });
+        }
+      });
+    } else if (msg.role === "assistant") {
+      const existingPaths = new Set<string>();
+      const existingUrls = new Set<string>();
+      for (const asset of msg.images) {
+        const src = resolveImageSrc(asset.data, asset.mimeType);
+        existingUrls.add(src);
+        if (asset.path) existingPaths.add(asset.path.replace(/\\/g, "/").toLowerCase());
+        add({
+          src,
+          title: asset.alt ?? asset.path ?? "生成图片",
+          path: asset.path,
+        });
+      }
+      if (transport) {
+        const auto = extractLocalImageAssets(
+          {
+            texts: msg.text ? [msg.text] : [],
+            toolArgs: msg.tools.map((t) => t.args),
+            toolOutputs: msg.tools.map((t) => t.output ?? "").filter(Boolean),
+          },
+          {
+            cwd,
+            rawFileUrl: (cwd, rel) => transport.rawFileUrl(cwd, rel),
+            rawUploadUrl: (sid, id) => transport.rawUploadUrl(sid, id),
+            existingPaths,
+            existingUrls,
+          },
+        );
+        for (const asset of auto) {
+          add({
+            src: asset.data,
+            title: asset.alt ?? asset.path ?? "工作区图片",
+            path: asset.path,
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
 const AppContext = createContext<AppState | null>(null);
 
 /* -------------------------------------------------------------------------- */
@@ -440,7 +538,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [filePreview, setFilePreview] = useState<FsFilePreviewResponse | null>(null);
 
   const [lightbox, setLightbox] = useState<LightboxState>({ open: false, items: [], index: 0 });
-  const [failedImageUrls, setFailedImageUrls] = useState<Set<string>>(() => new Set());
+  const failedImageUrlsRef = useRef(new Set<string>());
 
   const [providers, setProviders] = useState<MaskedProviderConfig[]>([]);
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
@@ -458,6 +556,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
   const activeSessionRef = useRef<SessionSummary | null>(null);
   activeSessionRef.current = activeSession;
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+  const composerAttachmentsRef = useRef(composerAttachments);
+  composerAttachmentsRef.current = composerAttachments;
+  const streamingStatusRef = useRef(streamingStatus);
+  streamingStatusRef.current = streamingStatus;
+  const connectionStateRef = useRef(connectionState);
+  connectionStateRef.current = connectionState;
+  const panelsRef = useRef(panels);
+  panelsRef.current = panels;
+  const lightboxRef = useRef(lightbox);
+  lightboxRef.current = lightbox;
 
   /* ------------------------------ Toast ------------------------------ */
 
@@ -626,8 +738,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
             return { ...m, id: local.id, isStreaming: local.isStreaming, phase: local.phase };
           });
           const partial = ms.filter((m) => m.role === "assistant" && m.isStreaming && !matched.has(m.id));
-          if (!partial.length) return merged;
-          return [
+          if (!partial.length) return reuseUnchangedMessages(ms, merged);
+          return reuseUnchangedMessages(ms, [
             ...merged,
             ...partial.filter(
               (p) =>
@@ -638,7 +750,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   ),
                 ),
             ),
-          ];
+          ]);
         });
         if (h.thinkingLevel && !latestLevel.current.has(id)) setActiveThinkingLevel(h.thinkingLevel);
         if (h.model) setActiveModelId(h.model);
@@ -676,7 +788,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
   useEffect(() => {
     liveRevealIdsRef.current.clear();
-    setFailedImageUrls((prev) => (prev.size === 0 ? prev : new Set()));
+    failedImageUrlsRef.current.clear();
     setMessagesState([]);
     setQueue([]);
     setPendingUi([]);
@@ -1338,7 +1450,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setActiveSessionId(id);
         if (window.innerWidth <= 960) setSidebarOpen(false);
       };
-      const known = summary ?? sessions.find((s) => s.id === id);
+      const known = summary ?? sessionsRef.current.find((s) => s.id === id);
       if (known) enter(known);
       else
         void transport
@@ -1346,7 +1458,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           .then((rows) => enter(rows.find((s) => s.id === id)))
           .catch(() => enter());
     },
-    [sessions, transport, pushToast],
+    [transport, pushToast],
   );
 
   const createSession = useCallback(
@@ -1372,6 +1484,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const forkSessionAt = useCallback(
     async (entryId: string | null) => {
+      const activeSessionId = activeSessionIdRef.current;
       if (!transport || !activeSessionId || !entryId) return;
       try {
         const forked = await transport.forkSession(activeSessionId, { entryId });
@@ -1385,7 +1498,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         pushToast(error instanceof Error ? error.message : "分叉失败", "err");
       }
     },
-    [transport, activeSessionId, pushToast, selectSession],
+    [transport, pushToast],
   );
 
   const cloneSession = useCallback(
@@ -1534,6 +1647,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const sendPrompt = useCallback(
     async (text: string, images: ImageAttachment[], behavior?: "steer" | "followUp" | "retry") => {
+      const activeSession = activeSessionRef.current;
+      const streamingStatus = streamingStatusRef.current;
+      const connectionState = connectionStateRef.current;
+      const composerAttachments = composerAttachmentsRef.current;
       if (!transport || !activeSession) {
         pushToast("请先新建或选择会话", "warn");
         return;
@@ -1621,9 +1738,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
           pending.current.delete(key);
       remember(
         "pending." + sessionId,
-        JSON.stringify({ key: requestId, text, baseline: messages.length, files: !!resolvedImages.length }),
+        JSON.stringify({
+          key: requestId,
+          text,
+          baseline: messagesRef.current.length,
+          files: !!resolvedImages.length,
+        }),
       );
-      pending.current.set(requestId, { sessionId, bubble, baseline: messages.length });
+      pending.current.set(requestId, { sessionId, bubble, baseline: messagesRef.current.length });
       setMessagesState((ms) => [
         ...ms.filter(
           (m) => m.role !== "user" || !m.delivery || m.text !== text || m.images.length !== resolvedImages.length,
@@ -1642,16 +1764,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ...(behavior && behavior !== "retry" ? { streamingBehavior: behavior } : {}),
       });
     },
-    [
-      transport,
-      activeSession,
-      streamingStatus,
-      pushToast,
-      connectionState,
-      messages,
-      composerAttachments,
-      setSessionRun,
-    ],
+    [transport, pushToast, setSessionRun],
   );
 
   const stopGeneration = useCallback(async () => {
@@ -1768,6 +1881,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const selectFile = useCallback(
     async (rel: string) => {
+      const activeSession = activeSessionRef.current;
       if (!transport || !activeSession) return;
       try {
         setFilePreview(await transport.readFsFile(activeSession.cwd, rel));
@@ -1775,7 +1889,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         pushToast(error instanceof Error ? error.message : "读取文件失败", "err");
       }
     },
-    [transport, activeSession, pushToast],
+    [transport, pushToast],
   );
 
   const selectUploadFile = useCallback(
@@ -1826,83 +1940,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
   /* ------------------------------ Lightbox ------------------------------ */
 
   const markImageFailed = useCallback((src: string) => {
-    setFailedImageUrls((prev) => {
-      if (prev.has(src)) return prev;
-      const next = new Set(prev);
-      next.add(src);
-      return next;
+    failedImageUrlsRef.current.add(src);
+    if (!lightboxRef.current.open || !lightboxRef.current.items.some((item) => item.src === src)) return;
+    setLightbox((prev) => {
+      const items = prev.items.filter((item) => item.src !== src);
+      if (!prev.open || items.length === prev.items.length) return prev;
+      const selected = items.indexOf(prev.items[prev.index]!);
+      return {
+        open: items.length > 0,
+        items,
+        index: selected >= 0 ? selected : Math.max(0, Math.min(prev.index, items.length - 1)),
+      };
     });
   }, []);
-
-  const sessionImages = useMemo<LightboxImage[]>(() => {
-    const out: LightboxImage[] = [];
-    const seenSrcs = new Set<string>();
-    const add = (item: LightboxImage) => {
-      if (!item.src || seenSrcs.has(item.src) || failedImageUrls.has(item.src)) return;
-      seenSrcs.add(item.src);
-      out.push(item);
-    };
-
-    for (const msg of messages) {
-      if (msg.role === "user") {
-        const { files } = parseUploadedFilesFromMessage(msg.text);
-        const uploadedImgs = files.filter((f) => f.mimeType.startsWith("image/"));
-        msg.images.forEach((img, idx) => {
-          const matched = uploadedImgs.length === msg.images.length ? uploadedImgs[idx] : undefined;
-          if (matched && transport) {
-            add({
-              src: transport.rawUploadUrl(matched.sessionId, matched.uploadId),
-              title: matched.name,
-              path: matched.path,
-            });
-          } else {
-            add({
-              src: resolveImageSrc(img.data, img.mimeType),
-              title: `参考图 ${out.length + 1}`,
-              path: null,
-            });
-          }
-        });
-      } else if (msg.role === "assistant") {
-        const existingPaths = new Set<string>();
-        const existingUrls = new Set<string>();
-        for (const asset of msg.images) {
-          const src = resolveImageSrc(asset.data, asset.mimeType);
-          existingUrls.add(src);
-          if (asset.path) existingPaths.add(asset.path.replace(/\\/g, "/").toLowerCase());
-          add({
-            src,
-            title: asset.alt ?? asset.path ?? "生成图片",
-            path: asset.path,
-          });
-        }
-        if (transport) {
-          const auto = extractLocalImageAssets(
-            {
-              texts: msg.text ? [msg.text] : [],
-              toolArgs: msg.tools.map((t) => t.args),
-              toolOutputs: msg.tools.map((t) => t.output ?? "").filter(Boolean),
-            },
-            {
-              cwd: activeSession?.cwd ?? null,
-              rawFileUrl: (cwd, rel) => transport.rawFileUrl(cwd, rel),
-              rawUploadUrl: (sid, id) => transport.rawUploadUrl(sid, id),
-              existingPaths,
-              existingUrls,
-            },
-          );
-          for (const asset of auto) {
-            add({
-              src: asset.data,
-              title: asset.alt ?? asset.path ?? "工作区图片",
-              path: asset.path,
-            });
-          }
-        }
-      }
-    }
-    return out;
-  }, [messages, transport, activeSession?.cwd, failedImageUrls]);
 
   const openLightbox = useCallback((items: LightboxImage[], index: number) => {
     setLightbox({ open: true, items, index });
@@ -1910,6 +1960,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const openSessionLightbox = useCallback(
     (targetSrc: string, fallbackItems?: LightboxImage[], fallbackIndex = 0) => {
+      const sessionImages = collectSessionImages(
+        messagesRef.current,
+        activeSessionRef.current?.cwd ?? null,
+        transport,
+        failedImageUrlsRef.current,
+      );
       const idx = sessionImages.findIndex((item) => item.src === targetSrc);
       if (idx >= 0 && sessionImages.length > 0) {
         setLightbox({ open: true, items: sessionImages, index: idx });
@@ -1923,7 +1979,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       }
     },
-    [sessionImages],
+    [transport],
   );
 
   const setLightboxIndex = useCallback((index: number) => {
@@ -1998,7 +2054,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     (tool: ToolExecutionItem) => {
       const ref = tool.uiResource;
       if (!ref || !ref.uri.startsWith("ui://")) return;
-      const matched = panels.find(
+      const matched = panelsRef.current.find(
         (p) =>
           p.entryKind === "mcpApp" &&
           p.resourceUri === ref.uri &&
@@ -2035,7 +2091,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setSidebarOpen(false);
       }
     },
-    [panels, pushToast],
+    [pushToast],
   );
 
   const prefillComposer = useCallback((text: string) => {
@@ -2095,6 +2151,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, [transport]);
 
+  const activeCwd = activeSession?.cwd ?? null;
+  const isBusy = streamingStatus === "running" || streamingStatus === "compacting";
+  const chatActionsValue = useMemo<ChatActionsState | null>(
+    () =>
+      transport && {
+        transport,
+        isLiveReveal,
+        sendPrompt,
+        forkSessionAt,
+        pushToast,
+        setDrawerTab,
+        setDrawerOpen,
+        selectFile,
+        selectUploadFile,
+        openSessionLightbox,
+        markImageFailed,
+        toggleProcess,
+        openToolUiPanel,
+        activeCwd,
+        isBusy,
+      },
+    [
+      transport,
+      isLiveReveal,
+      sendPrompt,
+      forkSessionAt,
+      pushToast,
+      setDrawerTab,
+      setDrawerOpen,
+      selectFile,
+      selectUploadFile,
+      openSessionLightbox,
+      markImageFailed,
+      toggleProcess,
+      openToolUiPanel,
+      activeCwd,
+      isBusy,
+    ],
+  );
   const value = useMemo<AppState>(
     () => ({
       theme,
@@ -2177,7 +2272,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectUploadFile,
 
       lightbox,
-      sessionImages,
+      sessionImages: lightbox.open ? lightbox.items : [],
       markImageFailed,
       openLightbox,
       openSessionLightbox,
@@ -2274,7 +2369,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectFile,
       selectUploadFile,
       lightbox,
-      sessionImages,
       markImageFailed,
       openLightbox,
       openSessionLightbox,
@@ -2306,7 +2400,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     ],
   );
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  return (
+    <ChatActionsContext.Provider value={chatActionsValue}>
+      <AppContext.Provider value={value}>{children}</AppContext.Provider>
+    </ChatActionsContext.Provider>
+  );
 }
 
 export function useApp(): AppState {

@@ -295,7 +295,45 @@ export const CodeCard = memo(function CodeCard({ language, code, filename }: Cod
 });
 
 const markdown = new Marked({ gfm: true, breaks: true });
-function parseBlocks(text: string, live: boolean): Token[] {
+type BlockCache = { prefix: string; tokens: Token[] };
+
+function lexLive(source: string, cache: BlockCache) {
+  const definition = /(?:^|\n) {0,3}\[[^\]]+\]:/;
+  if (!source.startsWith(cache.prefix) || definition.test(source.slice(cache.prefix.length))) {
+    cache.prefix = "";
+    cache.tokens = [];
+  }
+  const tail = source.slice(cache.prefix.length);
+  const tokens = markdown.lexer(tail);
+  const blocks = cache.tokens.concat(tokens);
+  if (definition.test(tail) || tokens.some((t) => t.type === "def")) return blocks;
+
+  // Freeze only at a blank line, leaving two blocks for lookahead and list continuation.
+  let following = 0,
+    hasNonList = false,
+    boundary = 0;
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const token = tokens[i]!;
+    if (token.type === "space") {
+      if (!boundary && following >= 2) boundary = i + 1;
+    } else {
+      if (token.type === "list" && !hasNonList) boundary = 0;
+      if (token.type !== "list") hasNonList = true;
+      following++;
+    }
+  }
+  if (boundary) {
+    const frozen = tokens.slice(0, boundary);
+    const raw = frozen.map((t) => t.raw).join("");
+    if (raw && tail.startsWith(raw)) {
+      cache.prefix += raw;
+      cache.tokens = cache.tokens.concat(frozen);
+    }
+  }
+  return blocks;
+}
+
+function parseBlocks(text: string, live: boolean, cache?: BlockCache): Token[] {
   if (!text.trim()) return [];
   if (!live && /^\s*[[{]/.test(text)) {
     try {
@@ -320,7 +358,9 @@ function parseBlocks(text: string, live: boolean): Token[] {
       )
     : text;
   try {
-    return markdown.lexer(source).filter((t) => t.type !== "space" && t.type !== "def");
+    return (cache ? lexLive(source, cache) : markdown.lexer(source)).filter(
+      (t) => t.type !== "space" && t.type !== "def",
+    );
   } catch {
     return [{ type: "text", raw: text, text }];
   }
@@ -472,6 +512,10 @@ export interface MarkdownRendererProps {
   paceOnMount?: boolean;
 }
 
+const MarkdownBlock = memo(function MarkdownBlock({ token, live }: { token: Token; live: boolean }) {
+  return <>{renderTokens([token], live)}</>;
+});
+
 export const MarkdownRenderer = memo(function MarkdownRenderer({
   text,
   codeBlocks,
@@ -480,7 +524,12 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
 }: MarkdownRendererProps) {
   const shown = usePacedText(text, isStreaming, paceOnMount);
   const live = isStreaming || shown !== text;
-  const blocks = useMemo(() => parseBlocks(shown, live), [shown, live]);
+  const cache = useRef<BlockCache>({ prefix: "", tokens: [] });
+  const blocks = useMemo(() => {
+    if (live && shown.length > 512) return parseBlocks(shown, true, cache.current);
+    cache.current = { prefix: "", tokens: [] };
+    return parseBlocks(shown, live);
+  }, [shown, live]);
   // History also includes code extracted from the same Markdown. Nested fences may be de-indented.
   const extras = useMemo(() => {
     if (live || !codeBlocks?.length) return [];
@@ -493,7 +542,9 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   if (!blocks.length && !extras.length && !live) return null;
   return (
     <div className="md-content">
-      {renderTokens(blocks, live)}
+      {blocks.map((token, i) => (
+        <MarkdownBlock key={i} token={token} live={live && i === blocks.length - 1} />
+      ))}
       {!blocks.length && live && <span className="stream-caret" aria-hidden="true" />}
       {extras.map((block, index) => (
         <CodeCard key={`extra-${index}`} language={block.language} code={block.code} />

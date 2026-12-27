@@ -4,7 +4,7 @@ import { memo, useCallback, useMemo, useState } from "react";
 
 import type { GeneratedImageAsset } from "@shared/index";
 
-import { useApp, type LightboxImage } from "../../state/AppProvider";
+import { useChatActions, type LightboxImage } from "../../state/AppProvider";
 import { IconDownload, IconExternal, IconZoom } from "../ui/Icons";
 
 export interface AgentImageCardProps {
@@ -44,7 +44,7 @@ export const AgentImageCard = memo(function AgentImageCard({
   index = 0,
   optional = false,
 }: AgentImageCardProps) {
-  const { openSessionLightbox, markImageFailed, setDrawerTab, setDrawerOpen, selectFile } = useApp();
+  const { openSessionLightbox, markImageFailed, setDrawerTab, setDrawerOpen, selectFile } = useChatActions();
   const [failed, setFailed] = useState(false);
   const [loadedDims, setLoadedDims] = useState<{ w: number; h: number } | null>(null);
 

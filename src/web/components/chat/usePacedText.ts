@@ -8,7 +8,7 @@ export function usePacedText(text: string, streaming: boolean, paceOnMount = fal
     cursor: visible.length,
     last: 0,
     lastPacket: 0,
-    interval: 245,
+    interval: 120,
     rate: 0,
     live: streaming || paceOnMount,
   });
@@ -33,12 +33,12 @@ export function usePacedText(text: string, streaming: boolean, paceOnMount = fal
       return;
     }
     if (changed) {
-      if (s.lastPacket) s.interval = s.interval * 0.65 + Math.min(400, now - s.lastPacket) * 0.35;
+      if (s.lastPacket) s.interval = s.interval * 0.65 + Math.min(260, now - s.lastPacket) * 0.35;
       s.lastPacket = now;
       const remaining = text.length - s.cursor;
-      const cadence = Math.min(320, Math.max(120, s.interval * 1.12));
-      const windowMs = Math.min(1600, cadence + Math.sqrt(Math.max(0, remaining - 32)) * 24);
-      s.rate = Math.max(0.12, remaining / windowMs);
+      const cadence = Math.min(180, Math.max(80, s.interval * 1.05));
+      const windowMs = Math.min(520, cadence + Math.sqrt(Math.max(0, remaining - 16)) * 13);
+      s.rate = Math.max(0.16, remaining / windowMs);
     }
     if (caughtUp) s.last = now;
     const tick = (time: number) => {

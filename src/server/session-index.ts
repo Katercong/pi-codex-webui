@@ -21,6 +21,7 @@ import {
   createDraftSessionFile,
   encodeCwdDirName,
   forkSessionFile,
+  invalidateSessionFileCache,
   readSessionIndexEntry,
   type SessionIndexEntry,
 } from "./session-reader.js";
@@ -417,6 +418,7 @@ export class SessionIndex {
     for (const filePath of existingSessionsByPath.keys()) {
       if (!seenFilePaths.has(filePath)) {
         deleteStmt.run(filePath);
+        invalidateSessionFileCache(filePath);
       }
     }
 
@@ -591,10 +593,14 @@ export class SessionIndex {
   }
 
   async refreshSession(id: string) {
-    const old = this.getSession(id);
-    if (!old) return null;
-    const entry = await readSessionIndexEntry(old.filePath);
-    if (!entry || !this.getSession(id)) return null;
+    const row = this.db.prepare("SELECT id, file_path, mtime_ms, file_size FROM sessions WHERE id = ?").get(id) as
+      | { id: string; file_path: string; mtime_ms: number; file_size: number }
+      | undefined;
+    if (!row) return null;
+    const entry = await readSessionIndexEntry(row.file_path);
+    if (!entry) return null;
+    if (entry.mtimeMs === row.mtime_ms && entry.fileSize === row.file_size) return this.getSession(id);
+    if (!this.getSession(id)) return null;
     this.upsertSessionEntry(entry);
     return this.getSession(id);
   }
@@ -647,6 +653,7 @@ export class SessionIndex {
       return false;
     }
     await fs.rm(existing.filePath, { force: true });
+    invalidateSessionFileCache(existing.filePath);
     this.db.prepare("DELETE FROM sessions WHERE id = ?").run(id);
     const dirPath = path.dirname(existing.filePath);
     await this.refreshDirSignatureForPath(dirPath);

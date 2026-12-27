@@ -7,7 +7,8 @@ import type { AssistantMessage, ToolExecutionItem } from "@shared/index";
 import { usePacedText } from "./usePacedText";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ElapsedTimer } from "./RunStatusRow";
-import { processKeyFor, useApp } from "../../state/AppProvider";
+import { stepsEqual } from "../../state/messageReconcile";
+import { processKeyFor, useChatActions, type RunStage } from "../../state/AppProvider";
 import { IconAborted, IconCheck, IconChevronRight, IconProcessChevron } from "../ui/Icons";
 
 export interface ProcessPanelProps {
@@ -16,6 +17,9 @@ export interface ProcessPanelProps {
   steps?: AssistantMessage[];
   turn?: number;
   preamble?: boolean;
+  isOpen?: boolean;
+  runStage?: RunStage | null;
+  runStartedAt?: number | null;
   onOpenDiff?: (path: string) => void;
 }
 
@@ -109,18 +113,49 @@ function Disclosure({
   );
 }
 
+function panelEqual(a: ProcessPanelProps, b: ProcessPanelProps) {
+  if (
+    !stepsEqual(a.steps, b.steps) ||
+    a.sessionId !== b.sessionId ||
+    a.turn !== b.turn ||
+    a.preamble !== b.preamble ||
+    a.onOpenDiff !== b.onOpenDiff ||
+    a.isOpen !== b.isOpen ||
+    a.runStage !== b.runStage ||
+    a.runStartedAt !== b.runStartedAt
+  )
+    return false;
+  const x = a.message,
+    y = b.message;
+  return (
+    x === y ||
+    (!a.preamble &&
+      !b.preamble &&
+      x.phase === "answering" &&
+      y.phase === "answering" &&
+      x.id === y.id &&
+      x.isStreaming === y.isStreaming &&
+      x.thinking === y.thinking &&
+      x.thinkingDurationMs === y.thinkingDurationMs &&
+      x.tools === y.tools)
+  );
+}
+
 export const ProcessPanel = memo(function ProcessPanel({
   sessionId,
   message,
   steps = [],
+  isOpen = false,
+  runStage = null,
+  runStartedAt = null,
   turn,
   preamble,
   onOpenDiff,
 }: ProcessPanelProps) {
-  const { processUi, toggleProcess, runStage, runStartedAt, openToolUiPanel } = useApp();
+  const { toggleProcess, openToolUiPanel } = useChatActions();
   const [openTools, setOpenTools] = useState<Record<string, boolean>>({});
   const key = processKeyFor(sessionId, turn === undefined ? message.id : "turn-" + turn);
-  const isOpen = processUi[key]?.open ?? false;
+
   const parts = [...steps, message];
   const tools = parts.flatMap((part) => part.tools);
   const hasThinking = parts.some((part) => part.thinking.length > 0);
@@ -140,7 +175,8 @@ export const ProcessPanel = memo(function ProcessPanel({
   const completed = tools.filter((tool) => tool.status !== "running").length;
   const progressText = processRunning && tools.length ? `${completed}/${tools.length}` : "";
   const duration = parts.reduce((sum, part) => sum + (part.thinkingDurationMs ?? 0), 0);
-  const showActiveTarget = processRunning && Boolean(active) && Boolean(activeTarget) && runStage !== "stopping";
+  const showActiveTarget =
+    processRunning && Boolean(active) && Boolean(activeTarget) && runStage !== "stopping";
   const statusText = aborted
     ? "过程已中止"
     : processRunning && runStage === "stopping"
@@ -317,4 +353,4 @@ export const ProcessPanel = memo(function ProcessPanel({
       </Disclosure>
     </section>
   );
-});
+}, panelEqual);

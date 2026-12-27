@@ -138,6 +138,21 @@ pi-codex-webui/
    - `WorkerPoolOptions` 新增可选 `initialStateHandshake?: boolean`（默认 `!options.clientFactory`）。
    - 将 `get_state` RPC 握手移出全局 `spawnMutex` 临界区，允许不同会话并发握手；前置 `startingPromises` 检查确保同会话并发调用等待握手完成；握手回包仅在 `workers.get(sessionId) === worker && !worker.stopping` 时写入状态。
 
+### 3.6 服务端 JSONL 增量缓存与前端流式渲染优化（v0.8.0）
+
+1. **服务端 JSONL 有界 LRU 缓存与增量追加解析**（`src/server/session-reader.ts`、`src/server/session-index.ts`）：
+   - 按 `path.resolve(filePath)` 维护有界 LRU 内存缓存（`MAX_CACHE_ENTRIES = 24`、`MAX_CACHE_BYTES = 16 * 1024 * 1024`），并按 `(resolvedPath, "${dev}:${ino}:${mtimeMs}:${size}")` 做并发读盘去重。
+   - 严格按 `0x0A` LF 字节切分（保留字符串内 `U+2028` / `U+2029`），剥离行尾 `\r` 与文件首部 UTF-8 BOM；记录每条记录的字节范围 `recordRanges`、末尾完整行偏移 `completeOffset`、完整记录数 `completeRecordCount` 及最长 `64` 字节的 `tailSignature`。
+   - 缓存条目剥离非空内联图片块 `data` 为 `""`（保留 `typeof data === "string"` 与 `hasStrippedImages` 标记）避免大图驻留堆内存：`readSessionHistory(..., { lazyImages: true })` 返回浅拷贝防止调用方覆写污染缓存；非懒加载请求与克隆/分叉继续读取磁盘原始数据；`readSessionImage` 改为单行字节范围直读并在并发替换时失效重试一次；`appendSessionRename` 通过缓存获取 `lastEntryId` 并仅读取末 `1` 字节判断是否补 LF。
+   - 同 `dev + ino` 文件增大且 `tailSignature` 校验通过时仅增量解析新增字节；签名不匹配或文件缩小/替换时回退全量读取。导出 `invalidateSessionFileCache`、`clearSessionFileCache` 与 `getSessionFileCacheStats`。
+   - `SessionIndex.refreshSession` 在 `mtimeMs` 与 `fileSize` 未变化时跳过重复 `upsertSessionEntry`；`deleteSession` 与 `syncFromDisk` 清理消失文件时同步调用 `invalidateSessionFileCache`。
+2. **前端零击穿渲染与低延迟流式**（`src/web/state/messageReconcile.ts`、`AppProvider.tsx`、`ChatPane.tsx`、`MessageBubble.tsx`、`ProcessPanel.tsx`、`AgentImageCard.tsx`、`MarkdownRenderer.tsx`、`usePacedText.ts`）：
+   - 新增 `chatMessagesEqual`、`reuseUnchangedMessages` 与 `stepsEqual`：历史刷新时按 `entryId`（回退 `id`）复用未变更消息引用，保持正在逐帧播完的 `liveReveal` 消息身份并允许 `entryId` 更新。
+   - 拆分 `ChatActionsContext`（导出 `useChatActions`）并通过 ref 稳定回调引用，移除 `AssistantBubble` 对全量 `messages` 的直接订阅；将 `sessionImages` 改为打开灯箱时按需 `collectSessionImages`，`markImageFailed` 不再在灯箱关闭时触发全局重渲染。
+   - `ChatPane` 预计算 `failedPrompt` 与 `processOpen` 并仅向流式消息透传 `runStage` / `runStartedAt`；`MessageBubble` / `AssistantBubble` / `ProcessPanel` 使用自定义 `memo` 比较器；`AssistantBubble` 拆分直出图片、已完成工具路径与落定正文路径的提取缓存，流式 `text_delta` 期间不做正文正则路径扫描。
+   - `MarkdownRenderer` 抽出记忆化 `MarkdownBlock`，在 `live && shown.length > 512` 时启用安全增量前缀词法解析（仅在空行边界且后随至少 2 个非空块、无 `def` 且不切断列表时冻结前缀；收尾时执行全量权威解析）。
+   - `usePacedText` 收紧平滑窗口（初始 `interval: 120`、`cadence` `80–180ms`、`windowMs` 封顶 `520ms`、`rate >= 0.16`），保留 UTF-16 代理对安全与 `prefers-reduced-motion` / `document.hidden` 降级。
+
 ---
 
 ## 4. `pi` v1.12.0 RPC 桥接规范与避坑约束

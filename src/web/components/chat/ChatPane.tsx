@@ -1,10 +1,10 @@
 "use client";
 
-import type { ChatMessage, AssistantMessage } from "@shared/index";
+import type { ChatMessage, AssistantMessage, UserMessage } from "@shared/index";
 import { recall, remember } from "../../state/tabMemory";
 import { useMemo, useLayoutEffect, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { useApp } from "../../state/AppProvider";
+import { useApp, processKeyFor } from "../../state/AppProvider";
 import { IconChevronDown } from "../ui/Icons";
 import { ChatHeader } from "./ChatHeader";
 import { EmptyState } from "./EmptyState";
@@ -22,8 +22,16 @@ const NEAR_BOTTOM_PX = 24;
 
 // Group only tool continuations. Keep the original history intact for retry, fork and replay.
 function conversationRows(messages: ChatMessage[]) {
-  const rows: { start: number; message: ChatMessage; steps?: AssistantMessage[] }[] = [];
+  let lastUser: UserMessage | null = null;
+  const rows: {
+    failedPrompt: UserMessage | null;
+    start: number;
+    message: ChatMessage;
+    steps?: AssistantMessage[];
+  }[] = [];
   messages.forEach((message, start) => {
+    if (message.role === "user") lastUser = message;
+    const failedPrompt = message.role === "assistant" && message.failed ? lastUser : null;
     const row = rows.at(-1);
     const prev = row?.message;
     if (
@@ -36,7 +44,8 @@ function conversationRows(messages: ChatMessage[]) {
     ) {
       (row.steps ??= []).push(prev);
       row.message = message;
-    } else rows.push({ start, message });
+      row.failedPrompt = failedPrompt;
+    } else rows.push({ start, message, failedPrompt });
   });
   return rows;
 }
@@ -48,6 +57,8 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
     pendingUi,
     streamingStatus,
     runStage,
+    runStartedAt,
+    processUi,
     setSelectedChangePath,
     setDrawerTab,
     setDrawerOpen,
@@ -228,16 +239,27 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
             <EmptyState onOpenModelManager={onOpenModelManager} />
           ) : (
             <div className="chat-thread">
-              {rows.map(({ start, message, steps }) => (
-                <MessageBubble
-                  key={message.role === "assistant" ? activeSessionId + ":turn:" + start : message.id}
-                  steps={steps}
-                  turn={start}
-                  sessionId={activeSessionId}
-                  message={message}
-                  onOpenDiff={handleOpenDiff}
-                />
-              ))}
+              {rows.map(({ start, message, steps, failedPrompt }) => {
+                const isStreamingAssistant = message.role === "assistant" && message.isStreaming;
+                const processOpen =
+                  message.role === "assistant"
+                    ? (processUi[processKeyFor(activeSessionId, "turn-" + start)]?.open ?? false)
+                    : false;
+                return (
+                  <MessageBubble
+                    key={message.role === "assistant" ? activeSessionId + ":turn:" + start : message.id}
+                    failedPrompt={failedPrompt}
+                    processOpen={processOpen}
+                    runStage={isStreamingAssistant ? runStage : null}
+                    runStartedAt={isStreamingAssistant ? runStartedAt : null}
+                    steps={steps}
+                    turn={start}
+                    sessionId={activeSessionId}
+                    message={message}
+                    onOpenDiff={handleOpenDiff}
+                  />
+                );
+              })}
               {showRunStatusRow && <RunStatusRow />}
             </div>
           )}

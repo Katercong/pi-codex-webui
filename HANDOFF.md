@@ -1,4 +1,4 @@
-# v0.7.0 开发交接
+# v0.8.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,14 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览与灯箱 A/B 对比、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **服务端 JSONL 增量缓存与前端零击穿流式渲染优化（v0.8.0，阶段 2：C + D，与 Codex 协作完成）**：
+  - 在 `src/server/session-reader.ts` 新增有界 LRU 内存缓存（`MAX_CACHE_ENTRIES = 24`、`MAX_CACHE_BYTES = 16 MiB`）、并发读盘去重、严格 LF 分帧的字节范围解析与 `tailSignature` 校验增量追加读取、内联图片数据剥离（保留 `lazyImages: false` 原盘读取）、`readSessionImage` 单行字节范围直读与竞态重试、`appendSessionRename` 末字节 LF 探测，以及 `invalidateSessionFileCache` / `clearSessionFileCache` / `getSessionFileCacheStats`。
+  - 在 `src/server/session-index.ts` 优化 `refreshSession` 跳过未变更文件的重复写入，并在 `deleteSession` 与 `syncFromDisk` 清理消失文件时失效缓存。
+  - 新增 `src/web/state/messageReconcile.ts`（`chatMessagesEqual`、`reuseUnchangedMessages`、`stepsEqual`）；在 `AppProvider.tsx` 拆分稳定 `ChatActionsContext`（`useChatActions`）、将 `sessionImages` 改为打开灯箱时按需 `collectSessionImages`，并在 `refreshActiveHistory` 复用未变更历史消息引用。
+  - 在 `ChatPane.tsx`、`MessageBubble.tsx`、`ProcessPanel.tsx`、`AgentImageCard.tsx` 切换 `useChatActions` 并补齐自定义 `memo` 比较器与图片路径扫描拆分，消除流式 `text_delta` 期间历史气泡重渲染与正则扫描。
+  - 在 `MarkdownRenderer.tsx` 抽出记忆化 `MarkdownBlock` 并新增流式安全增量前缀词法解析；在 `usePacedText.ts` 收紧平滑封顶窗口至 `520ms` 提升跟手度。
+  - 新增 `test/session-cache.test.ts` 与 `test/message-reconcile.test.ts`，全套 **68/68** 单测与全部隔离浏览器回归通过。
 
 - **交互式 Worker 只读工具、并发引导、图片预算缓存与 Worker 并发握手（v0.7.0，阶段 1：A + B，与 Codex 协作完成）**：
   - 在 `src/server/server.ts` 导出 `INTERACTIVE_TOOL_ADDITIONS = "+grep,+find,+ls"`、`INTERACTIVE_EFFICIENCY_PROMPT` 静态常量与 `buildInteractiveWorkerArgs(imageBudgetExtensionPath?)`，交互式会话自动附加只读检索工具与静态效率规则且不破坏 Prompt KV Cache；保留所有用户扩展与 MCP 工具，定时任务参数不变。
