@@ -14,6 +14,11 @@
 
 ## 近期更新记录
 
+- **多格式本地文件上传与文档解析系统依赖（方案 A）**：
+  - 后端新增零外部依赖流式上传服务 `src/server/uploads-service.ts` 与 `/api/uploads` 系列路由（单文件上限 `50 MB`），落盘至 `~/.pi/agent/uploads/<sessionId>/` 不污染工作区 Git 状态，含文件名安全净化、路径越界与符号链接拦截、`413` 超限清理、SVG/HTML `sandbox` CSP 及删除会话同步清理。
+  - 前端适配多格式文件选择、拖拽与粘贴（单次最多 `10` 个附件），支持 XHR 上传进度、失败重试、移除即删，普通图片（`<= 10 MB` 且模型支持图像输入）保留多模态直传通道；发送后消息气泡将上传文件渲染为可点击卡片，可在右侧抽屉预览或下载。
+  - 在 `README.md` 补充可选系统依赖 `poppler-utils`（`pdftotext`）与 `unzip` 的安装说明，用于增强 PDF 与 Office/ZIP 文档读取能力。
+  - 新增自包含浏览器回归脚本 `test/browser-uploads.mjs`。
 - **导入与新增模型默认值调整**：
   - 拉取导入或手动新增模型时，上下文窗口默认至少 `262144`（256K），最大输出 Token 默认至少 `65536`（64K）；若上游目录返回更大值则保留原值（`discoverModels` 同步解析 `max_output_tokens` / `maxOutputTokens` / `outputTokenLimit` / `max_tokens` / `maxTokens`）。
   - 「支持推理」「文本输入」「图像输入」三项开关在导入与新增时默认全部开启；已有已保存模型保持原值不被自动改写。

@@ -209,6 +209,70 @@
   color: var(--ink-1);
 }
 
+.attachment-chip.is-file {
+  max-width: 260px;
+  padding: 4px 6px 4px 5px;
+  gap: 7px;
+}
+
+.attachment-chip.is-error {
+  border-color: var(--status-err);
+  background: var(--status-err-soft);
+}
+
+.attachment-chip.is-uploading {
+  border-color: var(--status-running);
+}
+
+.attachment-ext {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: var(--bg-active);
+  color: var(--ink-1);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.attachment-file-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.attachment-meta {
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-chip.is-error .attachment-meta {
+  color: var(--status-err);
+}
+
+.attachment-retry {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--status-err);
+  color: var(--status-err);
+  font-size: 11px;
+  flex-shrink: 0;
+  transition: background-color 140ms var(--ease-out);
+}
+
+.attachment-retry:hover {
+  background: var(--bg-surface);
+}
+
 /* ------------------------------ 文本域 ------------------------------ */
 
 .composer-textarea {

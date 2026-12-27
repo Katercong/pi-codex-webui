@@ -1,3 +1,5 @@
+import http from "node:http";
+import type { UploadedFileItem } from "../src/shared/index.js";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -749,4 +751,61 @@ describe("HTTP & WebSocket Server", () => {
       await server.close();
     }
   });
+});
+
+it("serves session uploads and removes them with their session", async () => {
+  const agentDir = await makeTempDir("upload-agent-");
+  const cwd = await makeTempDir("upload-workspace-");
+  const server = await createWebUiServer({ host: "127.0.0.1", port: 0, agentDir });
+  try {
+    const sessions = server.url + "/api/sessions";
+    const created = await fetch(sessions, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cwd }),
+    });
+    assert.equal(created.status, 201);
+    const { id } = await created.json() as SessionSummary;
+    const uploads = server.url + "/api/uploads";
+    const post = uploads + "?sessionId=" + id;
+    const list = uploads + "/" + id;
+    assert.equal((await fetch(uploads, { method: "POST" })).status, 400);
+    assert.equal((await fetch(uploads + "/missing")).status, 404);
+    for (const name of ["图.svg", "page.html"]) {
+      const result = await fetch(post, {
+        method: "POST", body: "<test/>",
+        headers: { "X-Upload-Name": encodeURIComponent(name), "X-Upload-Mime": "Text/Plain" },
+      });
+      assert.equal(result.status, 201);
+      const file = await result.json() as UploadedFileItem;
+      assert.equal(file.name, name);
+      assert.equal(file.mimeType, "text/plain");
+      assert.equal((await (await fetch(list)).json() as UploadedFileItem[])[0]?.id, file.id);
+      const url = list + "/" + encodeURIComponent(file.id);
+      const preview = await fetch(url + "/preview");
+      assert.equal(preview.status, 200);
+      assert.deepEqual((await preview.json()).uploadRef, { sessionId: id, id: file.id });
+      const raw = await fetch(url + "/raw");
+      assert.equal(raw.status, 200);
+      assert.equal(raw.headers.get("content-security-policy"), "sandbox");
+      assert.equal(raw.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(await raw.text(), "<test/>");
+      if (name.endsWith(".svg")) {
+        assert.equal((await fetch(url, { method: "DELETE" })).status, 204);
+        assert.equal((await fetch(url, { method: "DELETE" })).status, 404);
+      }
+    }
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const req = http.request(post, { method: "POST", headers: { "Content-Length": 52428801 } }, res => {
+        res.resume();
+        resolve(res.statusCode);
+        req.destroy();
+      });
+      req.on("error", reject);
+      req.flushHeaders();
+    });
+    assert.equal(status, 413);
+    assert.equal((await fetch(sessions + "/" + id, { method: "DELETE" })).status, 204);
+    await assert.rejects(fs.stat(path.join(agentDir, "uploads", id)), { code: "ENOENT" });
+  } finally {
+    await server.close();
+  }
 });

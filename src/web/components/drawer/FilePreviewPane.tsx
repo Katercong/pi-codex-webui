@@ -253,7 +253,9 @@ export function FilePreviewPane({ cwd, preview, onOpenLightbox }: FilePreviewPan
     );
   }
 
-  const rawUrl = transport.rawFileUrl(cwd, preview.rel);
+  const rawUrl = preview.uploadRef
+    ? transport.rawUploadUrl(preview.uploadRef.sessionId, preview.uploadRef.id)
+    : transport.rawFileUrl(cwd, preview.rel);
   const imageSrc =
     preview.kind === "image" &&
     preview.content &&

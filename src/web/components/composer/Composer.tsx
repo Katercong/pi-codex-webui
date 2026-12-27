@@ -31,6 +31,7 @@ import { ModelThinkingPopover } from "./ModelThinkingPopover";
 import { PlusMenu } from "./PlusMenu";
 import { QueueStrip } from "./QueueStrip";
 import { SlashCommandPopover } from "./SlashCommandPopover";
+import { formatUploadedFilesPrefix } from "./uploadedFiles";
 
 export interface ComposerProps {
   onOpenModelManager: () => void;
@@ -40,6 +41,15 @@ export interface ComposerProps {
 }
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_UPLOAD_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_ATTACHMENTS = 10;
+const MULTIMODAL_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "image/bmp",
+]);
 const THINKING_LABEL: Record<ThinkingLevel, string> = {
   off: "关闭",
   low: "轻度",
@@ -84,7 +94,9 @@ function readFileAsAttachment(file: File): Promise<PendingAttachment> {
       attachmentSeq += 1;
       resolve({
         id: `att-${Date.now().toString(36)}-${attachmentSeq}`,
+        kind: "image",
         name: file.name || `image-${attachmentSeq}.png`,
+        sizeBytes: file.size,
         attachment: {
           type: "image",
           data,
@@ -137,7 +149,9 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     setComposerText,
     composerAttachments,
     addAttachment,
+    updateAttachment,
     removeAttachment,
+    transport,
     queue,
     sendPrompt,
     stopGeneration,
@@ -156,6 +170,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   const rootRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const removedUploadIdsRef = useRef<Set<string>>(new Set());
 
   const mobileQuery = "(max-width:560px), (pointer:coarse) and (max-width:960px)";
   const [mobile, setMobile] = useState(() => matchMedia(mobileQuery).matches);
@@ -191,6 +206,12 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     [providers, effectiveModelId],
   );
   const thinkingLevel = normalizeThinkingLevel(activeThinkingLevel);
+  const hasUploadingAttachment = composerAttachments.some(
+    (item) => item.kind === "file" && item.status === "uploading",
+  );
+  const hasFailedAttachment = composerAttachments.some(
+    (item) => item.kind === "file" && item.status === "error",
+  );
   const hasPayload = composerText.trim().length > 0 || composerAttachments.length > 0;
 
   const trigger = useMemo(() => detectTrigger(composerText, caretPos), [composerText, caretPos]);
@@ -301,28 +322,115 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     return `${base}${costPart} · 点击压缩上下文`;
   }, [usedTokens, contextWindow, percent, totalCostUsd]);
 
-  const processFiles = useCallback(
-    async (files: FileList | File[]) => {
-      if (!activeModel?.input.includes("image")) {
-        pushToast("当前模型未声明图片输入能力", "warn");
-        return;
-      }
-      const list = Array.from(files);
-      for (const file of list) {
-        if (!file.type.startsWith("image/")) continue;
-        if (file.size > MAX_IMAGE_BYTES) {
-          pushToast("单张图片不能超过 10 MB", "warn");
-          continue;
+  const startFileUpload = useCallback(
+    async (attId: string, sessionId: string, file: File) => {
+      try {
+        const uploaded = await transport.uploadFile(sessionId, file, (progress) => {
+          updateAttachment(attId, { progress });
+        });
+        if (removedUploadIdsRef.current.has(attId)) {
+          removedUploadIdsRef.current.delete(attId);
+          void transport.deleteUpload(uploaded.sessionId, uploaded.id).catch(() => {});
+          return;
         }
-        try {
-          const item = await readFileAsAttachment(file);
-          addAttachment(item);
-        } catch {
-          pushToast("图片读取失败", "err");
+        updateAttachment(attId, { status: "ready", progress: 100, uploaded, error: undefined });
+      } catch (err) {
+        if (removedUploadIdsRef.current.has(attId)) {
+          removedUploadIdsRef.current.delete(attId);
+          return;
         }
+        const message = err instanceof Error ? err.message : "上传失败";
+        updateAttachment(attId, { status: "error", error: message });
+        pushToast(`${file.name}：${message}`, "err");
       }
     },
-    [addAttachment, pushToast, activeModel],
+    [transport, updateAttachment, pushToast],
+  );
+
+  const handleRemoveAttachment = useCallback(
+    (id: string) => {
+      const target = composerAttachments.find((item) => item.id === id);
+      if (target?.kind === "file" && target.status === "uploading") {
+        removedUploadIdsRef.current.add(id);
+      }
+      removeAttachment(id);
+    },
+    [composerAttachments, removeAttachment],
+  );
+
+  const handleRetryAttachment = useCallback(
+    (item: Extract<PendingAttachment, { kind: "file" }>) => {
+      if (!activeSession || !item.file) {
+        pushToast("请先选择会话后重试", "warn");
+        return;
+      }
+      updateAttachment(item.id, { status: "uploading", progress: 0, error: undefined });
+      void startFileUpload(item.id, activeSession.id, item.file);
+    },
+    [activeSession, updateAttachment, startFileUpload, pushToast],
+  );
+
+  const processFiles = useCallback(
+    async (files: FileList | File[]) => {
+      const list = Array.from(files);
+      if (list.length === 0) return;
+
+      const remaining = MAX_ATTACHMENTS - composerAttachments.length;
+      if (remaining <= 0) {
+        pushToast("单次最多上传 10 个文件", "warn");
+        return;
+      }
+      const batch = list.length > remaining ? list.slice(0, remaining) : list;
+      if (list.length > remaining) {
+        pushToast("单次最多上传 10 个文件，已自动截断", "warn");
+      }
+
+      const supportsImage = Boolean(activeModel?.input.includes("image"));
+      for (const file of batch) {
+        if (file.size > MAX_UPLOAD_FILE_BYTES) {
+          pushToast(`单个文件不能超过 50 MB：${file.name}`, "warn");
+          continue;
+        }
+        const canSendAsImage =
+          supportsImage && MULTIMODAL_IMAGE_MIMES.has(file.type) && file.size <= MAX_IMAGE_BYTES;
+        if (canSendAsImage) {
+          try {
+            const item = await readFileAsAttachment(file);
+            addAttachment(item);
+          } catch {
+            pushToast("图片读取失败", "err");
+          }
+          continue;
+        }
+
+        if (!activeSession) {
+          pushToast("请先新建或选择会话", "warn");
+          continue;
+        }
+
+        attachmentSeq += 1;
+        const attId = `att-${Date.now().toString(36)}-${attachmentSeq}`;
+        addAttachment({
+          id: attId,
+          kind: "file",
+          name: file.name || `file-${attachmentSeq}`,
+          sizeBytes: file.size,
+          mimeType: file.type || "application/octet-stream",
+          status: "uploading",
+          progress: 0,
+          file,
+        });
+        void startFileUpload(attId, activeSession.id, file);
+      }
+    },
+    [
+      composerAttachments.length,
+      activeModel,
+      activeSession,
+      addAttachment,
+      startFileUpload,
+      pushToast,
+    ],
   );
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -335,10 +443,8 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = event.clipboardData?.files;
     if (!files || files.length === 0) return;
-    const imageFiles = Array.from(files).filter((file) => file.type.startsWith("image/"));
-    if (imageFiles.length === 0) return;
     event.preventDefault();
-    void processFiles(imageFiles);
+    void processFiles(files);
   };
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
@@ -423,14 +529,44 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   const dispatchSend = useCallback(
     (behavior?: "steer" | "followUp") => {
       if (!hasPayload) return;
-      if (composerAttachments.length && !activeModel?.input.includes("image")) {
+      if (hasUploadingAttachment) {
+        pushToast("文件仍在上传，请稍候", "warn");
+        return;
+      }
+      if (hasFailedAttachment) {
+        pushToast("存在上传失败的文件，请重试或移除", "warn");
+        return;
+      }
+      const images: ImageAttachment[] = composerAttachments
+        .filter((item): item is Extract<PendingAttachment, { kind: "image" }> => item.kind === "image")
+        .map((item) => item.attachment);
+      if (images.length && !activeModel?.input.includes("image")) {
         pushToast("请换用支持图片的模型", "warn");
         return;
       }
-      const images: ImageAttachment[] = composerAttachments.map((item) => item.attachment);
-      void sendPrompt(composerText, images, behavior);
+      const readyFiles = composerAttachments
+        .filter(
+          (item): item is Extract<PendingAttachment, { kind: "file" }> =>
+            item.kind === "file" && item.status === "ready" && Boolean(item.uploaded),
+        )
+        .map((item) => item.uploaded!);
+      const trimmed = composerText.trim();
+      const outgoingText =
+        readyFiles.length > 0
+          ? `${formatUploadedFilesPrefix(readyFiles)}\n\n${trimmed || "请查看以上已上传文件。"}`
+          : composerText;
+      void sendPrompt(outgoingText, images, behavior);
     },
-    [hasPayload, composerAttachments, composerText, sendPrompt, activeModel, pushToast],
+    [
+      hasPayload,
+      hasUploadingAttachment,
+      hasFailedAttachment,
+      composerAttachments,
+      composerText,
+      sendPrompt,
+      activeModel,
+      pushToast,
+    ],
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -555,7 +691,11 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
           />
         )}
 
-        <AttachmentStrip items={composerAttachments} onRemove={removeAttachment} />
+        <AttachmentStrip
+          items={composerAttachments}
+          onRemove={handleRemoveAttachment}
+          onRetry={handleRetryAttachment}
+        />
 
         <textarea
           ref={textareaRef}
@@ -579,7 +719,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
           onCompositionEnd={() => setIsComposing(false)}
         />
 
-        <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={handleFileChange} />
+        <input ref={fileInputRef} type="file" multiple hidden onChange={handleFileChange} />
 
         {mobile && long && (
           <button

@@ -32,6 +32,7 @@ import type {
   SessionMutationResponse,
   SessionSummary,
   SystemMetrics,
+  UploadedFileItem,
   WorkspaceSummary,
 } from "@shared/index";
 import { ApiRequestError, type CodexTransport } from "./transport";
@@ -420,6 +421,82 @@ export class LiveTransport implements CodexTransport {
 
   rawFileUrl(cwd: string, rel: string): string {
     return `${this.baseUrl}/api/fs/raw${this.qs({ cwd, rel })}${this.token ? `&token=${encodeURIComponent(this.token)}` : ""}`;
+  }
+
+  uploadFile(
+    sessionId: string,
+    file: File,
+    onProgress?: (percent: number) => void,
+  ): Promise<UploadedFileItem> {
+    return new Promise<UploadedFileItem>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const url = `${this.baseUrl}/api/uploads${this.qs({ sessionId, name: file.name || "file" })}`;
+      xhr.open("POST", url, true);
+      xhr.setRequestHeader("Accept", "application/json");
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      if (file.type) xhr.setRequestHeader("X-Upload-Mime", file.type);
+      if (this.token) xhr.setRequestHeader("Authorization", `Bearer ${this.token}`);
+
+      xhr.upload.onprogress = (event) => {
+        if (!onProgress) return;
+        if (event.lengthComputable && event.total > 0) {
+          onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
+        }
+      };
+
+      xhr.onload = () => {
+        const text = xhr.responseText || "";
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            const parsed = JSON.parse(text) as UploadedFileItem;
+            onProgress?.(100);
+            resolve(parsed);
+          } catch {
+            reject(new ApiRequestError("上传响应解析失败", { status: xhr.status }));
+          }
+          return;
+        }
+        let message = `上传失败 (${xhr.status})`;
+        let code: string | undefined;
+        let details: Record<string, unknown> | undefined;
+        try {
+          const body = JSON.parse(text) as {
+            message?: string;
+            code?: string;
+            details?: Record<string, unknown>;
+          };
+          if (body?.message) message = body.message;
+          if (typeof body?.code === "string") code = body.code;
+          if (body?.details && typeof body.details === "object" && !Array.isArray(body.details)) {
+            details = body.details;
+          }
+        } catch {
+          /* 忽略解析错误 */
+        }
+        reject(new ApiRequestError(message, { code, status: xhr.status, details }));
+      };
+
+      xhr.onerror = () => reject(new ApiRequestError("网络错误，上传失败"));
+      xhr.onabort = () => reject(new ApiRequestError("上传已取消"));
+      xhr.send(file);
+    });
+  }
+
+  async deleteUpload(sessionId: string, id: string): Promise<void> {
+    await this.request<void>(
+      `/api/uploads/${encodeURIComponent(sessionId)}/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  readUploadFile(sessionId: string, id: string): Promise<FsFilePreviewResponse> {
+    return this.request<FsFilePreviewResponse>(
+      `/api/uploads/${encodeURIComponent(sessionId)}/${encodeURIComponent(id)}/preview`,
+    );
+  }
+
+  rawUploadUrl(sessionId: string, id: string): string {
+    return `${this.baseUrl}/api/uploads/${encodeURIComponent(sessionId)}/${encodeURIComponent(id)}/raw${this.token ? `?token=${encodeURIComponent(this.token)}` : ""}`;
   }
 
   /* ------------------------------ 模型与 Provider ------------------------------ */

@@ -5,6 +5,8 @@ import { memo, useEffect, useState, useCallback, useMemo, type ReactNode } from 
 import type { AssistantMessage, ChatMessage, ImageAttachment, UserMessage } from "@shared/index";
 
 import { useApp, type LightboxImage } from "../../state/AppProvider";
+import { parseUploadedFilesFromMessage } from "../composer/uploadedFiles";
+import { getFileBadge } from "../composer/uploadedFiles";
 import { ActionMenu } from "../ui/ActionMenu";
 import { copyText } from "./MarkdownRenderer";
 import { IconCopy, IconFork } from "../ui/Icons";
@@ -94,9 +96,15 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
     setDrawerTab,
     setDrawerOpen,
     selectFile,
+    selectUploadFile,
     openLightbox,
     forkSessionAt,
   } = useApp();
+
+  const { files: uploadedFiles, bodyText } = useMemo(
+    () => parseUploadedFilesFromMessage(message.text),
+    [message.text],
+  );
 
   const handleOpenMention = useCallback(
     (relPath: string) => {
@@ -105,6 +113,15 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
       void selectFile(relPath);
     },
     [setDrawerTab, setDrawerOpen, selectFile],
+  );
+
+  const handleOpenUploadedFile = useCallback(
+    (sessionId: string, uploadId: string) => {
+      setDrawerTab("files");
+      setDrawerOpen(true);
+      void selectUploadFile(sessionId, uploadId);
+    },
+    [setDrawerTab, setDrawerOpen, selectUploadFile],
   );
 
   const lightboxItems = useMemo<LightboxImage[]>(
@@ -124,9 +141,9 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
 
     let match: RegExpExecArray | null;
     let keyIdx = 0;
-    while ((match = MENTION_RE.exec(message.text)) !== null) {
+    while ((match = MENTION_RE.exec(bodyText)) !== null) {
       if (match.index > lastIndex) {
-        nodes.push(message.text.slice(lastIndex, match.index));
+        nodes.push(bodyText.slice(lastIndex, match.index));
       }
       const filePath = match[1];
       nodes.push(
@@ -143,11 +160,11 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
       lastIndex = match.index + match[0].length;
     }
 
-    if (lastIndex < message.text.length) {
-      nodes.push(message.text.slice(lastIndex));
+    if (lastIndex < bodyText.length) {
+      nodes.push(bodyText.slice(lastIndex));
     }
     return nodes;
-  }, [message.text, handleOpenMention]);
+  }, [bodyText, handleOpenMention]);
 
   const handleFork = useCallback(() => {
     if (!message.entryId) return;
@@ -174,7 +191,26 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
               ))}
             </div>
           )}
-          <div className="user-text">{renderedText}</div>
+          {uploadedFiles.length > 0 && (
+            <div className="user-files" role="list" aria-label="已上传文件">
+              {uploadedFiles.map((file) => (
+                <button
+                  key={`${file.sessionId}/${file.uploadId}`}
+                  type="button"
+                  className="user-file-card"
+                  title={`查看文件 ${file.name}`}
+                  onClick={() => handleOpenUploadedFile(file.sessionId, file.uploadId)}
+                >
+                  <span className="user-file-ext mono">{getFileBadge(file.name)}</span>
+                  <span className="user-file-info">
+                    <span className="user-file-name">{file.name}</span>
+                    <span className="user-file-meta tnum">{file.sizeLabel}</span>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {bodyText && <div className="user-text">{renderedText}</div>}
           {message.delivery === "pending" && <small>发送中…</small>}
           {message.delivery && message.delivery !== "pending" && (
             <button

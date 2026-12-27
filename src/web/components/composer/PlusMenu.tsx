@@ -33,7 +33,7 @@ export function PlusMenu({
         }}
       >
         <IconImage width={15} height={15} />
-        <span>上传图片</span>
+        <span>上传文件与图片</span>
       </button>
       <button
         type="button"

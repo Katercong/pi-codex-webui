@@ -518,5 +518,13 @@ SQLite 版本 2 保存每次执行、权限与独立会话。POST /api/schedules
 ### 工作区
 POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确认后递归创建。POST /api/workspaces/browse 返回目录，POST /api/workspaces/remove 只解除注册并隐藏会话，重新注册可恢复。GET /api/fs/tree 支持 offset 分页。
 
+### 会话文件上传
+- `POST /api/uploads?sessionId=...&name=...`（可选请求头 `X-Upload-Name`、`X-Upload-Mime`）：以原始二进制流写入 `~/.pi/agent/uploads/<sessionId>/`，单文件上限 `50 MB`（超限返回 HTTP `413` 并清理临时文件），返回 `201` `UploadedFileItem`（`{ id, sessionId, name, path, sizeBytes, mimeType, createdAt }`）。
+- `GET /api/uploads/:sessionId`：按修改时间倒序列出会话内已上传文件（忽略 `.tmp-*` 与符号链接）。
+- `GET /api/uploads/:sessionId/:id/preview`：复用 `512 KB` 文本/图片/二进制嗅探预览，返回 `FsFilePreviewResponse` 并携带 `uploadRef: { sessionId, id }`。
+- `GET /api/uploads/:sessionId/:id/raw`：以 `O_NOFOLLOW` 流式输出原始文件，对 `.svg` / `.html` / `.htm` / `.xhtml` / `.xml` 附加 `Content-Security-Policy: sandbox` 与 `X-Content-Type-Options: nosniff`。
+- `DELETE /api/uploads/:sessionId/:id`：删除单个上传文件；`DELETE /api/sessions/:id` 会同步清理该会话的整个上传目录。
+- 所有路径均校验 `sessionId` / `id` 合法性并执行 `lstat` + `realpath` 边界检查，越界或符号链接一律返回 `403`。
+
 ### v0.2.0 前端
 浏览器只使用真实服务，状态栏按 WebSocket 和会话订阅确认显示连接状态。由真实进程驱动工具、命令与交互弹窗。迁移只清理匹配旧预置值的示例记录，不删除用户会话。

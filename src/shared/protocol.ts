@@ -246,8 +246,19 @@ export interface FsSearchResponse {
 /** 文件预览类型。 */
 export type FsFileKind = "text" | "image" | "binary";
 
+export interface UploadedFileItem {
+  id: string;
+  sessionId: string;
+  name: string;
+  path: string;
+  sizeBytes: number;
+  mimeType: string;
+  createdAt: string;
+}
+
 /** `GET /api/fs/file?cwd=...&rel=...` 返回。 */
 export interface FsFilePreviewResponse {
+  uploadRef?: { sessionId: string; id: string };
   cwd: string;
   rel: string;
   name: string;

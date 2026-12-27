@@ -22,6 +22,7 @@ import type {
   RenameSessionRequest,
   ServerWsMessage,
   SessionMutationResponse,
+  UploadedFileItem,
 } from "@shared/index";
 import type {
   ExtensionItem,
@@ -121,6 +122,18 @@ export interface CodexTransport {
   readFsFile(cwd: string, rel: string): Promise<FsFilePreviewResponse>;
   /** 构造可直接用于 <img src> 的原始文件地址。 */
   rawFileUrl(cwd: string, rel: string): string;
+  /** 流式上传本地文件到当前会话的上传目录。 */
+  uploadFile(
+    sessionId: string,
+    file: File,
+    onProgress?: (percent: number) => void,
+  ): Promise<UploadedFileItem>;
+  /** 删除指定会话中的已上传文件。 */
+  deleteUpload(sessionId: string, id: string): Promise<void>;
+  /** 读取已上传文件的预览信息。 */
+  readUploadFile(sessionId: string, id: string): Promise<FsFilePreviewResponse>;
+  /** 构造可直接用于下载或预览已上传文件的原始地址。 */
+  rawUploadUrl(sessionId: string, id: string): string;
 
   /* ------------------------------ 模型与 Provider ------------------------------ */
 

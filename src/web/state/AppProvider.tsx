@@ -28,6 +28,7 @@ import type {
   SessionSummary,
   SystemMetrics,
   ThinkingLevel,
+  UploadedFileItem,
   WorkerStatus,
   WorkspaceSummary,
 } from "@shared/index";
@@ -99,11 +100,26 @@ function emptyReply(): Extract<ChatMessage, { role: "assistant" }> {
   };
 }
 
-export interface PendingAttachment {
-  id: string;
-  name: string;
-  attachment: ImageAttachment;
-}
+export type PendingAttachment =
+  | {
+      id: string;
+      kind: "image";
+      name: string;
+      sizeBytes: number;
+      attachment: ImageAttachment;
+    }
+  | {
+      id: string;
+      kind: "file";
+      name: string;
+      sizeBytes: number;
+      mimeType: string;
+      status: "uploading" | "ready" | "error";
+      progress: number;
+      error?: string;
+      file?: File;
+      uploaded?: UploadedFileItem;
+    };
 
 export interface QueueEntry {
   id: string;
@@ -178,6 +194,7 @@ export interface AppState {
   setComposerText: (text: string) => void;
   composerAttachments: PendingAttachment[];
   addAttachment: (item: PendingAttachment) => void;
+  updateAttachment: (id: string, patch: Partial<Extract<PendingAttachment, { kind: "file" }>>) => void;
   removeAttachment: (id: string) => void;
   draftBySession: Record<string, string>;
   queue: QueueEntry[];
@@ -200,6 +217,7 @@ export interface AppState {
   discardChange: (path: string) => Promise<void>;
   filePreview: FsFilePreviewResponse | null;
   selectFile: (rel: string) => Promise<void>;
+  selectUploadFile: (sessionId: string, id: string) => Promise<void>;
 
   /* Lightbox */
   lightbox: LightboxState;
@@ -507,7 +525,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     remember("draft." + activeSessionId, composerText);
     drafts.current.set(activeSessionId, { text: composerText, files: composerAttachments });
     setDraftBySession((prev) => {
-      const mark = composerText || (composerAttachments.length ? "图片" : "");
+      const mark = composerText || (composerAttachments.length ? "附件" : "");
       if (prev[activeSessionId] === mark) return prev;
       return { ...prev, [activeSessionId]: mark };
     });
@@ -1411,6 +1429,40 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [transport, activeSession, pushToast],
   );
 
+  const selectUploadFile = useCallback(
+    async (sessionId: string, id: string) => {
+      if (!transport) return;
+      try {
+        setFilePreview(await transport.readUploadFile(sessionId, id));
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "读取上传文件失败", "err");
+      }
+    },
+    [transport, pushToast],
+  );
+
+  const updateAttachment = useCallback(
+    (id: string, patch: Partial<Extract<PendingAttachment, { kind: "file" }>>) => {
+      setComposerAttachments((prev) =>
+        prev.map((item) => (item.id === id && item.kind === "file" ? { ...item, ...patch } : item)),
+      );
+    },
+    [],
+  );
+
+  const removeAttachment = useCallback(
+    (id: string) => {
+      setComposerAttachments((prev) => {
+        const target = prev.find((item) => item.id === id);
+        if (target?.kind === "file" && target.uploaded && transport) {
+          void transport.deleteUpload(target.uploaded.sessionId, target.uploaded.id).catch(() => {});
+        }
+        return prev.filter((item) => item.id !== id);
+      });
+    },
+    [transport],
+  );
+
   /* ------------------------------ Lightbox ------------------------------ */
 
   const openLightbox = useCallback((items: LightboxImage[], index: number) => {
@@ -1556,7 +1608,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setComposerText,
       composerAttachments,
       addAttachment: (item) => setComposerAttachments((prev) => [...prev, item]),
-      removeAttachment: (id) => setComposerAttachments((prev) => prev.filter((item) => item.id !== id)),
+      updateAttachment,
+      removeAttachment,
       draftBySession,
       queue,
       sendPrompt,
@@ -1573,6 +1626,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       discardChange,
       filePreview,
       selectFile,
+      selectUploadFile,
 
       lightbox,
       openLightbox,
@@ -1639,6 +1693,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       statusItems,
       composerText,
       composerAttachments,
+      updateAttachment,
+      removeAttachment,
       draftBySession,
       queue,
       sendPrompt,
@@ -1653,6 +1709,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       discardChange,
       filePreview,
       selectFile,
+      selectUploadFile,
       lightbox,
       openLightbox,
       closeLightbox,

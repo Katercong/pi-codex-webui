@@ -36,6 +36,7 @@ import { GitService } from "./git-service.js";
 import { ModelsService } from "./models-service.js";
 import { getMimeType, PathGuard, ServerApiError, toApiError } from "./path-guard.js";
 import { checkPiAvailability } from "./rpc-client.js";
+import { UploadsService } from "./uploads-service.js";
 import { SessionIndex } from "./session-index.js";
 import { readSessionHistory } from "./session-reader.js";
 import { WorkerPool } from "./worker-pool.js";
@@ -436,6 +437,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
 
   const pathGuard = new PathGuard();
   const sessionIndex = new SessionIndex(agentDir);
+  const uploadsService = new UploadsService(agentDir);
   const resources = new Resources(agentDir, pathGuard);
   const modelsService = new ModelsService({ agentDir });
   const gitService = new GitService(pathGuard);
@@ -956,6 +958,44 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       return;
     }
 
+    const uploadMatch = /^\/api\/uploads\/([^/]+)(?:\/([^/]+)(?:\/(preview|raw))?)?$/.exec(pathname);
+    if ((method === "POST" && pathname === "/api/uploads") || uploadMatch) {
+      const sessionId = uploadMatch ? decodeSegment(uploadMatch[1]!) : url.searchParams.get("sessionId");
+      if (!sessionId) throw new ServerApiError("BAD_REQUEST", "缺少会话编号", 400);
+      if (!sessionIndex.getSession(sessionId)) throw new ServerApiError("NOT_FOUND", "会话不存在", 404);
+      if (!uploadMatch) {
+        let name = url.searchParams.get("name");
+        const header = req.headers["x-upload-name"];
+        if (!name && typeof header === "string") {
+          try {
+            name = decodeURIComponent(header);
+          } catch {
+            name = "file";
+          }
+        }
+        const mime = req.headers["x-upload-mime"];
+        const item = await uploadsService.saveUploadStream(
+          req, sessionId, name || "file", typeof mime === "string" ? mime : undefined,
+        );
+        return sendJson(res, 201, item);
+      }
+      const id = uploadMatch[2] && decodeSegment(uploadMatch[2]);
+      const action = uploadMatch[3];
+      if (method === "GET" && !id) return sendJson(res, 200, await uploadsService.listSessionUploads(sessionId));
+      if (method === "GET" && id && action === "preview") {
+        return sendJson(res, 200, await uploadsService.previewUpload(sessionId, id));
+      }
+      if (method === "GET" && id && action === "raw") {
+        return uploadsService.writeRawUploadResponse(sessionId, id, res);
+      }
+      if (method === "DELETE" && id && !action) {
+        if (!await uploadsService.deleteUpload(sessionId, id)) {
+          throw new ServerApiError("NOT_FOUND", "上传文件不存在", 404);
+        }
+        return sendNoContent(res);
+      }
+    }
+
     /* ------------------------------ 系统指标 ------------------------------ */
 
     if (method === "GET" && pathname === "/api/system/metrics") {
@@ -1132,6 +1172,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       if (!deleted) {
         throw new ServerApiError("NOT_FOUND", "会话不存在", 404);
       }
+      await uploadsService.deleteSessionUploads(sessionId);
       sendNoContent(res);
       return;
     }

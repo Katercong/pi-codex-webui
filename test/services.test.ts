@@ -1,3 +1,5 @@
+import { Readable } from "node:stream";
+import { UploadsService, sanitizeUploadName } from "../src/server/uploads-service.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fsSync from "node:fs";
@@ -914,4 +916,71 @@ it("renames global git packages cleanly via webuiPackageNames and renames MCP se
   assert.ok(mcpAfter);
   assert.equal(mcpAfter.enabled, false);
   assert.equal((await r.list()).some((item) => item.id === "mcp:alpha"), false);
+});
+
+describe("UploadsService", () => {
+  function request(chunks: Iterable<Buffer>) {
+    return Object.assign(Readable.from(chunks), { headers: {} }) as http.IncomingMessage;
+  }
+
+  it("sanitizes portable names and preserves UTF-8 extensions", () => {
+    assert.equal(sanitizeUploadName("../a\\.- 报告\0?  二...csv"), "报告_ 二.csv");
+    assert.equal(sanitizeUploadName(".."), "file");
+    const long = sanitizeUploadName("数".repeat(100) + ".xlsx");
+    assert.match(long, /^数+\.xlsx$/);
+    assert.ok(Buffer.byteLength(long) <= 120);
+  });
+
+  it("stores, sorts, previews and removes session files", async () => {
+    const service = new UploadsService(await makeTempDir("uploads-"));
+    const save = (name: string, data: string) => service.saveUploadStream(request([Buffer.from(data)]), "s", name);
+    assert.deepEqual(await service.listSessionUploads("s"), []);
+    const text = await save("文档?.csv", "甲,乙");
+    await fs.utimes(text.path, 1, 1);
+    const image = await save("a.png", "png");
+    await fs.utimes(image.path, 2, 2);
+    const binary = await save("b.zip", "a\0b");
+    assert.deepEqual((await service.listSessionUploads("s")).map(i => i.name), ["b.zip", "a.png", "文档_.csv"]);
+    const preview = await service.previewUpload("s", text.id);
+    assert.equal(preview.kind, "text");
+    assert.equal(preview.content, "甲,乙");
+    assert.equal(preview.rel, text.path);
+    assert.equal((await service.previewUpload("s", image.id)).kind, "image");
+    assert.equal((await service.previewUpload("s", binary.id)).kind, "binary");
+    assert.equal(await service.deleteUpload("s", image.id), true);
+    assert.equal(await service.deleteUpload("s", image.id), false);
+    await service.deleteSessionUploads("s");
+    assert.deepEqual(await service.listSessionUploads("s"), []);
+  });
+
+  it("cleans up oversized and interrupted streams", async () => {
+    const service = new UploadsService(await makeTempDir("uploads-"));
+    const chunks = Array(51).fill(Buffer.alloc(1024 * 1024));
+    await assert.rejects(service.saveUploadStream(request(chunks), "s", "large"), { statusCode: 413 });
+    function* interrupted() {
+      yield Buffer.from("partial");
+      throw new Error("interrupted");
+    }
+    await assert.rejects(service.saveUploadStream(request(interrupted()), "s", "partial"), /interrupted/);
+    assert.deepEqual(await fs.readdir(path.join(service.uploadsRoot, "s")), []);
+  });
+
+  it("rejects traversal and symlinks at all upload levels", async () => {
+    const base = await makeTempDir("uploads-");
+    const service = new UploadsService(base);
+    const denied = { statusCode: 403 };
+    await assert.rejects(service.listSessionUploads(".."), denied);
+    await assert.rejects(service.previewUpload("s", "..\\bad"), denied);
+    await assert.rejects(service.deleteUpload("s", "../bad"), denied);
+    const item = await service.saveUploadStream(request([]), "s", "empty");
+    await fs.symlink(item.path, path.join(path.dirname(item.path), "link"));
+    await assert.rejects(service.previewUpload("s", "link"), denied);
+    await assert.rejects(service.deleteUpload("s", "link"), denied);
+    assert.equal((await service.listSessionUploads("s")).length, 1);
+    await fs.symlink(base, path.join(service.uploadsRoot, "alias"), "dir");
+    await assert.rejects(service.deleteSessionUploads("alias"), denied);
+    await fs.rename(service.uploadsRoot, path.join(base, "old"));
+    await fs.symlink(base, service.uploadsRoot, "dir");
+    await assert.rejects(service.saveUploadStream(request([]), "s", "bad"), denied);
+  });
 });
