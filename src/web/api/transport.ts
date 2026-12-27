@@ -37,7 +37,7 @@ import type {
   SessionSummary,
   WorkspaceSummary,
 } from "@shared/index";
-import type { ConnectionState, SystemMetrics } from "@shared/index";
+import type { ConnectionState, ImageBudgetConfig, ImageBudgetMb, SystemMetrics } from "@shared/index";
 
 /** 带 HTTP 状态码与结构化详情的 API 请求错误。 */
 export class ApiRequestError extends Error {
@@ -179,6 +179,10 @@ export interface CodexTransport {
 
   /** 切换宿主机内存档位（低配 / 标准 / 高配）。 */
   setMemoryTier(tier: SystemMetrics["memoryTier"]): Promise<SystemMetrics>;
+
+  /** 图片上下文预算上限（2 / 4 / 8 MB）。 */
+  getImageBudget(): Promise<ImageBudgetConfig>;
+  setImageBudget(budgetMb: ImageBudgetMb): Promise<ImageBudgetConfig>;
 
   /* ------------------------------ 插件侧栏面板与 MCP App ------------------------------ */
 

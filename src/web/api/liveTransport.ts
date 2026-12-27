@@ -20,6 +20,8 @@ import type {
   GitDiscardRequest,
   GitStatusResponse,
   HealthResponse,
+  ImageBudgetConfig,
+  ImageBudgetMb,
   PanelDescriptor,
   PanelMcpResourceResponse,
   PanelMcpToolCallRequest,
@@ -615,6 +617,17 @@ export class LiveTransport implements CodexTransport {
     return this.request<SystemMetrics>("/api/system/tier", {
       method: "POST",
       body: JSON.stringify({ memoryTier: tier }),
+    });
+  }
+
+  getImageBudget(): Promise<ImageBudgetConfig> {
+    return this.request<ImageBudgetConfig>("/api/system/image-budget");
+  }
+
+  setImageBudget(budgetMb: ImageBudgetMb): Promise<ImageBudgetConfig> {
+    return this.request<ImageBudgetConfig>("/api/system/image-budget", {
+      method: "POST",
+      body: JSON.stringify({ budgetMb }),
     });
   }
 

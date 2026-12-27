@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { MemoryTier, WorkerSummary, WorkerStatus } from "@shared/index";
+import type { ImageBudgetMb, MemoryTier, WorkerSummary, WorkerStatus } from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
 import { IconClose } from "../ui/Icons";
@@ -16,6 +16,12 @@ const TIERS: Array<{ tier: MemoryTier; label: string }> = [
   { tier: "low", label: "1GB 低配" },
   { tier: "standard", label: "4GB 标准" },
   { tier: "high", label: "16GB 高配" },
+];
+
+const IMAGE_BUDGETS: Array<{ mb: ImageBudgetMb; label: string }> = [
+  { mb: 2, label: "2 MB" },
+  { mb: 4, label: "4 MB" },
+  { mb: 8, label: "8 MB" },
 ];
 
 const TIER_FALLBACK_BYTES: Record<MemoryTier, number> = {
@@ -46,7 +52,37 @@ export function formatMemory(bytes: number): string {
 export function SystemCapsule() {
   const { metrics, setTier, transport, pushToast, activeSessionId, selectSession } = useApp();
   const [open, setOpen] = useState(false);
+  const [imageBudgetMb, setImageBudgetMb] = useState<ImageBudgetMb>(4);
   const anchorRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!open || !transport) return;
+    let active = true;
+    void transport
+      .getImageBudget()
+      .then((cfg) => {
+        if (active) setImageBudgetMb(cfg.budgetMb);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open, transport]);
+
+  const handleImageBudget = useCallback(
+    (next: ImageBudgetMb) => {
+      if (!transport || next === imageBudgetMb) return;
+      setImageBudgetMb(next);
+      void transport
+        .setImageBudget(next)
+        .then((cfg) => {
+          setImageBudgetMb(cfg.budgetMb);
+          pushToast(`图片上限已设为 ${cfg.budgetMb} MB`);
+        })
+        .catch(() => pushToast("保存图片上限失败", "err"));
+    },
+    [transport, imageBudgetMb, pushToast],
+  );
 
   const close = useCallback(() => setOpen(false), []);
 
@@ -132,6 +168,26 @@ export function SystemCapsule() {
               role="tab"
               aria-selected={item.tier === tier}
               onClick={() => handleTier(item.tier)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="vps-kv-list" style={{ marginTop: 8 }}>
+          <div className="kv-row">
+            <span>图片上下文上限</span>
+          </div>
+        </div>
+        <div className="segmented" role="tablist" aria-label="图片上下文上限">
+          {IMAGE_BUDGETS.map((item) => (
+            <button
+              key={item.mb}
+              className="seg-tab tnum"
+              type="button"
+              role="tab"
+              aria-selected={item.mb === imageBudgetMb}
+              onClick={() => handleImageBudget(item.mb)}
             >
               {item.label}
             </button>

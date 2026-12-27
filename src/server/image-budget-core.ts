@@ -1,0 +1,279 @@
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+export type ImageBudgetMb = 2 | 4 | 8;
+export const IMAGE_BUDGET_OPTIONS: readonly ImageBudgetMb[] = [2, 4, 8];
+export const DEFAULT_IMAGE_BUDGET_MB: ImageBudgetMb = 4;
+export interface PersistedImageBudget {
+  budgetMb: ImageBudgetMb;
+  pinnedBySession?: Record<string, string[]>;
+}
+
+const configPath = (dir: string) => join(dir, "webui-image-budget.json");
+const defaults = (): PersistedImageBudget => ({ budgetMb: DEFAULT_IMAGE_BUDGET_MB });
+
+export function isValidImageBudgetMb(value: unknown): value is ImageBudgetMb {
+  return IMAGE_BUDGET_OPTIONS.some((option) => option === value);
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function parseConfig(text: string): PersistedImageBudget {
+  const cfg: unknown = JSON.parse(text);
+  if (!record(cfg) || !isValidImageBudgetMb(cfg.budgetMb)) return defaults();
+  const pins = cfg.pinnedBySession;
+  if (pins === undefined) return { budgetMb: cfg.budgetMb };
+  if (!record(pins) || !Object.values(pins).every(
+    (ids) => Array.isArray(ids) && ids.every((id) => typeof id === "string"),
+  )) return defaults();
+  return { budgetMb: cfg.budgetMb, pinnedBySession: pins as Record<string, string[]> };
+}
+
+export function readImageBudgetConfigSync(agentDir: string): PersistedImageBudget {
+  try {
+    return parseConfig(readFileSync(configPath(agentDir), "utf8"));
+  } catch {
+    return defaults();
+  }
+}
+
+export async function readImageBudgetConfig(agentDir: string): Promise<PersistedImageBudget> {
+  try {
+    return parseConfig(await readFile(configPath(agentDir), "utf8"));
+  } catch {
+    return defaults();
+  }
+}
+
+export async function writeImageBudgetConfig(
+  agentDir: string,
+  patch: Partial<PersistedImageBudget>,
+): Promise<PersistedImageBudget> {
+  const cfg = await readImageBudgetConfig(agentDir);
+  if (isValidImageBudgetMb(patch.budgetMb)) cfg.budgetMb = patch.budgetMb;
+  if (patch.pinnedBySession !== undefined) cfg.pinnedBySession = patch.pinnedBySession;
+  await mkdir(agentDir, { recursive: true });
+  const file = configPath(agentDir);
+  const tmp = file + "." + randomUUID() + ".tmp";
+  try {
+    await writeFile(tmp, JSON.stringify(cfg, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    await rename(tmp, file);
+  } finally {
+    await unlink(tmp).catch(() => {});
+  }
+  return cfg;
+}
+
+export function getPinnedForSession(cfg: PersistedImageBudget, sessionId: string | undefined): Set<string> {
+  const ids = sessionId && cfg.pinnedBySession?.[sessionId];
+  return new Set(Array.isArray(ids) ? ids : []);
+}
+
+function rawData(data: string): string {
+  return data.replace(/^data:[^,]*;base64,/i, "");
+}
+
+export function imageHash(base64Data: string): string {
+  return createHash("sha256").update(rawData(base64Data)).digest("hex").slice(0, 16);
+}
+
+export interface ImageCompressResult {
+  data: string;
+  mimeType: string;
+}
+export type ImageCompressor = (
+  base64: string, mimeType: string, opts: { maxDim: number; targetMaxBytes: number },
+) => Promise<ImageCompressResult | null>;
+
+export interface ImageBudgetOptions {
+  budgetMb: ImageBudgetMb;
+  pinnedIds?: ReadonlySet<string>;
+  compressImage?: ImageCompressor;
+  cache?: Map<string, ImageCompressResult>;
+  maxCacheEntries?: number;
+}
+
+export interface ImageBudgetStats {
+  totalImages: number;
+  keptImages: number;
+  omittedImages: number;
+  keptBytes: number;
+  originalBytes: number;
+  compressedCount: number;
+  budgetBytes: number;
+}
+
+const MB = 1024 * 1024;
+function formatMb(bytes: number): string {
+  return (bytes / MB).toFixed(1) + " MB";
+}
+
+export function formatImageBudgetStatus(stats: ImageBudgetStats): string {
+  if (!stats.totalImages) return "";
+  const status = `带图 ${stats.keptImages} 张 · 约 ${formatMb(stats.keptBytes)}`;
+  return stats.omittedImages ? status + ` · 已省略 ${stats.omittedImages} 张` : status;
+}
+
+interface Message {
+  role?: string;
+  content?: unknown;
+  toolCallId?: string;
+}
+
+interface Candidate {
+  msgIndex: number;
+  blockIndex: number;
+  turn: number;
+  user: boolean;
+  sourcePath?: string;
+  hash: string;
+  raw: string;
+  mimeType: string;
+  bytes: number;
+  compressed?: ImageCompressResult;
+}
+
+function toolPath(block: Record<string, unknown>): string | undefined {
+  for (const args of [block.args, block.arguments, block.input]) {
+    if (!record(args)) continue;
+    for (const key of ["path", "file", "filePath", "filename"]) {
+      const value = args[key];
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+  }
+}
+
+function scan(messages: readonly Message[]) {
+  let turn = -1;
+  const paths = new Map<string, string>();
+  const images: Candidate[] = [];
+  messages.forEach(({ role, content, toolCallId }, msgIndex) => {
+    const user = role === "user";
+    if (user) turn++;
+    if (!Array.isArray(content)) return;
+    if (role === "assistant") {
+      for (const block of content) {
+        if (block?.type !== "toolCall" && block?.type !== "tool-call") continue;
+        const id = block.id ?? block.toolCallId;
+        const path = toolPath(block);
+        if (typeof id === "string" && path) paths.set(id, path);
+      }
+      return;
+    }
+    if (!user && role !== "toolResult") return;
+    const text = content.filter((b) => b?.type === "text" && typeof b.text === "string")
+      .map((b) => b.text).join("\n");
+    const uploads = text.split("[已上传文件]").slice(1).join("\n").split(/\r?\n/)
+      .filter((line) => line.startsWith("- "))
+      .map((line) => line.split(" | ").slice(3).join(" | ").trim());
+    const fallback = /(?:^|[\s"'（(：:])((?:[A-Za-z]:)?[^\s"'<>]+?\.(?:png|jpe?g|webp|gif|bmp))(?=$|[\s"'）),，。;:])/i;
+    const toolSource = user ? undefined : paths.get(toolCallId ?? "") ?? text.match(fallback)?.[1];
+    let ordinal = 0;
+    content.forEach((block, blockIndex) => {
+      if (block?.type !== "image" || typeof block.data !== "string") return;
+      const sourcePath = user ? uploads[ordinal++] : toolSource;
+      if (!block.data || /^(?:\/|https?:\/\/)/i.test(block.data)) return;
+      const raw = rawData(block.data);
+      if (!raw) return;
+      images.push({
+        msgIndex, blockIndex, turn, user, sourcePath, raw,
+        hash: imageHash(raw), bytes: Buffer.byteLength(raw),
+        mimeType: block.mimeType || block.data.match(/^data:([^;,]+)/i)?.[1] || "image/png",
+      });
+    });
+  });
+  return { images, lastTurn: turn };
+}
+
+async function compress(img: Candidate, options: ImageBudgetOptions) {
+  const { cache, compressImage, maxCacheEntries = 64 } = options;
+  if (!compressImage) return;
+  let result = cache?.get(img.hash);
+  if (!result) {
+    try {
+      result = await compressImage(img.raw, img.mimeType, {
+        maxDim: 1536, targetMaxBytes: 360 * 1024,
+      }) ?? undefined;
+    } catch {
+      return;
+    }
+  }
+  if (!result?.data) return;
+  const data = rawData(result.data);
+  const bytes = Buffer.byteLength(data);
+  if (!bytes || bytes >= img.bytes) return;
+  img.compressed = { data, mimeType: result.mimeType };
+  img.bytes = bytes;
+  if (cache) {
+    cache.delete(img.hash);
+    cache.set(img.hash, img.compressed);
+    while (cache.size > Math.max(0, maxCacheEntries)) cache.delete(cache.keys().next().value!);
+  }
+}
+
+export async function applyImageBudget<T extends Message>(
+  messages: readonly T[], options: ImageBudgetOptions,
+): Promise<{ messages: T[]; changed: boolean; stats: ImageBudgetStats }> {
+  const { images, lastTurn } = scan(messages);
+  const budgetBytes = options.budgetMb * MB;
+  const sum = () => images.reduce((n, img) => n + img.bytes, 0);
+  const originalBytes = sum();
+  if (options.compressImage && (originalBytes > budgetBytes ||
+    (originalBytes > budgetBytes * 0.75 && images.some((img) => img.bytes > 512 * 1024)))) {
+    const large = images.filter((img) => img.bytes > 320 * 1024);
+    for (const img of large.sort((a, b) => b.bytes - a.bytes)) await compress(img, options);
+  }
+
+  function tier(img: Candidate) {
+    const pins = options.pinnedIds;
+    if (pins?.has(img.hash) || (img.sourcePath && pins?.has(img.sourcePath))) return 3;
+    if (img.turn >= Math.max(0, lastTurn - 1)) return 2;
+    return img.turn === 0 && img.user ? 1 : 0;
+  }
+
+  let keptBytes = sum();
+  const omitted = new Set<Candidate>();
+  if (keptBytes > budgetBytes) {
+    images.sort((a, b) => tier(b) - tier(a) || Number(b.user) - Number(a.user)
+      || b.msgIndex - a.msgIndex || b.blockIndex - a.blockIndex);
+    keptBytes = 0;
+    for (const img of images) {
+      if (keptBytes + img.bytes <= budgetBytes) keptBytes += img.bytes;
+      else omitted.add(img);
+    }
+    if (!keptBytes && images.length && images[0].bytes <= Math.floor(budgetBytes * 1.25)) {
+      omitted.delete(images[0]);
+      keptBytes = images[0].bytes;
+    }
+  }
+
+  let next = messages as T[];
+  let compressedCount = 0;
+  for (const img of images) {
+    const { msgIndex, blockIndex, compressed, sourcePath } = img;
+    if (compressed) compressedCount++;
+    if (!compressed && !omitted.has(img)) continue;
+    if (next === messages) next = messages.slice();
+    if (next[msgIndex] === messages[msgIndex]) {
+      next[msgIndex] = { ...messages[msgIndex], content: (messages[msgIndex].content as unknown[]).slice() };
+    }
+    const blocks = next[msgIndex].content as Record<string, unknown>[];
+    blocks[blockIndex] = omitted.has(img) ? {
+      type: "text",
+      text: sourcePath
+        ? `[历史图片已省流省略 · 路径: ${sourcePath} · 如需细看请重新 read]`
+        : "[历史图片已省流省略 · 如需细看请重新读取原文件]",
+    } : { ...blocks[blockIndex], ...compressed };
+  }
+  return {
+    messages: next, changed: next !== messages,
+    stats: {
+      totalImages: images.length, keptImages: images.length - omitted.size,
+      omittedImages: omitted.size, keptBytes, originalBytes, compressedCount, budgetBytes,
+    },
+  };
+}

@@ -3,7 +3,7 @@
  * Pure Node.js ESM with strict LF splitting (preserving U+2028/U+2029).
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {
@@ -140,7 +140,10 @@ function formatSnippetTitle(text: string): string {
   return `${collapsed.slice(0, MAX_SNIPPET_LEN - 1)}…`;
 }
 
-function extractUserContent(content: unknown): { text: string; images: ImageAttachment[] } {
+function extractUserContent(
+  content: unknown,
+  lazy?: { sessionId: string; branchIndex: number },
+): { text: string; images: ImageAttachment[] } {
   if (typeof content === "string") {
     return { text: content, images: [] };
   }
@@ -149,7 +152,8 @@ function extractUserContent(content: unknown): { text: string; images: ImageAtta
   }
   const textParts: string[] = [];
   const images: ImageAttachment[] = [];
-  for (const block of content) {
+  for (let blockIdx = 0; blockIdx < content.length; blockIdx += 1) {
+    const block = content[blockIdx];
     if (!block || typeof block !== "object") {
       continue;
     }
@@ -157,9 +161,12 @@ function extractUserContent(content: unknown): { text: string; images: ImageAtta
     if (rec.type === "text" && typeof rec.text === "string") {
       textParts.push(rec.text);
     } else if (rec.type === "image" && typeof rec.data === "string" && typeof rec.mimeType === "string") {
+      const data = lazy
+        ? `/api/sessions/${encodeURIComponent(lazy.sessionId)}/images/u-${lazy.branchIndex}-${blockIdx}`
+        : rec.data;
       images.push({
         type: "image",
-        data: rec.data,
+        data,
         mimeType: rec.mimeType,
       });
     }
@@ -267,7 +274,10 @@ function extractToolUiResource(
   return pick(recMeta) ?? pick(detailsMeta) ?? pick(resultMeta);
 }
 
-function extractToolResultContent(content: unknown): {
+function extractToolResultContent(
+  content: unknown,
+  lazy?: { sessionId: string; branchIndex: number },
+): {
   output: string;
   images: GeneratedImageAsset[];
 } {
@@ -288,10 +298,13 @@ function extractToolResultContent(content: unknown): {
     if (rec.type === "text" && typeof rec.text === "string") {
       textParts.push(rec.text);
     } else if (rec.type === "image" && typeof rec.data === "string" && typeof rec.mimeType === "string") {
+      const data = lazy
+        ? `/api/sessions/${encodeURIComponent(lazy.sessionId)}/images/t-${lazy.branchIndex}-${i}`
+        : rec.data;
       images.push({
-        id: `img-${i}-${randomUUID().slice(0, 8)}`,
+        id: lazy ? `t-${lazy.branchIndex}-${i}` : `img-${i}-${randomUUID().slice(0, 8)}`,
         mimeType: rec.mimeType,
-        data: rec.data,
+        data,
         alt: typeof rec.alt === "string" ? rec.alt : null,
         path: typeof rec.path === "string" ? rec.path : null,
         width: typeof rec.width === "number" ? rec.width : null,
@@ -531,6 +544,7 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
 export async function readSessionHistory(
   filePath: string,
   fallbackSessionId?: string,
+  options?: { lazyImages?: boolean },
 ): Promise<SessionHistoryResponse> {
   const buf = await fs.readFile(filePath);
   const records = parseJsonlRecords(buf);
@@ -621,7 +635,10 @@ export async function readSessionHistory(
       const msgTimestamp = normalizeTimestamp(msg.timestamp, timestamp);
 
       if (msg.role === "user") {
-        const { text, images } = extractUserContent(msg.content);
+        const { text, images } = extractUserContent(
+          msg.content,
+          options?.lazyImages ? { sessionId, branchIndex: i } : undefined,
+        );
         if (!firstUserSnippet) {
           const snippet = formatSnippetTitle(text);
           if (snippet !== DEFAULT_TITLE) {
@@ -760,7 +777,10 @@ export async function readSessionHistory(
         if (toolCallId) {
           const owner = toolCallOwners.get(toolCallId);
           if (owner) {
-            const { output, images } = extractToolResultContent(msg.content);
+            const { output, images } = extractToolResultContent(
+              msg.content,
+              options?.lazyImages ? { sessionId, branchIndex: i } : undefined,
+            );
             const isError = Boolean(msg.isError);
             owner.tool.output = output;
             owner.tool.isError = isError;
@@ -803,6 +823,51 @@ export async function readSessionHistory(
     leafEntryId,
     updatedAt,
   };
+}
+
+const SESSION_IMAGE_ID_RE = /^([ut])-(\d+)-(\d+)$/;
+
+/**
+ * Reads a single image block from a session's active branch by deterministic `imageId`.
+ */
+export async function readSessionImage(
+  filePath: string,
+  imageId: string,
+): Promise<{ data: Buffer; mimeType: string; etag: string } | null> {
+  const match = SESSION_IMAGE_ID_RE.exec(imageId);
+  if (!match) return null;
+  const kind = match[1]!;
+  const branchIndex = Number(match[2]);
+  const blockIndex = Number(match[3]);
+  if (!Number.isInteger(branchIndex) || !Number.isInteger(blockIndex) || branchIndex < 0 || blockIndex < 0) {
+    return null;
+  }
+
+  const buf = await fs.readFile(filePath);
+  const records = parseJsonlRecords(buf);
+  const { branch } = extractActiveBranch(records);
+  const entry = branch[branchIndex];
+  if (!entry || entry.type !== "message" || !entry.message || typeof entry.message !== "object") {
+    return null;
+  }
+  const msg = entry.message as Record<string, unknown>;
+  const expectedRole = kind === "u" ? "user" : "toolResult";
+  if (msg.role !== expectedRole || !Array.isArray(msg.content)) {
+    return null;
+  }
+  const block = msg.content[blockIndex];
+  if (!block || typeof block !== "object") {
+    return null;
+  }
+  const rec = block as Record<string, unknown>;
+  if (rec.type !== "image" || typeof rec.data !== "string" || typeof rec.mimeType !== "string") {
+    return null;
+  }
+
+  const rawData = rec.data.replace(/^data:[^;]+;base64,/i, "");
+  const data = Buffer.from(rawData, "base64");
+  const etag = `"${createHash("sha256").update(data).digest("hex").slice(0, 24)}"`;
+  return { data, mimeType: rec.mimeType, etag };
 }
 
 /**

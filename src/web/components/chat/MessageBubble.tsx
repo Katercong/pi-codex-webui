@@ -99,11 +99,17 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
     selectUploadFile,
     openLightbox,
     forkSessionAt,
+    transport,
   } = useApp();
 
   const { files: uploadedFiles, bodyText } = useMemo(
     () => parseUploadedFilesFromMessage(message.text),
     [message.text],
+  );
+
+  const uploadedImages = useMemo(
+    () => uploadedFiles.filter((f) => f.mimeType.startsWith("image/")),
+    [uploadedFiles],
   );
 
   const handleOpenMention = useCallback(
@@ -126,12 +132,23 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
 
   const lightboxItems = useMemo<LightboxImage[]>(
     () =>
-      message.images.map((img, idx) => ({
-        src: toImageSrc(img),
-        title: `附件图片 ${idx + 1}`,
-        path: null,
-      })),
-    [message.images],
+      message.images.map((img, idx) => {
+        const matchedOriginal =
+          uploadedImages.length === message.images.length ? uploadedImages[idx] : undefined;
+        if (matchedOriginal && transport) {
+          return {
+            src: transport.rawUploadUrl(matchedOriginal.sessionId, matchedOriginal.uploadId),
+            title: matchedOriginal.name,
+            path: matchedOriginal.path,
+          };
+        }
+        return {
+          src: toImageSrc(img),
+          title: `附件图片 ${idx + 1}`,
+          path: null,
+        };
+      }),
+    [message.images, uploadedImages, transport],
   );
 
   const renderedText = useMemo<ReactNode[]>(() => {

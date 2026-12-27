@@ -63,5 +63,13 @@ export interface HealthResponse {
   hasConfiguredProvider: boolean;
 }
 
+/** 图片上下文预算档位（MB）。 */
+export type ImageBudgetMb = 2 | 4 | 8;
+
+/** 图片上下文预算配置。 */
+export interface ImageBudgetConfig {
+  budgetMb: ImageBudgetMb;
+}
+
 /** WebSocket / SSH 隧道连接状态。 */
 export type ConnectionState = "connected" | "reconnecting" | "disconnected";

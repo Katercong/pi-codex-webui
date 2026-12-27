@@ -32,6 +32,7 @@ import { PlusMenu } from "./PlusMenu";
 import { QueueStrip } from "./QueueStrip";
 import { SlashCommandPopover } from "./SlashCommandPopover";
 import { formatUploadedFilesPrefix } from "./uploadedFiles";
+import { compressImageForModel } from "./imageCompress";
 
 export interface ComposerProps {
   onOpenModelManager: () => void;
@@ -40,7 +41,6 @@ export interface ComposerProps {
   statusItems?: Record<string, string>;
 }
 
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_UPLOAD_FILE_BYTES = 50 * 1024 * 1024;
 const MAX_ATTACHMENTS = 10;
 const MULTIMODAL_IMAGE_MIMES = new Set([
@@ -81,32 +81,6 @@ function formatTokenCount(tokens: number): string {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
   if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}K`;
   return String(tokens);
-}
-
-function readFileAsAttachment(file: File): Promise<PendingAttachment> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === "string" ? reader.result : "";
-      const comma = result.indexOf(",");
-      const data = comma >= 0 ? result.slice(comma + 1) : result;
-      const mimeType = file.type || "image/png";
-      attachmentSeq += 1;
-      resolve({
-        id: `att-${Date.now().toString(36)}-${attachmentSeq}`,
-        kind: "image",
-        name: file.name || `image-${attachmentSeq}.png`,
-        sizeBytes: file.size,
-        attachment: {
-          type: "image",
-          data,
-          mimeType,
-        },
-      });
-    };
-    reader.onerror = () => reject(new Error("读取图片失败"));
-    reader.readAsDataURL(file);
-  });
 }
 
 interface TriggerMatch {
@@ -209,10 +183,14 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   );
   const thinkingLevel = normalizeThinkingLevel(activeThinkingLevel);
   const hasUploadingAttachment = composerAttachments.some(
-    (item) => item.kind === "file" && item.status === "uploading",
+    (item) =>
+      (item.kind === "file" && item.status === "uploading") ||
+      (item.kind === "image" && item.uploadStatus === "uploading"),
   );
   const hasFailedAttachment = composerAttachments.some(
-    (item) => item.kind === "file" && item.status === "error",
+    (item) =>
+      (item.kind === "file" && item.status === "error") ||
+      (item.kind === "image" && item.uploadStatus === "error"),
   );
   const hasPayload = composerText.trim().length > 0 || composerAttachments.length > 0;
 
@@ -328,24 +306,33 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   }, [usedTokens, contextWindow, percent, totalCostUsd]);
 
   const startFileUpload = useCallback(
-    async (attId: string, sessionId: string, file: File) => {
+    async (attId: string, sessionId: string, file: File, isImage = false) => {
       try {
         const uploaded = await transport.uploadFile(sessionId, file, (progress) => {
-          updateAttachment(attId, { progress });
+          if (isImage) updateAttachment(attId, { uploadProgress: progress });
+          else updateAttachment(attId, { progress });
         });
         if (removedUploadIdsRef.current.has(attId)) {
           removedUploadIdsRef.current.delete(attId);
           void transport.deleteUpload(uploaded.sessionId, uploaded.id).catch(() => {});
           return;
         }
-        updateAttachment(attId, { status: "ready", progress: 100, uploaded, error: undefined });
+        if (isImage) {
+          updateAttachment(attId, { uploadStatus: "ready", uploadProgress: 100, uploaded, uploadError: undefined });
+        } else {
+          updateAttachment(attId, { status: "ready", progress: 100, uploaded, error: undefined });
+        }
       } catch (err) {
         if (removedUploadIdsRef.current.has(attId)) {
           removedUploadIdsRef.current.delete(attId);
           return;
         }
         const message = err instanceof Error ? err.message : "上传失败";
-        updateAttachment(attId, { status: "error", error: message });
+        if (isImage) {
+          updateAttachment(attId, { uploadStatus: "error", uploadError: message });
+        } else {
+          updateAttachment(attId, { status: "error", error: message });
+        }
         pushToast(`${file.name}：${message}`, "err");
       }
     },
@@ -355,7 +342,10 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   const handleRemoveAttachment = useCallback(
     (id: string) => {
       const target = composerAttachments.find((item) => item.id === id);
-      if (target?.kind === "file" && target.status === "uploading") {
+      if (
+        (target?.kind === "file" && target.status === "uploading") ||
+        (target?.kind === "image" && target.uploadStatus === "uploading")
+      ) {
         removedUploadIdsRef.current.add(id);
       }
       removeAttachment(id);
@@ -364,13 +354,18 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   );
 
   const handleRetryAttachment = useCallback(
-    (item: Extract<PendingAttachment, { kind: "file" }>) => {
+    (item: PendingAttachment) => {
       if (!activeSession || !item.file) {
         pushToast("请先选择会话后重试", "warn");
         return;
       }
+      if (item.kind === "image") {
+        updateAttachment(item.id, { uploadStatus: "uploading", uploadProgress: 0, uploadError: undefined });
+        void startFileUpload(item.id, activeSession.id, item.file, true);
+        return;
+      }
       updateAttachment(item.id, { status: "uploading", progress: 0, error: undefined });
-      void startFileUpload(item.id, activeSession.id, item.file);
+      void startFileUpload(item.id, activeSession.id, item.file, false);
     },
     [activeSession, updateAttachment, startFileUpload, pushToast],
   );
@@ -396,12 +391,31 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
           pushToast(`单个文件不能超过 50 MB：${file.name}`, "warn");
           continue;
         }
-        const canSendAsImage =
-          supportsImage && MULTIMODAL_IMAGE_MIMES.has(file.type) && file.size <= MAX_IMAGE_BYTES;
+        const canSendAsImage = supportsImage && MULTIMODAL_IMAGE_MIMES.has(file.type);
         if (canSendAsImage) {
           try {
-            const item = await readFileAsAttachment(file);
-            addAttachment(item);
+            // 双通道：前端压缩轻量看图版给模型，同时无损原图落盘供 ComfyUI 读取与原图预览。
+            const compressed = await compressImageForModel(file);
+            attachmentSeq += 1;
+            const attId = `att-${Date.now().toString(36)}-${attachmentSeq}`;
+            const fileName = file.name || `image-${attachmentSeq}.png`;
+            addAttachment({
+              id: attId,
+              kind: "image",
+              name: fileName,
+              sizeBytes: file.size,
+              compressedSizeBytes: compressed.sizeBytes,
+              file,
+              attachment: {
+                type: "image",
+                data: compressed.data,
+                mimeType: compressed.mimeType,
+              },
+              ...(activeSession ? { uploadStatus: "uploading" as const, uploadProgress: 0 } : {}),
+            });
+            if (activeSession) {
+              void startFileUpload(attId, activeSession.id, file, true);
+            }
           } catch {
             pushToast("图片读取失败", "err");
           }
@@ -425,7 +439,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
           progress: 0,
           file,
         });
-        void startFileUpload(attId, activeSession.id, file);
+        void startFileUpload(attId, activeSession.id, file, false);
       }
     },
     [
@@ -551,8 +565,9 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
       }
       const readyFiles = composerAttachments
         .filter(
-          (item): item is Extract<PendingAttachment, { kind: "file" }> =>
-            item.kind === "file" && item.status === "ready" && Boolean(item.uploaded),
+          (item) =>
+            (item.kind === "file" && item.status === "ready" && Boolean(item.uploaded)) ||
+            (item.kind === "image" && item.uploadStatus === "ready" && Boolean(item.uploaded)),
         )
         .map((item) => item.uploaded!);
       const trimmed = composerText.trim();
@@ -920,7 +935,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
           {statusItems &&
             Object.entries(statusItems).map(([key, val]) => (
               <span key={key} className="composer-status-chip">
-                <span className="composer-status-key">{key}</span>
+                <span className="composer-status-key">{key === "image-budget" ? "图片" : key}</span>
                 <span className="composer-status-val tnum">{val}</span>
               </span>
             ))}

@@ -1,0 +1,263 @@
+// Self-contained tests for image budget governance, config persistence, lazy history images, and real pi extension loading.
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { after, describe, it } from "node:test";
+import {
+  applyImageBudget,
+  formatImageBudgetStatus,
+  imageHash,
+  readImageBudgetConfig,
+  writeImageBudgetConfig,
+} from "../src/server/image-budget-core.js";
+import { checkPiAvailability, PiRpcClient } from "../src/server/rpc-client.js";
+import { createWebUiServer } from "../src/server/server.js";
+import { readSessionHistory, readSessionImage } from "../src/server/session-reader.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function fakeImage(tag: string, sizeBytes: number): { type: "image"; data: string; mimeType: string } {
+  const raw = Buffer.alloc(Math.ceil((sizeBytes * 3) / 4));
+  raw.write(tag, 0, "utf8");
+  const data = raw.toString("base64").slice(0, sizeBytes);
+  return { type: "image", data, mimeType: "image/png" };
+}
+
+after(async () => {
+  for (const dir of tempDirs.splice(0, tempDirs.length)) {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+describe("Image budget core", () => {
+  it("persists budget config atomically and defaults to 4 MB", async () => {
+    const agentDir = await makeTempDir("pi-img-cfg-");
+    const def = await readImageBudgetConfig(agentDir);
+    assert.equal(def.budgetMb, 4);
+
+    const saved = await writeImageBudgetConfig(agentDir, { budgetMb: 2, pinnedBySession: { s1: ["abc"] } });
+    assert.equal(saved.budgetMb, 2);
+    assert.deepEqual(saved.pinnedBySession, { s1: ["abc"] });
+
+    const reloaded = await readImageBudgetConfig(agentDir);
+    assert.equal(reloaded.budgetMb, 2);
+    assert.deepEqual(reloaded.pinnedBySession, { s1: ["abc"] });
+  });
+
+  it("leaves messages untouched when under budget", async () => {
+    const img = fakeImage("small", 10_000);
+    const messages = [{ role: "user", content: [{ type: "text", text: "hi" }, img] }];
+    const res = await applyImageBudget(messages, { budgetMb: 4 });
+    assert.equal(res.changed, false);
+    assert.equal(res.messages, messages);
+    assert.equal(res.stats.totalImages, 1);
+    assert.equal(res.stats.keptImages, 1);
+    assert.equal(res.stats.omittedImages, 0);
+    assert.equal(formatImageBudgetStatus(res.stats), "带图 1 张 · 约 0.0 MB");
+  });
+
+  it("compresses oversized images and evicts older read images with path placeholders without mutating input", async () => {
+    const pinnedImg = fakeImage("pinned-ref", 1_200_000);
+    const firstTurnRef = fakeImage("first-turn", 1_200_000);
+    const oldReadImg1 = fakeImage("old-read-1", 1_200_000);
+    const oldReadImg2 = fakeImage("old-read-2", 1_200_000);
+    const oldReadImg3 = fakeImage("old-read-3", 1_200_000);
+    const recentImg = fakeImage("recent-1", 1_200_000);
+    const newestImg = fakeImage("newest-1", 1_200_000);
+
+    const messages = [
+      { role: "user", content: [{ type: "text", text: "initial ref" }, firstTurnRef] },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "outputs/old1.png" } }],
+      },
+      { role: "toolResult", toolCallId: "c1", content: [oldReadImg1] },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "c2", name: "read", arguments: { path: "outputs/old2.png" } }],
+      },
+      { role: "toolResult", toolCallId: "c2", content: [oldReadImg2] },
+      { role: "user", content: [{ type: "text", text: "keep this" }, pinnedImg] },
+      {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "c3", name: "read", arguments: { path: "outputs/old3.png" } }],
+      },
+      { role: "toolResult", toolCallId: "c3", content: [oldReadImg3] },
+      { role: "user", content: [{ type: "text", text: "turn penult" }, recentImg] },
+      { role: "user", content: [{ type: "text", text: "turn last" }, newestImg] },
+    ];
+
+    const originalSnapshot = structuredClone(messages);
+    const pinnedHash = imageHash(pinnedImg.data);
+    let compressCalls = 0;
+
+    // Simulate a compressor that shrinks images to 900KB (still > 2MB total for 7 images, forcing eviction too)
+    const res = await applyImageBudget(messages, {
+      budgetMb: 2,
+      pinnedIds: new Set([pinnedHash]),
+      compressImage: async (b64) => {
+        compressCalls += 1;
+        return { data: b64.slice(0, 900_000), mimeType: "image/webp" };
+      },
+    });
+
+    assert.equal(res.changed, true);
+    assert.ok(compressCalls > 0);
+    assert.ok(res.stats.keptBytes <= 2 * 1024 * 1024);
+    assert.ok(res.stats.omittedImages >= 4);
+    assert.ok(formatImageBudgetStatus(res.stats).includes("已省略"));
+
+    // Original input must remain completely unmutated
+    assert.deepEqual(messages, originalSnapshot);
+
+    // Pinned image (tier 3) and newest image (tier 2) MUST be preserved
+    const pinnedOut = (res.messages[5]!.content as Array<{ type: string }>)[1]!;
+    const newestOut = (res.messages[9]!.content as Array<{ type: string }>)[1]!;
+    assert.equal(pinnedOut.type, "image");
+    assert.equal(newestOut.type, "image");
+
+    // Old read image must be replaced by text placeholder containing its source path
+    const oldOut = (res.messages[2]!.content as Array<{ type: string; text?: string }>)[0]!;
+    assert.equal(oldOut.type, "text");
+    assert.ok(oldOut.text?.includes("outputs/old1.png"));
+  });
+});
+
+describe("Lazy history images & HTTP image-budget endpoints", () => {
+  it("replaces inline base64 with lazy URLs in /history, serves image with ETag/304, and persists budget", async () => {
+    const root = await makeTempDir("pi-img-http-");
+    const agentDir = path.join(root, "agent");
+    const workspaceDir = path.join(root, "workspace");
+    await fs.mkdir(agentDir, { recursive: true });
+    await fs.mkdir(workspaceDir, { recursive: true });
+
+    const server = await createWebUiServer({ host: "127.0.0.1", port: 0, agentDir });
+    try {
+      // Budget config REST
+      assert.deepEqual(await (await fetch(`${server.url}/api/system/image-budget`)).json(), { budgetMb: 4 });
+      const bad = await fetch(`${server.url}/api/system/image-budget`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ budgetMb: 99 }),
+      });
+      assert.equal(bad.status, 400);
+      const ok = await fetch(`${server.url}/api/system/image-budget`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ budgetMb: 8 }),
+      });
+      assert.equal(ok.status, 200);
+      assert.deepEqual(await ok.json(), { budgetMb: 8 });
+
+      // Session with inline user & toolResult base64 images
+      const sRes = await fetch(`${server.url}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: workspaceDir, title: "Image Lazy QA" }),
+      });
+      assert.equal(sRes.status, 201);
+      const session = await sRes.json();
+      const pngBytes = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+        "base64",
+      );
+      const pngB64 = pngBytes.toString("base64");
+      const rows = [
+        JSON.stringify({
+          type: "message",
+          id: "u1",
+          timestamp: "2026-01-01T00:00:01.000Z",
+          message: {
+            role: "user",
+            content: [
+              { type: "text", text: "看图" },
+              { type: "image", data: pngB64, mimeType: "image/png" },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "a1",
+          parentId: "u1",
+          timestamp: "2026-01-01T00:00:02.000Z",
+          message: {
+            role: "assistant",
+            content: [{ type: "toolCall", id: "tc1", name: "read", arguments: { path: "a.png" } }],
+          },
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "t1",
+          parentId: "a1",
+          timestamp: "2026-01-01T00:00:03.000Z",
+          message: {
+            role: "toolResult",
+            toolCallId: "tc1",
+            content: [{ type: "image", data: pngB64, mimeType: "image/png" }],
+          },
+        }),
+      ];
+      await fs.appendFile(session.filePath, rows.join("\n") + "\n", "utf8");
+
+      // Non-lazy default still keeps base64 for backward compatibility
+      const rawHistory = await readSessionHistory(session.filePath, session.id);
+      const rawUser = rawHistory.messages.find((m) => m.role === "user");
+      assert.ok(rawUser && rawUser.role === "user" && rawUser.images[0]?.data === pngB64);
+
+      // HTTP /history uses lazy URLs
+      const histRes = await fetch(`${server.url}/api/sessions/${encodeURIComponent(session.id)}/history`);
+      assert.equal(histRes.status, 200);
+      const histText = await histRes.text();
+      assert.equal(histText.includes(pngB64), false);
+      const hist = JSON.parse(histText);
+      const userUrl = hist.messages.find((m: { role: string }) => m.role === "user").images[0].data as string;
+      const toolUrl = hist.messages.find((m: { role: string }) => m.role === "assistant").images[0].data as string;
+      assert.ok(userUrl.startsWith(`/api/sessions/${encodeURIComponent(session.id)}/images/u-`));
+      assert.ok(toolUrl.startsWith(`/api/sessions/${encodeURIComponent(session.id)}/images/t-`));
+
+      // Fetching lazy image URL returns raw PNG bytes + ETag + 304
+      const imgRes = await fetch(`${server.url}${userUrl}`);
+      assert.equal(imgRes.status, 200);
+      assert.equal(imgRes.headers.get("content-type"), "image/png");
+      const etag = imgRes.headers.get("etag");
+      assert.ok(etag);
+      assert.deepEqual(Buffer.from(await imgRes.arrayBuffer()), pngBytes);
+
+      const notMod = await fetch(`${server.url}${userUrl}`, { headers: { "If-None-Match": etag } });
+      assert.equal(notMod.status, 304);
+
+      const badId = await fetch(`${server.url}/api/sessions/${encodeURIComponent(session.id)}/images/invalid`);
+      assert.equal(badId.status, 404);
+      assert.equal(await readSessionImage(session.filePath, "../secret"), null);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("loads image-budget-extension cleanly in real pi --mode rpc when pi CLI is available", async () => {
+    const avail = await checkPiAvailability();
+    if (!avail.piAvailable) return;
+    const root = await makeTempDir("pi-img-ext-");
+    const extPath = path.resolve("dist/src/server/image-budget-extension.js");
+    const client = new PiRpcClient({
+      cwd: root,
+      noSession: true,
+      extraArgs: ["-e", extPath, "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-context-files"],
+      extraEnv: { PI_WEBUI_AGENT_DIR: root, PI_WEBUI_SESSION_ID: "test-s1" },
+    });
+    try {
+      client.start();
+      const res = await client.sendCommand("get_state", undefined, 10_000);
+      assert.equal(res.success, true);
+    } finally {
+      await client.gracefulClose();
+    }
+  });
+});

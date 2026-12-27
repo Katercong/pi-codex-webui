@@ -1,4 +1,4 @@
-# v0.4.0 开发交接
+# v0.5.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -10,9 +10,16 @@
 
 ## 发布验收
 
-运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
+运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算与懒加载、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **图片上下文体积治理、双通道上传与历史图片懒加载（v0.5.0，阶段 A，与 Codex 协作完成）**：
+  - 新增 `src/server/image-budget-core.ts` 与 `src/server/image-budget-extension.ts`：Worker 交互会话自动挂载 `-e image-budget-extension.js`，在 `context` 钩子内执行二段压缩（优先 `pi` 内置 `image-resize-core`，回退 `python3` + `PIL`）与分级淘汰（固定参考图 > 最近 1–2 轮 > 首轮参考图 > 更早 `read` 临时图），不改写磁盘 JSONL 原图，状态经 `setStatus("image-budget", ...)` 输出。
+  - 新增 `GET /api/system/image-budget` 与 `POST /api/system/image-budget`（`2` / `4` / `8 MB`，默认 `4 MB`，原子写入 `webui-image-budget.json`），并在左下角 `SystemCapsule` 浮层新增分段切换开关。
+  - 图片上传升级为双通道：无损原图流式落盘 `<agentDir>/uploads/<sessionId>/`（供工作流读取与灯箱查看原图），前端 Canvas（`imageCompress.ts`）自动压缩轻量看图版（`<= 1536px`、`<= 320 KB`）发送给模型；移除附件同步清理磁盘原图。
+  - `GET /api/sessions/:id/history` 启用 `lazyImages: true`，新增 `GET/HEAD /api/sessions/:id/images/:imageId`（支持 `ETag` / `304`，SVG 附加 `sandbox` CSP）；前端重试历史消息时自动将懒加载 URL 还原为 base64。
+  - 新增 `test/image-budget.test.ts` 与双视口自包含浏览器回归 `test/browser-images.mjs`。
 
 - **插件侧栏开放接口与 MCP App 支持（v0.4.0，与 Codex 协作完成）**：
   - 新增共享契约 `src/shared/panels.ts` 并扩展 `ToolExecutionItem.uiResource`。

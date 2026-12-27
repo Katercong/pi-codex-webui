@@ -140,7 +140,13 @@ export type PendingAttachment =
       kind: "image";
       name: string;
       sizeBytes: number;
+      compressedSizeBytes?: number;
       attachment: ImageAttachment;
+      file?: File;
+      uploaded?: UploadedFileItem;
+      uploadStatus?: "uploading" | "ready" | "error";
+      uploadProgress?: number;
+      uploadError?: string;
     }
   | {
       id: string;
@@ -231,7 +237,12 @@ export interface AppState {
   setComposerText: (text: string) => void;
   composerAttachments: PendingAttachment[];
   addAttachment: (item: PendingAttachment) => void;
-  updateAttachment: (id: string, patch: Partial<Extract<PendingAttachment, { kind: "file" }>>) => void;
+  updateAttachment: (
+    id: string,
+    patch:
+      | Partial<Extract<PendingAttachment, { kind: "file" }>>
+      | Partial<Extract<PendingAttachment, { kind: "image" }>>,
+  ) => void;
   removeAttachment: (id: string) => void;
   draftBySession: Record<string, string>;
   queue: QueueEntry[];
@@ -1514,6 +1525,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
         pushToast("连接中断，已保留输入", "warn");
         return;
       }
+      // 重试历史失败消息时，将懒加载 URL 图片还原为 base64 再发往 WS。
+      const resolvedImages: ImageAttachment[] = await Promise.all(
+        images.map(async (img) => {
+          if (!img.data.startsWith("/")) return img;
+          try {
+            const resp = await fetch(img.data);
+            if (!resp.ok) return img;
+            const buf = new Uint8Array(await resp.arrayBuffer());
+            let bin = "";
+            for (let i = 0; i < buf.length; i += 0x8000) {
+              bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+            }
+            return { type: "image", mimeType: img.mimeType, data: btoa(bin) };
+          } catch {
+            return img;
+          }
+        }),
+      );
       window.dispatchEvent(new CustomEvent("pi:outgoing", { detail: sessionId }));
       if (!retry && text.trim() === "/compact") {
         setSessionRun(sessionId, "compacting", true);
@@ -1534,9 +1563,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setComposerText("");
         setComposerAttachments([]);
         if (kind === "steer") {
-          transport.send({ type: "steer", requestId, sessionId, message: text, images });
+          transport.send({ type: "steer", requestId, sessionId, message: text, images: resolvedImages });
         } else {
-          transport.send({ type: "followUp", requestId, sessionId, message: text, images });
+          transport.send({ type: "followUp", requestId, sessionId, message: text, images: resolvedImages });
         }
 
         return;
@@ -1551,7 +1580,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         role: "user" as const,
         id: requestId,
         text,
-        images,
+        images: resolvedImages,
         timestamp: new Date().toISOString(),
         entryId: null,
         delivery: "pending" as const,
@@ -1561,12 +1590,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           pending.current.delete(key);
       remember(
         "pending." + sessionId,
-        JSON.stringify({ key: requestId, text, baseline: messages.length, files: !!images.length }),
+        JSON.stringify({ key: requestId, text, baseline: messages.length, files: !!resolvedImages.length }),
       );
       pending.current.set(requestId, { sessionId, bubble, baseline: messages.length });
       setMessagesState((ms) => [
         ...ms.filter(
-          (m) => m.role !== "user" || !m.delivery || m.text !== text || m.images.length !== images.length,
+          (m) => m.role !== "user" || !m.delivery || m.text !== text || m.images.length !== resolvedImages.length,
         ),
         bubble,
       ]);
@@ -1578,7 +1607,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         sessionId,
         cwd,
         message: text,
-        images,
+        images: resolvedImages,
         ...(behavior && behavior !== "retry" ? { streamingBehavior: behavior } : {}),
       });
     },
@@ -1731,9 +1760,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const updateAttachment = useCallback(
-    (id: string, patch: Partial<Extract<PendingAttachment, { kind: "file" }>>) => {
+    (
+      id: string,
+      patch:
+        | Partial<Extract<PendingAttachment, { kind: "file" }>>
+        | Partial<Extract<PendingAttachment, { kind: "image" }>>,
+    ) => {
       setComposerAttachments((prev) =>
-        prev.map((item) => (item.id === id && item.kind === "file" ? { ...item, ...patch } : item)),
+        prev.map((item) => {
+          if (item.id !== id) return item;
+          if (item.kind === "file") {
+            return { ...item, ...(patch as Partial<Extract<PendingAttachment, { kind: "file" }>>) };
+          }
+          return { ...item, ...(patch as Partial<Extract<PendingAttachment, { kind: "image" }>>) };
+        }),
       );
     },
     [],
@@ -1743,7 +1783,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     (id: string) => {
       setComposerAttachments((prev) => {
         const target = prev.find((item) => item.id === id);
-        if (target?.kind === "file" && target.uploaded && transport) {
+        if (target?.uploaded && transport) {
           void transport.deleteUpload(target.uploaded.sessionId, target.uploaded.id).catch(() => {});
         }
         return prev.filter((item) => item.id !== id);

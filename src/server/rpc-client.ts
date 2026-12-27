@@ -80,6 +80,7 @@ export interface PiRpcClientOptions {
   sessionFile?: string;
   noSession?: boolean;
   extraArgs?: string[];
+  extraEnv?: Record<string, string>;
   piBin?: string;
   spawnFn?: typeof spawn;
   maxStderrLines?: number;
@@ -386,6 +387,7 @@ export class PiRpcClient extends EventEmitter {
     const spawnImpl = this.options.spawnFn ?? spawn;
     const child = spawnImpl(spec.command, args, {
       cwd: this.options.cwd,
+      ...(this.options.extraEnv ? { env: { ...process.env, ...this.options.extraEnv } } : {}),
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,
       windowsHide: true,

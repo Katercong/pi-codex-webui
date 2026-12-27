@@ -40,13 +40,18 @@ import { getMimeType, PathGuard, ServerApiError, toApiError } from "./path-guard
 import { checkPiAvailability } from "./rpc-client.js";
 import { UploadsService } from "./uploads-service.js";
 import { SessionIndex } from "./session-index.js";
-import { readSessionHistory } from "./session-reader.js";
+import { readSessionHistory, readSessionImage } from "./session-reader.js";
+import {
+  isValidImageBudgetMb,
+  readImageBudgetConfig,
+  writeImageBudgetConfig,
+} from "./image-budget-core.js";
 import { WorkerPool } from "./worker-pool.js";
 import { WsHub, type WsConnection } from "./ws.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 5174;
-const DEFAULT_VERSION = "0.4.0";
+const DEFAULT_VERSION = "0.5.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -640,13 +645,20 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     return timingSafeMatch(token, candidate);
   };
 
+  const imageBudgetExtensionPath = path.resolve(currentFileDir, "image-budget-extension.js");
+  const hasImageBudgetExtension = fsSync.existsSync(imageBudgetExtensionPath);
+
   const ensureWorkerForSession = async (sessionId: string): Promise<void> => {
     const session = sessionIndex.getSession(sessionId);
     if (!session?.cwd || !session.filePath) {
       throw new ServerApiError("NOT_FOUND", "会话不存在或缺少工作区路径", 404);
     }
     const cwd = await pathGuard.assertAllowedWorkspace(session.cwd);
-    await workerPool.ensureWorker(sessionId, cwd, session.filePath, session.title);
+    const extraArgs = hasImageBudgetExtension ? ["-e", imageBudgetExtensionPath] : undefined;
+    const extraEnv = hasImageBudgetExtension
+      ? { PI_WEBUI_AGENT_DIR: agentDir, PI_WEBUI_SESSION_ID: sessionId }
+      : undefined;
+    await workerPool.ensureWorker(sessionId, cwd, session.filePath, session.title, extraArgs, extraEnv);
   };
 
   const sendCommandResultError = (
@@ -1031,6 +1043,22 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       return;
     }
 
+    if (method === "GET" && pathname === "/api/system/image-budget") {
+      const cfg = await readImageBudgetConfig(agentDir);
+      sendJson(res, 200, { budgetMb: cfg.budgetMb });
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/system/image-budget") {
+      const body = await readJsonBody<{ budgetMb?: unknown }>(req);
+      if (!isValidImageBudgetMb(body.budgetMb)) {
+        throw new ServerApiError("BAD_REQUEST", "图片上下文上限仅支持 2、4 或 8 MB", 400);
+      }
+      const saved = await writeImageBudgetConfig(agentDir, { budgetMb: body.budgetMb });
+      sendJson(res, 200, { budgetMb: saved.budgetMb });
+      return;
+    }
+
     /* ------------------------------ 工作区 ------------------------------ */
 
     if (method === "GET" && pathname === "/api/workspaces") {
@@ -1115,6 +1143,37 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       return;
     }
 
+    const sessionImageMatch = /^\/api\/sessions\/([^/]+)\/images\/([^/]+)$/.exec(pathname);
+    if (sessionImageMatch && (method === "GET" || method === "HEAD")) {
+      const sessionId = decodeSegment(sessionImageMatch[1]!);
+      const imageId = decodeSegment(sessionImageMatch[2]!);
+      const session = sessionIndex.getSession(sessionId);
+      if (!session) {
+        throw new ServerApiError("NOT_FOUND", "会话不存在", 404);
+      }
+      const img = await readSessionImage(session.filePath, imageId);
+      if (!img) {
+        throw new ServerApiError("NOT_FOUND", "图片不存在", 404);
+      }
+      res.setHeader("ETag", img.etag);
+      res.setHeader("Cache-Control", "private, max-age=3600");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      if (req.headers["if-none-match"] === img.etag) {
+        res.statusCode = 304;
+        res.end();
+        return;
+      }
+      res.setHeader("Content-Type", img.mimeType);
+      res.setHeader("Content-Length", img.data.length);
+      if (img.mimeType.toLowerCase().includes("svg")) {
+        res.setHeader("Content-Security-Policy", "sandbox");
+      }
+      res.statusCode = 200;
+      if (method === "HEAD") res.end();
+      else res.end(img.data);
+      return;
+    }
+
     const sessionActionMatch = /^\/api\/sessions\/([^/]+)\/(history|fork|clone|rename)$/.exec(pathname);
     if (sessionActionMatch) {
       const sessionId = decodeSegment(sessionActionMatch[1]!);
@@ -1125,7 +1184,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         if (!session) {
           throw new ServerApiError("NOT_FOUND", "会话不存在", 404);
         }
-        const history = await readSessionHistory(session.filePath, session.id);
+        const history = await readSessionHistory(session.filePath, session.id, { lazyImages: true });
         if (!history.cwd && session.cwd) {
           history.cwd = session.cwd;
         }

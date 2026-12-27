@@ -1,6 +1,6 @@
 {
   "name": "pi-codex-webui",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Lightweight Codex-style WebUI for pi (@earendil-works/pi-coding-agent), optimized for 1GB VPS over SSH tunnels.",
   "license": "MIT",
   "keywords": [

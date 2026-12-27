@@ -7,11 +7,11 @@ import { formatFileSize, getFileBadge } from "./uploadedFiles";
 export interface AttachmentStripProps {
   items: PendingAttachment[];
   onRemove: (id: string) => void;
-  onRetry?: (item: Extract<PendingAttachment, { kind: "file" }>) => void;
+  onRetry?: (item: PendingAttachment) => void;
 }
 
 function toImageSrc(data: string, mimeType: string): string {
-  if (data.startsWith("data:")) return data;
+  if (data.startsWith("data:") || data.startsWith("/")) return data;
   return `data:${mimeType};base64,${data}`;
 }
 
@@ -22,16 +22,43 @@ export function AttachmentStrip({ items, onRemove, onRetry }: AttachmentStripPro
     <div className="composer-attachments" role="list" aria-label="待发送附件">
       {items.map((item) => {
         if (item.kind === "image") {
+          const uploadMeta =
+            item.uploadStatus === "uploading"
+              ? `原图上传 ${item.uploadProgress ?? 0}%`
+              : item.uploadStatus === "error"
+                ? item.uploadError || "原图上传失败"
+                : item.compressedSizeBytes && item.compressedSizeBytes < item.sizeBytes
+                  ? `看图 ${formatFileSize(item.compressedSizeBytes)}`
+                  : formatFileSize(item.sizeBytes);
           return (
-            <div key={item.id} className="attachment-chip" role="listitem">
+            <div
+              key={item.id}
+              className={`attachment-chip${item.uploadStatus === "error" ? " is-error" : ""}${item.uploadStatus === "uploading" ? " is-uploading" : ""}`}
+              role="listitem"
+            >
               <img
                 className="attachment-thumb"
                 src={toImageSrc(item.attachment.data, item.attachment.mimeType)}
                 alt={item.name}
               />
-              <span className="attachment-name" title={item.name}>
-                {item.name}
+              <span className="attachment-file-info">
+                <span className="attachment-name" title={item.name}>
+                  {item.name}
+                </span>
+                <span className="attachment-meta tnum" title={uploadMeta}>
+                  {uploadMeta}
+                </span>
               </span>
+              {item.uploadStatus === "error" && item.file && onRetry && (
+                <button
+                  type="button"
+                  className="attachment-retry"
+                  aria-label={`重试上传 ${item.name}`}
+                  onClick={() => onRetry(item)}
+                >
+                  重试
+                </button>
+              )}
               <button
                 type="button"
                 className="attachment-remove"
