@@ -235,6 +235,22 @@ export interface FsTreeResponse {
   truncated: boolean;
 }
 
+export interface FsExistsUploadRef {
+  sessionId: string;
+  id: string;
+}
+
+export interface FsExistsRequest {
+  cwd: string;
+  paths: string[];
+  uploads?: FsExistsUploadRef[];
+}
+
+export interface FsExistsResponse {
+  existing: string[];
+  existingUploads?: string[];
+}
+
 /** `GET /api/fs/search?cwd=...&q=...` 返回。 */
 export interface FsSearchResponse {
   cwd: string;

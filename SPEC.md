@@ -165,6 +165,7 @@ pi-codex-webui/
    - 导出 `PREVIEW_WIDTH_BUCKETS = [160, 480, 720, 1280]`、`snapPreviewWidth`、`isRasterImage` 与 `ImagePreviewService`。
    - `/api/fs/raw`、`/api/uploads/:sessionId/:id/raw`、`/api/sessions/:id/images/:imageId` 均支持 `GET`/`HEAD`、`ETag` / `If-None-Match`（`304`）、`Cache-Control` 及可选 `?w=` 缩略图参数（跳过 SVG/GIF 与极小图片，按 `sha256(sourceKey|versionKey|width)` 原子缓存至 `<agentDir>/cache/thumbs/`，上限 `500` 文件 / `64 MiB`，并发上限 `3`，同键去重；Pillow 失败或缩略图不小于原图时回退原图）。
    - 前端 `imagePaths.ts` 新增 `withImagePreviewWidth` 与 `imageSources`；`AgentImageCard` 渲染 `720px` 预览并在原图未直出前不覆盖分辨率显示，失败回调仍传 `originalSrc`；`UserBubble` 缩略图走 `480px`；`Lightbox` 胶片条走 `160px`，主舞台与并排/卷帘对比通过 `useProgressiveImage` 先显 `720px` 预览并在后台静默预载无损原图后无缝切换（升级期间底部显示「原图加载中…」）。
+   - `v0.9.1` 补齐批量路径预检 `POST /api/fs/exists`（`FsExistsRequest` / `FsExistsResponse`，`checkFsFilesExist` 上限 `64` 条路径、`uploads` 上限 `32` 条，单项越界/缺失/目录静默排除不阻断整批）与前端微任务合并钩子 `useVerifiedAutoAssets`（成功缓存 `60s`、缺失缓存 `5s`、瞬时网络失败不负缓存）；未确认存在的不自动挂载卡片，确认缺失同步标记避免进入灯箱胶片条；可选探测卡在 `onLoad` 前仅渲染离流 `1×1` 透明探针（`.agent-img-probe`），杜绝弱网空灰条与无效 `404` 占满连接池。
 
 ---
 

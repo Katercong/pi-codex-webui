@@ -159,6 +159,11 @@ try {
       await page.locator(".lightbox-backdrop.open .lb-img").waitFor();
       await page.getByRole("button", { name: "关闭预览" }).click();
 
+      const rawRequests = [];
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.pathname === "/api/fs/raw") rawRequests.push(url);
+      });
       // 4. Phase B: Workspace path auto-preview (hides missing path silently), adaptive grid, filmstrip, 800% zoom, and A/B compare
       await fs.mkdir(path.join(realWs, "renders"), { recursive: true });
       const pngA = Buffer.from(
@@ -203,7 +208,8 @@ try {
       await page.getByText("Gallery Compare QA", { exact: true }).first().click();
       await page.locator('.agent-img-stage img[alt="comfy_a.png"]').waitFor();
       await page.locator('.agent-img-stage img[alt="comfy_b.png"]').waitFor();
-      await page.waitForTimeout(350);
+      await page.waitForFunction(() => ["comfy_a.png", "comfy_b.png"].every((name) =>
+        document.querySelector(`.agent-img-stage img[alt="${name}"]`)?.naturalWidth > 0));
 
       // Missing image path must be silently hidden (no broken image card)
       assert.equal(await page.locator('.agent-img-card', { hasText: "missing.png" }).count(), 0);
@@ -217,6 +223,7 @@ try {
       await page.locator('.agent-img-stage', { has: page.locator('img[alt="comfy_a.png"]') }).click();
       await page.locator(".lightbox-backdrop.open").waitFor();
       assert.equal(await page.locator(".lb-filmstrip .lb-thumb").count(), 3);
+      assert.equal(rawRequests.filter((url) => url.searchParams.get("rel") === "renders/missing.png").length, 0);
 
       // Zoom up past 400% (max 800%)
       await page.locator(".lightbox-backdrop").getByRole("button", { name: "1:1", exact: true }).click();

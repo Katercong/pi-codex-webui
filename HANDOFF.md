@@ -1,4 +1,4 @@
-# v0.9.0 开发交接
+# v0.9.1 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,12 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览与灯箱 A/B 对比、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **自动预览图片批量预检与零空灰条优化（v0.9.1，与 Codex 协作完成）**：
+  - 在 `src/shared/protocol.ts` 新增 `FsExistsUploadRef`、`FsExistsRequest`、`FsExistsResponse`；在 `src/server/fs-service.ts` 导出 `checkFsFilesExist`（单批上限 `64` 路径，排除目录/缺失/越界/符号链接逃逸不中断整批），在 `src/server/server.ts` 新增 `POST /api/fs/exists`（同时支持最多 `32` 条会话上传文件校验），并接入 `CodexTransport.checkFsExists`。
+  - 新增 `src/web/components/chat/useVerifiedAssets.ts`（`useVerifiedAutoAssets`、`clearVerifiedAssetsCache`）：按工作区微任务合并为单次批量校验请求，正缓存 `60s` / 负缓存 `5s`（网络错误不负缓存），缺失路径同步调用 `markImageFailed` 不进入灯箱胶片条，未确认存在前不挂载卡片、零无效 `404` 请求。
+  - 在 `MessageBubble.tsx` 接入 `useVerifiedAutoAssets`；在 `AgentImageCard.tsx` 与 `chat.css` 让 `optional` 探测卡在 `onLoad` 完成前仅渲染离流 `1×1` 透明 `.agent-img-probe`（不渲染空灰卡片外壳），杜绝弱网满屏空灰条。
+  - 扩充 `test/image-preview.test.ts` 与 `test/browser-images.mjs`（断言 `renders/missing.png` 触发 `0` 次 `/api/fs/raw` 请求），全套 **74/74** 单测与全部隔离浏览器回归通过。
 
 - **图片缩略图极速预览与多批次防 502 上下文治理（v0.9.0，与 Codex 协作完成）**：
   - 在 `src/server/image-budget-core.ts` 与 `src/server/image-budget-extension.ts` 新增同轮次新批次读图覆盖旧批次 Read-Once 过期、`maxKeptImages` 数量硬上限（`2/4/8 MB` 默认 `6/8/12` 张）、自适应主动压缩（`>= 6` 张时 `1280px / 200 KiB`）、溢出二次收紧（`1024px`），并全链路透传 `targetMaxBytes` 至 `resizeImageInProcess` 与 `compressWithPillow`（补齐最终最小 JPEG 兜底写入）。

@@ -15,6 +15,23 @@ import {
 
 export const MAX_PREVIEW_BYTES = 512 * 1024;
 
+const MAX_EXISTS_PATHS = 64;
+
+export async function checkFsFilesExist(guard: PathGuard, cwd: string, rels: string[]): Promise<string[]> {
+  const workspaceRoot = await guard.assertAllowedWorkspace(cwd);
+  const paths = [...new Set(rels.filter((rel) => typeof rel === "string" && rel.trim()))].slice(0, MAX_EXISTS_PATHS);
+  const results = await Promise.all(paths.map(async (rel) => {
+    try {
+      const target = await guard.resolveSafePath(workspaceRoot, rel);
+      const stat = await fs.stat(target);
+      return stat.isFile() ? rel : null;
+    } catch {
+      return null;
+    }
+  }));
+  return results.filter((rel) => rel !== null);
+}
+
 const MAX_SEARCH_VISITED = 4000;
 const BINARY_SNIFF_BYTES = 8192;
 const SKIPPED_DIRS = new Set([".git", "node_modules", "dist", ".next", ".turbo", "coverage"]);

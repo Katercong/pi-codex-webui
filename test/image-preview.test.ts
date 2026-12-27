@@ -4,6 +4,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { it } from "node:test";
+import { checkFsFilesExist } from "../src/server/fs-service.js";
+import { PathGuard } from "../src/server/path-guard.js";
 import { snapPreviewWidth } from "../src/server/image-preview-service.js";
 import { createWebUiServer } from "../src/server/server.js";
 import { withImagePreviewWidth } from "../src/web/components/chat/imagePaths.js";
@@ -53,6 +55,18 @@ Image.frombytes("RGB", (1200,900), os.urandom(1200*900*3)).save(sys.stdout.buffe
   await fs.writeFile(path.join(cwd, "a.png"), png);
   const upload = await (await fetch(server.url + "/api/uploads?sessionId=" + session.id + "&name=图片.png",
     { method: "POST", body: png })).json();
+  await fs.writeFile(path.join(root, "outside.png"), png);
+  await fs.symlink("../outside.png", path.join(cwd, "escape.png"));
+  const paths = ["", "a.png", "a.png", "missing.png", ".", "../outside.png", "escape.png", "a.svg"];
+  const existing = ["a.png", "a.svg"];
+  assert.deepEqual(await checkFsFilesExist(new PathGuard([cwd]), cwd, paths), existing);
+  const ref = { sessionId: session.id, id: upload.id };
+  const exists = await fetch(server.url + "/api/fs/exists", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ cwd, paths, uploads: [ref, ref, { ...ref, id: "missing" }] }),
+  });
+  assert.equal(exists.status, 200);
+  assert.deepEqual(await exists.json(), { existing, existingUploads: [session.id + "/" + upload.id] });
   const raw = base + "a.png";
   const uploaded = server.url + "/api/uploads/" + session.id + "/" + upload.id + "/raw";
   async function check(url: string, preview = false) {

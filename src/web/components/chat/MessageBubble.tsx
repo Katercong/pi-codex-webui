@@ -11,6 +11,7 @@ import { getFileBadge } from "../composer/uploadedFiles";
 import { ActionMenu } from "../ui/ActionMenu";
 import { copyText } from "./MarkdownRenderer";
 import { IconCopy, IconFork } from "../ui/Icons";
+import { useVerifiedAutoAssets } from "./useVerifiedAssets";
 import { AgentImageCard } from "./AgentImageCard";
 import { extractLocalImageAssets, imageSources, withImagePreviewWidth } from "./imagePaths";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -288,7 +289,7 @@ const AssistantBubble = memo(function AssistantBubble({
   runStage,
   runStartedAt,
 }: MessageBubbleProps & { message: AssistantMessage }) {
-  const { activeCwd, transport, forkSessionAt, isLiveReveal, sendPrompt, isBusy } = useChatActions();
+  const { activeCwd, transport, markImageFailed, forkSessionAt, isLiveReveal, sendPrompt, isBusy } = useChatActions();
   const stepsRef = useRef(incoming);
   if (!stepsEqual(stepsRef.current, incoming)) stepsRef.current = incoming;
   const steps = stepsRef.current;
@@ -325,21 +326,27 @@ const AssistantBubble = memo(function AssistantBubble({
         : [],
     [options, steps, settledText, message.isStreaming],
   );
-  const galleryAssets = useMemo(() => {
+  const { directAssets, autoCandidates } = useMemo(() => {
     const seenUrls = new Set<string>(),
       seenPaths = new Set<string>();
-    const result: Array<{ asset: AssistantMessage["images"][number]; optional: boolean }> = [];
+    const directAssets: typeof direct = [];
+    const autoCandidates: typeof direct = [];
     for (const assets of [direct, toolAssets, textAssets]) {
       for (const asset of assets) {
         const path = asset.path?.replace(/\\/g, "/").toLowerCase();
         if (seenUrls.has(asset.data) || (path && seenPaths.has(path))) continue;
         seenUrls.add(asset.data);
         if (path) seenPaths.add(path);
-        result.push({ asset, optional: assets !== direct });
+        (assets === direct ? directAssets : autoCandidates).push(asset);
       }
     }
-    return result;
+    return { directAssets, autoCandidates };
   }, [direct, toolAssets, textAssets]);
+  const verifiedAuto = useVerifiedAutoAssets(activeCwd, autoCandidates, transport, markImageFailed);
+  const galleryAssets = useMemo(() => [
+    ...directAssets.map((asset) => ({ asset, optional: false })),
+    ...verifiedAuto.map((asset) => ({ asset, optional: true })),
+  ], [directAssets, verifiedAuto]);
 
   const galleryAllAssets = useMemo(() => galleryAssets.map((item) => item.asset), [galleryAssets]);
   const galleryCountAttr = galleryAssets.length <= 1 ? "1" : galleryAssets.length === 2 ? "2" : "many";

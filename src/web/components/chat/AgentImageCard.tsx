@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useEffect, useRef, useCallback, useMemo, useState } from "react";
 
 import type { GeneratedImageAsset } from "@shared/index";
 
@@ -71,6 +71,33 @@ export const AgentImageCard = memo(function AgentImageCard({
     setDrawerOpen(true);
     void selectFile(asset.path);
   }, [asset.path, setDrawerTab, setDrawerOpen, selectFile]);
+
+  const [loaded, setLoaded] = useState(!optional);
+  const imgRef = useRef<HTMLImageElement>(null);
+  useEffect(() => {
+    const img = imgRef.current;
+    setLoaded(!optional || Boolean(img?.complete && img.naturalWidth > 0));
+    setFailed(false);
+    setLoadedDims(null);
+  }, [previewSrc, optional]);
+
+  if (optional && !loaded && !failed) {
+    return (
+      <img
+        ref={imgRef}
+        className="agent-img-probe"
+        src={previewSrc}
+        decoding="async"
+        alt=""
+        aria-hidden="true"
+        onLoad={() => setLoaded(true)}
+        onError={() => {
+          setFailed(true);
+          markImageFailed(originalSrc);
+        }}
+      />
+    );
+  }
 
   if (failed && optional) {
     return null;

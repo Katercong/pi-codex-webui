@@ -14,6 +14,8 @@ import type {
   ExtensionUiRequest,
   ForkSessionRequest,
   FsFilePreviewResponse,
+  FsExistsResponse,
+  FsExistsUploadRef,
   FsSearchResponse,
   FsTreeResponse,
   GitDiffResponse,
@@ -415,6 +417,13 @@ export class LiveTransport implements CodexTransport {
 
   listFsTree(cwd: string, rel = "", offset = 0): Promise<FsTreeResponse> {
     return this.request<FsTreeResponse>(`/api/fs/tree${this.qs({ cwd, rel, offset })}`);
+  }
+
+  checkFsExists(cwd: string, paths: string[], uploads?: FsExistsUploadRef[]): Promise<FsExistsResponse> {
+    return this.request<FsExistsResponse>("/api/fs/exists", {
+      method: "POST",
+      body: JSON.stringify({ cwd, paths, uploads }),
+    });
   }
 
   searchFs(cwd: string, q: string): Promise<FsSearchResponse> {

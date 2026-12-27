@@ -8,6 +8,8 @@ import type {
   DiscoverModelsResponse,
   ForkSessionRequest,
   FsFilePreviewResponse,
+  FsExistsResponse,
+  FsExistsUploadRef,
   FsSearchResponse,
   FsTreeNode,
   FsTreeResponse,
@@ -122,6 +124,7 @@ export interface CodexTransport {
   /* ------------------------------ 文件系统 ------------------------------ */
 
   listFsTree(cwd: string, rel?: string, offset?: number): Promise<FsTreeResponse>;
+  checkFsExists(cwd: string, paths: string[], uploads?: FsExistsUploadRef[]): Promise<FsExistsResponse>;
   searchFs(cwd: string, q: string): Promise<FsSearchResponse>;
   readFsFile(cwd: string, rel: string): Promise<FsFilePreviewResponse>;
   /** 构造可直接用于 <img src> 的原始文件地址。 */

@@ -23,6 +23,7 @@ import type {
   CreateWorkspaceRequest,
   DiscoverModelsRequest,
   ForkSessionRequest,
+  FsExistsRequest,
   GitDiscardRequest,
   HealthResponse,
   MemoryTier,
@@ -34,7 +35,7 @@ import type {
   WorkerStatus,
 } from "../shared/index.js";
 import { ImagePreviewService, isRasterImage, snapPreviewWidth } from "./image-preview-service.js";
-import { listFsTree, readFsFile, searchFs, writeRawFileResponse } from "./fs-service.js";
+import { checkFsFilesExist, listFsTree, readFsFile, searchFs, writeRawFileResponse } from "./fs-service.js";
 import { GitService } from "./git-service.js";
 import { ModelsService } from "./models-service.js";
 import { getMimeType, PathGuard, ServerApiError, toApiError } from "./path-guard.js";
@@ -65,7 +66,7 @@ export function buildInteractiveWorkerArgs(imageBudgetExtensionPath?: string): s
   return args;
 }
 
-const DEFAULT_VERSION = "0.9.0";
+const DEFAULT_VERSION = "0.9.1";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -1352,6 +1353,27 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         await listFsTree(pathGuard, cwd, rel, 200, parseOptionalInt(url.searchParams.get("offset"))),
       );
       return;
+    }
+
+    if (method === "POST" && pathname === "/api/fs/exists") {
+      const body = await readJsonBody<FsExistsRequest & Record<string, unknown>>(req);
+      const { cwd, paths = [], uploads } = body;
+      if (typeof cwd !== "string" || !cwd.trim() || !Array.isArray(paths) ||
+          paths.some((p) => typeof p !== "string")) {
+        throw new ServerApiError("BAD_REQUEST", "工作区或路径无效", 400);
+      }
+      if (uploads !== undefined && (!Array.isArray(uploads) || uploads.some((u) =>
+        !u || typeof u.sessionId !== "string" || !u.sessionId.trim() || typeof u.id !== "string" || !u.id.trim()))) {
+        throw new ServerApiError("BAD_REQUEST", "上传文件参数无效", 400);
+      }
+      const existing = paths.length ? await checkFsFilesExist(pathGuard, cwd, paths) : [];
+      let existingUploads: string[] | undefined;
+      if (uploads?.length) {
+        const keys = await Promise.all(uploads.slice(0, 32).map((u) =>
+          uploadsService.resolveUpload(u.sessionId, u.id).then(() => `${u.sessionId}/${u.id}`, () => null)));
+        existingUploads = [...new Set(keys.filter((key) => key !== null))];
+      }
+      return sendJson(res, 200, { existing, ...(existingUploads !== undefined ? { existingUploads } : {}) });
     }
 
     if (method === "GET" && pathname === "/api/fs/search") {
