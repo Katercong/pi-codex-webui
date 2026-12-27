@@ -532,142 +532,151 @@
 .md-content {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0.78em;
   min-width: 0;
   color: var(--ink-1);
-  font-size: var(--text-body);
-  line-height: 1.68;
-}
-
-.md-para,
-.md-heading,
-.md-list,
-.md-quote {
-  margin: 0;
-  max-width: 72ch;
-}
-
-.md-heading {
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  color: var(--ink-1);
-  margin-top: 4px;
-}
-
-.md-h1 {
-  font-size: 16px;
-}
-
-.md-h2 {
   font-size: 15px;
+  line-height: 1.72;
+  overflow-wrap: anywhere;
 }
-
-.md-h3 {
-  font-size: 14px;
+.md-content :is(p,ol,ul,blockquote,pre,hr,h1,h2,h3,h4,h5,h6) { margin: 0; }
+.md-content strong { font-weight: 620; }
+.md-content .md-heading {
+  font-weight: 650;
+  line-height: 1.45;
+  letter-spacing: -0.014em;
+  text-wrap: pretty;
 }
-
-.md-list {
-  padding-left: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.md-content .md-heading:not(:first-child) { margin-top: 0.62em; }
+.md-content .md-heading + :not(.md-heading) { margin-top: -0.34em; }
+.md-content .md-rule + .md-heading { margin-top: 0; }
+.md-h1 { font-size: 1.38em; }
+.md-h2 { font-size: 1.23em; }
+.md-h3 { font-size: 1.13em; }
+.md-h4 { font-size: 1.055em; }
+.md-h5, .md-h6 { font-size: 1em; }
+.md-h6 { color: var(--ink-2); }
+.md-content .md-rule {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin-block: 0.55em;
 }
-
+.md-list { padding-inline-start: 1.55em; }
+ol.md-list { list-style: decimal; }
+ul.md-list { list-style: disc; }
+.md-list ul { list-style: circle; }
+.md-list li { padding-inline-start: 0.23em; }
+.md-list li::marker { font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.md-list li + li, .md-list li > :is(ul,ol,p,blockquote,.code-card):not(:first-child) { margin-top: 0.42em; }
+.md-list .md-task { list-style: none; position: relative; }
+.md-task > input { position: absolute; left: -1.29em; top: .42em; accent-color: var(--ink-2); }
 .md-quote {
-  padding: 6px 12px;
-  border-left: 2px solid var(--line-strong);
+  border-inline-start: 3px solid var(--line-strong);
+  padding: 0.14em 1em;
   color: var(--ink-2);
 }
-
-.md-quote p {
-  margin: 0;
-}
-
+.md-quote > * + * { margin-top: 0.48em; }
 .md-inline-code {
-  padding: 1px 5px;
-  border-radius: 4px;
-  border: 1px solid var(--line);
-  background: var(--bg-code);
-  font-size: 0.9em;
-  color: var(--ink-1);
+  font-family: var(--font-mono);
+  padding: .08em .34em;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-size: .89em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
-
 .md-link {
   color: var(--status-running);
   text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-underline-offset: 3px;
 }
+.md-link:hover { text-decoration-color: currentColor; }
+.md-table {
+  max-width: 100%;
+  overflow-x: auto;
+  border-block: 1px solid var(--line);
+  font-size: .94em;
+  font-variant-numeric: tabular-nums;
+}
+.md-table table { width: 100%; border-collapse: collapse; text-align: left; }
+.md-table :is(th,td) { padding: 8px 12px; min-width: 6em; vertical-align: top; }
+.md-table th { font-weight: 600; background: var(--bg-code); color: var(--ink-2); }
+.md-table tr + tr, .md-table tbody { border-top: 1px solid var(--line); }
+.md-table tbody tr:hover { background: var(--bg-hover); }
 
 .code-card {
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: 12px;
   background: var(--bg-code);
   overflow: hidden;
   min-width: 0;
+  max-width: 100%;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line) 70%, transparent);
 }
-
-.code-card-head {
+.code-card-head, .code-card[data-compact="true"] {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  height: 34px;
-  padding: 0 10px 0 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg-surface);
+  gap: 6px;
+  padding: 5px 7px 5px 14px;
 }
-
 .code-card-lang {
+  margin-inline-end: auto;
   font-size: var(--text-num);
-  color: var(--ink-3);
+  color: var(--ink-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.code-copy-btn {
+.code-copy-btn,.code-expand {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   gap: 5px;
-  height: 24px;
+  min-height: 28px;
   padding: 0 8px;
-  border-radius: 5px;
+  border-radius: 7px;
   font-size: var(--text-num);
   color: var(--ink-2);
   transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
 }
-
-.code-copy-btn:hover {
-  background: var(--bg-hover);
-  color: var(--ink-1);
-}
-
-.code-copy-btn.is-copied {
-  color: var(--status-ok);
-}
-
-.code-copy-btn svg {
-  width: 13px;
-  height: 13px;
-}
-
+.code-copy-btn:hover,.code-expand:hover { background: var(--bg-hover); color: var(--ink-1); }
+.code-copy-btn.is-copied { color: var(--status-ok); }
+.code-copy-btn svg { width: 14px; height: 14px; }
+.code-expand { width: 100%; border-top: 1px solid var(--line); min-height: 35px; border-radius: 0; }
 .code-card-pre {
-  margin: 0;
-  padding: 12px 14px;
+  padding: 3px 15px 14px;
   overflow-x: auto;
-  font-size: var(--text-num);
-  line-height: 1.62;
+  font-size: 13px;
+  line-height: 1.64;
   color: var(--ink-1);
   tab-size: 2;
   white-space: pre;
 }
-
-/* 覆盖 drawer.css 中文件预览表同名 .code-line (table-cell) 样式，避免聊天代码块竖排 */
-.code-card-pre .code-line {
-  display: block;
-  padding: 0;
-  white-space: pre;
-  word-break: normal;
+.code-card-pre .code-line { display: inline; padding: 0; white-space: inherit; word-break: normal; }
+.code-card[data-compact="true"] .code-card-lang {
+  max-width: 7em;
+  margin-inline-end: 4px;
+  flex-shrink: 0;
+  border-inline-end: 1px solid var(--line-strong);
+  padding-inline-end: 10px;
+}
+.code-card[data-compact="true"] .code-card-pre {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media(max-width: 600px) {
+  .md-content { font-size: 14px; line-height: 1.7; }
+  .code-card-pre { font-size: 12.5px; padding-inline: 12px; white-space: pre-wrap; }
+  .code-card[data-compact="true"] { padding-inline: 10px 4px; }
+  .code-card[data-compact="true"] .code-card-lang { display: none; }
+  .code-card[data-compact="true"] .code-copy-btn[data-error="false"] span { position:absolute; clip-path:inset(50%); }
+  .code-copy-btn, .code-expand { min-height: 40px; }
+  .code-copy-btn { min-width: 40px; }
+  .code-copy-btn svg { width: 16px; height: 16px; }
 }
 
 /* ============================== 内嵌图片资产卡 ============================== */
@@ -829,7 +838,7 @@
   }
 }
 
-.md-content, .process-thinking, .md-inline-code {
+.process-thinking {
   overflow-wrap: anywhere;
 }
 .md-link { text-decoration-thickness: 1px; }
