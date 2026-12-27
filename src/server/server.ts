@@ -71,7 +71,7 @@ export function buildInteractiveWorkerArgs(imageBudgetExtensionPath?: string): s
   return args;
 }
 
-const DEFAULT_VERSION = "0.10.0";
+const DEFAULT_VERSION = "0.10.1";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -598,11 +598,15 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   };
 
   const outdated = new Set<string>();
-  const reloadIdle = async (scopeCwd?: string) => {
-    await mcpPool.disposeScope(scopeCwd);
+  let mcpDisposePending = false;
+  const reloadIdle = async (scopeCwd?: string, disposeMcp = true) => {
+    if (disposeMcp) await mcpPool.disposeScope(scopeCwd);
     for (const w of workerPool.getSystemMetrics().workers) {
-      if (w.status === "idle") await workerPool.stopWorker(w.sessionId, "configuration");
-      else outdated.add(w.sessionId);
+      if (workerPool.getWorkerStatus(w.sessionId) === "idle") {
+        await workerPool.stopWorker(w.sessionId, "configuration");
+      } else {
+        outdated.add(w.sessionId);
+      }
     }
   };
   const onWorkerStateChanged = (payload: {
@@ -617,6 +621,14 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         if (workerPool.getWorkerStatus(payload.sessionId) === "idle")
           void workerPool.stopWorker(payload.sessionId, "configuration");
       });
+    }
+    if (
+      mcpDisposePending &&
+      (payload.status === null || payload.status === "idle") &&
+      workerPool.getSystemMetrics().workers.every((w) => w.status === "idle")
+    ) {
+      mcpDisposePending = false;
+      void mcpPool.disposeAll();
     }
     wsHub.broadcastAll({
       type: "workerStateChanged",
@@ -1602,6 +1614,10 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       const ids = Array.isArray(body.ids)
         ? body.ids.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
         : undefined;
+      if (ids?.length === 0) {
+        sendJson(res, 200, { appliedAt: new Date().toISOString(), updatedCount: 0, failedCount: 0, results: [] });
+        return;
+      }
       const result = await resources.applyUpdates({ cwd, ids });
       if (result.updatedCount > 0) {
         await mcpPool.disposeAll();
@@ -1832,26 +1848,28 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       for (const ws of workspaces) {
         const trust = await resources.getTrust(ws.path).catch(() => null);
         if (trust?.trusted) {
-          trustedCwds.push(ws.path);
+          trustedCwds.push(trust.cwd);
           await resources.checkUpdates(ws.path).catch(() => null);
         }
       }
-      if (
-        cfg.autoApply &&
-        workerPool.getSystemMetrics().workers.every((w) => w.status === "idle")
-      ) {
-        let updatedAny = false;
-        if (globalCheck && globalCheck.updateCount > 0) {
-          const res = await resources.applyUpdates({ auto: true }).catch(() => null);
-          if (res && res.updatedCount > 0) updatedAny = true;
-        }
-        for (const cwd of trustedCwds) {
-          const res = await resources.applyUpdates({ cwd, auto: true }).catch(() => null);
-          if (res && res.updatedCount > 0) updatedAny = true;
-        }
-        if (updatedAny) {
+      await resources.pruneUpdateScopes(trustedCwds);
+      if (!cfg.autoApply) return;
+      const canContinue = () => workerPool.getSystemMetrics().workers.every((w) => w.status === "idle");
+      let updatedAny = false;
+      const scopes = globalCheck?.updateCount ? [undefined, ...trustedCwds] : trustedCwds;
+      for (const cwd of scopes) {
+        if (!canContinue()) break;
+        const res = await resources.applyUpdates({ cwd, auto: true, canContinue }).catch(() => null);
+        if (res && res.updatedCount > 0) updatedAny = true;
+      }
+      if (updatedAny) {
+        if (canContinue()) {
+          mcpDisposePending = false;
           await mcpPool.disposeAll();
-          await reloadIdle();
+          await reloadIdle(undefined, false);
+        } else {
+          mcpDisposePending = true;
+          await reloadIdle(undefined, false);
         }
       }
     } finally {
@@ -1866,7 +1884,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     }
     if (!shouldEnablePluginTimer) return;
     pluginUpdateTimer = setInterval(() => {
-      void runScheduledPluginCheck();
+      void runScheduledPluginCheck().catch((err) => console.error("插件更新检查失败", err));
     }, intervalHours * 60 * 60 * 1000);
     pluginUpdateTimer.unref();
   }

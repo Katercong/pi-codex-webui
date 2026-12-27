@@ -47,7 +47,7 @@ brew install poppler unzip
   - **分阶段实时状态流与固定活动条**：`WorkerPool` 接入 `auto_retry_start/end`、`summarization_retry_*`、`compaction_start/end`（含 `reason` 与 `willRetry`）与 `agent_end`（`willRetry`）并同步至 `ThreadSnapshot`；前端新增固定在输入框正上方的单行实时活动条（全局唯一 `[role="timer"]`，空闲自动收起，明确区分断线重连、接口重试次数/倒计时/原因、并行工具、准备调用工具、查看图片/读写/检索/命令/MCP 等语义状态，点击快速滚回活跃阶段）。对话流内按阶段实时加载：当前活跃阶段自动展开轻量预览（思考摘要限 3 行、过渡话术、并行工具、阶段内紧凑缩略条），已完成阶段自动折叠为单行摘要，整轮结束后自动收拢为总览（尊重用户手动展开）。
   - **图文结合结论与有序混排**：修复图片路径提取排序为单遍原文偏移顺序；结论落定后按正文段落/列表/表格提及位置就近渲染图片卡（全轮去重），未提路径时兜底展示本轮非 `read` 工具产出图（纯过程读图留在折叠过程阶段与灯箱胶片条），单组画廊超过 6 张默认折叠为「展开全部 N 张图片」。
   - **问题反馈接口与界面**：新增 `GET/POST /api/feedback`、`DELETE /api/feedback/:id`（原子持久化至 `~/.pi/agent/feedback/items.json`，自动脱敏诊断摘要中的密钥/令牌），侧栏底部新增「反馈」入口，支持提交反馈、查看/删除历史记录、一键复制 Issue Markdown 与跳转 GitHub 提交。
-  - **插件更新检查与自动更新**：新增 `POST /api/extensions/updates/check`、`POST /api/extensions/updates/apply` 与 `GET/POST /api/extensions/auto-update`（严格遵守项目 `trust.json` 门禁，更新时保留自定义名称、技能分组与停用状态），支持手动批量/单项更新与可配置的后台空闲自动更新（默认开启定期检查、关闭自动安装）。
+  - **插件更新检查与自动更新**：新增 `POST /api/extensions/updates/check`、`POST /api/extensions/updates/apply` 与 `GET/POST /api/extensions/auto-update`（严格遵守项目 `trust.json` 门禁，更新时保留自定义名称、技能分组与停用状态），支持手动批量/单项更新与可配置的后台空闲自动更新（默认开启定期检查、关闭自动安装）。`v0.10.1` 经 Codex CLI 与 `pi` 子代理交叉互审加固：提前加锁、空 `ids: []` 拒绝全量安装、按作用域汇总 `availableCount` 并兼容旧配置迁移、JSON 及截断凭据与含特殊字符密码脱敏、反馈存储损坏拒写、后台自动更新逐包空闲检查并延迟回收。
 
 详见 [接口规范](SPEC.md)、[升级与验收](HANDOFF.md)。
 

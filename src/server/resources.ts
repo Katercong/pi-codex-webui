@@ -381,7 +381,10 @@ export class Resources {
   }
 
   async getAutoUpdateConfig(): Promise<ExtensionAutoUpdateConfig> {
-    const raw = await read(this.updatesFile);
+    return this.publicConfig(await read(this.updatesFile));
+  }
+
+  private publicConfig(raw: Record<string, unknown>): ExtensionAutoUpdateConfig {
     const base = defaultAutoUpdateConfig();
     const interval =
       typeof raw.intervalHours === "number" && VALID_INTERVALS.has(raw.intervalHours as 6 | 12 | 24)
@@ -404,30 +407,63 @@ export class Resources {
   async setAutoUpdateConfig(
     patch: Partial<Pick<ExtensionAutoUpdateConfig, "checkEnabled" | "autoApply" | "intervalHours">>,
   ): Promise<ExtensionAutoUpdateConfig> {
-    const current = await this.getAutoUpdateConfig();
-    const next: ExtensionAutoUpdateConfig = {
-      ...current,
-      ...(typeof patch.checkEnabled === "boolean" ? { checkEnabled: patch.checkEnabled } : {}),
-      ...(typeof patch.autoApply === "boolean" ? { autoApply: patch.autoApply } : {}),
-      ...(patch.intervalHours !== undefined && VALID_INTERVALS.has(patch.intervalHours)
-        ? { intervalHours: patch.intervalHours }
-        : {}),
-    };
-    await write(this.updatesFile, next);
-    return next;
+    return this.editUpdates((config) => {
+      if (typeof patch.checkEnabled === "boolean") config.checkEnabled = patch.checkEnabled;
+      if (typeof patch.autoApply === "boolean") config.autoApply = patch.autoApply;
+      if (patch.intervalHours !== undefined && VALID_INTERVALS.has(patch.intervalHours)) {
+        config.intervalHours = patch.intervalHours;
+      }
+    });
   }
 
-  private async saveAutoUpdateMeta(
-    patch: Partial<
-      Pick<ExtensionAutoUpdateConfig, "lastCheckedAt" | "lastUpdatedAt" | "lastSummary" | "availableCount">
-    >,
-  ): Promise<void> {
-    const current = await this.getAutoUpdateConfig();
-    await write(this.updatesFile, { ...current, ...patch });
+  private updateWrites = Promise.resolve();
+  private scopeRevisions = new Map<string, number>();
+  private applyingScopes = new Set<string>();
+
+  private bumpScopeRevision(scope: string): void {
+    this.scopeRevisions.set(scope, (this.scopeRevisions.get(scope) ?? 0) + 1);
+  }
+
+  private editUpdates(
+    edit: (config: ExtensionAutoUpdateConfig, counts: Record<string, number>, hasScopeMap: boolean) => void,
+  ): Promise<ExtensionAutoUpdateConfig> {
+    const task = this.updateWrites.then(async () => {
+      const raw = await read(this.updatesFile);
+      const config = this.publicConfig(raw);
+      const counts: Record<string, number> = {};
+      const hasScopeMap = isPlainObject(raw.availableByScope);
+      if (hasScopeMap) {
+        for (const [key, count] of Object.entries(raw.availableByScope as Record<string, unknown>)) {
+          if (typeof count === "number" && Number.isSafeInteger(count) && count > 0) counts[key] = count;
+        }
+      }
+      const hadLegacyCount = !hasScopeMap && config.availableCount > 0;
+      const beforeScopes = hasScopeMap ? JSON.stringify(counts) : "";
+      edit(config, counts, hasScopeMap);
+      const scopesChanged = hasScopeMap ? JSON.stringify(counts) !== beforeScopes : Object.keys(counts).length > 0;
+      if (scopesChanged || !hadLegacyCount) {
+        config.availableCount = Object.values(counts).reduce((sum, n) => sum + n, 0);
+        await write(this.updatesFile, { ...config, availableByScope: counts });
+      } else {
+        await write(this.updatesFile, config);
+      }
+      return config;
+    });
+    this.updateWrites = task.then(() => undefined, () => undefined);
+    return task;
+  }
+
+  async pruneUpdateScopes(roots: string[]) {
+    const active = new Set(["global", ...roots]);
+    await this.editUpdates((_, counts) => {
+      for (const key of Object.keys(counts)) if (!active.has(key)) delete counts[key];
+    });
   }
 
   async checkUpdates(cwd?: string): Promise<ExtensionUpdateCheckResponse> {
     const { folder, root, trusted } = await this.scope(cwd);
+    const scopeKey = cwd ? root : "global";
+    const startRevision = this.scopeRevisions.get(scopeKey) ?? 0;
     const config = await read(path.join(folder, "settings.json"));
     const customNames = readCustomNames(config);
     const packages: Array<string | { source: string; webuiGroup?: string; webuiDisabled?: unknown }> =
@@ -465,6 +501,7 @@ export class Resources {
           enabled: !(isPlainObject(pkg) && pkg.webuiDisabled),
         });
       }
+      await this.editUpdates((_, counts) => { delete counts[root]; });
       return { checkedAt: new Date().toISOString(), items, updateCount: 0 };
     }
 
@@ -521,7 +558,12 @@ export class Resources {
 
     const checkedAt = new Date().toISOString();
     const updateCount = items.filter((item) => item.status === "updateAvailable").length;
-    await this.saveAutoUpdateMeta({ lastCheckedAt: checkedAt, availableCount: updateCount });
+    await this.editUpdates((meta, counts) => {
+      meta.lastCheckedAt = checkedAt;
+      if (!this.applyingScopes.has(scopeKey) && (this.scopeRevisions.get(scopeKey) ?? 0) === startRevision) {
+        counts[scopeKey] = updateCount;
+      }
+    });
     return { checkedAt, items, updateCount };
   }
 
@@ -529,38 +571,38 @@ export class Resources {
     cwd?: string;
     ids?: string[];
     auto?: boolean;
+    canContinue?: () => boolean;
   }): Promise<ExtensionUpdateApplyResponse> {
     if (this.busy) {
       throw new ServerApiError("CONFLICT", "正在执行其他扩展操作，请稍后再试", 409);
     }
-    const { folder, root, trusted } = await this.scope(req.cwd);
-    if (!trusted) {
-      if (req.auto) {
-        return {
-          appliedAt: new Date().toISOString(),
-          updatedCount: 0,
-          failedCount: 0,
-          results: [],
-        };
-      }
-      throw new ServerApiError(
-        "BAD_REQUEST",
-        "当前项目尚未信任（trust），请先确认信任当前项目后再操作",
-        403,
-        { reason: "untrusted", cwd: root },
-      );
-    }
-
     this.busy = true;
-    const results: ExtensionUpdateApplyResultItem[] = [];
     try {
+      const empty = () => ({ appliedAt: new Date().toISOString(), updatedCount: 0, failedCount: 0, results: [] });
+      if (req.ids?.length === 0) return empty();
+      const { folder, root, trusted } = await this.scope(req.cwd);
+      if (!trusted) {
+        if (req.auto) return empty();
+        throw new ServerApiError(
+          "BAD_REQUEST",
+          "当前项目尚未信任（trust），请先确认信任当前项目后再操作",
+          403,
+          { reason: "untrusted", cwd: root },
+        );
+      }
+
+      const results: ExtensionUpdateApplyResultItem[] = [];
+      const scope = req.cwd ? root : "global";
+      this.applyingScopes.add(scope);
+      let interrupted = false;
+      let installFailedCount = 0;
       const settingsFile = path.join(folder, "settings.json");
       const config = await read(settingsFile);
       const customNames = readCustomNames(config);
       const rawPackages: Array<string | Record<string, any>> = Array.isArray(config.packages)
         ? config.packages
         : [];
-      const wantedIds = req.ids && req.ids.length > 0 ? new Set(req.ids) : null;
+      const wantedIds = req.ids === undefined ? null : new Set(req.ids);
       const opts = {
         cwd: root,
         timeout: 90000,
@@ -606,6 +648,10 @@ export class Resources {
             latest.latestSource,
             ...(req.cwd ? ["--local", "--approve"] : ["--no-approve"]),
           ];
+          if (req.canContinue && !req.canContinue()) {
+            interrupted = true;
+            break;
+          }
           await this.runPiCli(installArgs, opts);
 
           const nextConfig = await read(settingsFile);
@@ -679,6 +725,7 @@ export class Resources {
           }
 
           await write(settingsFile, nextConfig);
+          this.bumpScopeRevision(scope);
           results.push({
             id,
             name,
@@ -695,6 +742,7 @@ export class Resources {
             updated: false,
             error: err instanceof Error ? err.message.slice(0, 120) : "更新失败",
           });
+          installFailedCount += 1;
         }
       }
 
@@ -703,18 +751,27 @@ export class Resources {
       const failedCount = results.filter((r) => !r.updated).length;
       const summary =
         updatedCount > 0
-          ? `已更新 ${updatedCount} 项${failedCount > 0 ? `，失败 ${failedCount} 项` : ""}`
+          ? `已更新 ${updatedCount} 项${failedCount > 0 ? `，失败 ${failedCount} 项` : ""}${interrupted ? "，其余已暂停" : ""}`
           : failedCount > 0
             ? `更新失败 ${failedCount} 项`
-            : "暂无可更新插件";
-      await this.saveAutoUpdateMeta({
-        lastUpdatedAt: updatedCount > 0 ? appliedAt : (await this.getAutoUpdateConfig()).lastUpdatedAt,
-        lastSummary: summary,
-        availableCount: failedCount > 0 ? failedCount : 0,
+            : interrupted
+              ? "任务繁忙，已暂停自动更新"
+              : "暂无可更新插件";
+      await this.editUpdates((meta, counts, hasScopeMap) => {
+        if (updatedCount > 0) meta.lastUpdatedAt = appliedAt;
+        meta.lastSummary = summary;
+        if (!hasScopeMap && meta.availableCount > 0) {
+          meta.availableCount = Math.max(installFailedCount, meta.availableCount - updatedCount);
+          return;
+        }
+        counts[scope] = wantedIds || interrupted
+          ? Math.max(installFailedCount, (counts[scope] ?? 0) - updatedCount)
+          : installFailedCount;
       });
 
       return { appliedAt, updatedCount, failedCount, results };
     } finally {
+      this.applyingScopes.clear();
       this.busy = false;
     }
   }

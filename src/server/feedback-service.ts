@@ -40,7 +40,20 @@ export function sanitizeSecretText(raw: string): string {
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [已脱敏]")
     .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gi, "sk-[已脱敏]")
     .replace(/\bAIza[0-9A-Za-z_-]{16,}\b/g, "AIza[已脱敏]")
-    .replace(/\b(api[_-]?key|access[_-]?token|secret|password)\s*([:=])\s*['"]?([^\s'"&;,]+)['"]?/gi, "$1$2[已脱敏]");
+    .replace(
+      /((["'])\b(?:api[_-]?key|access[_-]?token|token|secret|password)\2\s*:\s*)("(?:\\(?:.|$)|[^"\\])*(?:"|$)|'(?:\\(?:.|$)|[^'\\])*(?:'|$)|[^\s'"&;,}\]]+)/gi,
+      (_, prefix: string, keyQuote: string, value: string) => {
+        const quote = value.startsWith("'") ? "'" : value.startsWith('"') || keyQuote === '"' ? '"' : "";
+        return prefix + quote + "[已脱敏]" + quote;
+      },
+    )
+    .replace(
+      /(\b(?:api[_-]?key|access[_-]?token|token|secret|password)\s*[:=]\s*)("(?:\\(?:.|$)|[^"\\])*(?:"|$)|'(?:\\(?:.|$)|[^'\\])*(?:'|$)|[^\s'"&;,]+)/gi,
+      (_, prefix: string, value: string) => {
+        const quote = value.startsWith("'") ? "'" : value.startsWith('"') ? '"' : "";
+        return prefix + quote + "[已脱敏]" + quote;
+      },
+    );
 }
 
 function clampString(value: unknown, maxLen: number): string | null {
@@ -82,10 +95,11 @@ export class FeedbackService {
     try {
       const raw = await fs.readFile(this.storeFile, "utf8");
       const parsed: unknown = JSON.parse(raw);
-      return Array.isArray(parsed) ? (parsed as FeedbackEntry[]) : [];
+      if (!Array.isArray(parsed)) throw new Error("反馈格式无效");
+      return parsed;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-      return [];
+      throw new ServerApiError("INTERNAL_ERROR", "反馈存储无法读取，已阻止覆盖", 500);
     }
   }
 

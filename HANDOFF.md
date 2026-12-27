@@ -1,4 +1,4 @@
-# v0.10.0 开发交接
+# v0.10.1 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,13 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览与灯箱 A/B 对比、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **Codex CLI 与 `pi` 子代理交叉互审加固（v0.10.1）**：
+  - `src/server/resources.ts`：`applyUpdates` 在首次 `await` 前获取操作锁防止并发覆盖；区分 `ids: undefined`（全量）与显式 `ids: []`（零更新）；新增 `canContinue` 逐包空闲检查；`webui-plugin-updates.json` 内部按 `availableByScope` 汇总 `availableCount` 且不对外暴露，兼容仅含 `availableCount` 的旧版配置迁移（含部分更新递减）。
+  - `src/server/feedback-service.ts`：`sanitizeSecretText` 拆分引号 JSON 键与普通键值规则，覆盖 JSON 引号、截断引号及含 `]`/`}` 的未引号密码脱敏；`readAll` 仅在 `ENOENT` 返回空数组，损坏或读取异常阻止写入避免覆盖历史记录。
+  - `src/server/server.ts`：`POST /api/extensions/updates/apply` 保留显式空 `ids`；后台自动更新逐包复核空闲，中途变忙时标记待回收 Worker 并延迟释放 MCP 连接池直至全部空闲。
+  - `test/feedback-and-updates.test.ts`：补充 3 组回归单测（JSON/截断/特殊字符凭据脱敏、损坏存储拒写、提前加锁/逐包空闲守卫/作用域汇总与旧版配置迁移）。
+  - 经 `pi`（`custom/gemini-3.6-flash` 只读红线审查，6 项全过）与 Codex CLI（`gpt-6.3-astra` 三轮 `review` + `exec` 协作修复）交叉验收通过。
 
 - **分阶段实时状态流、图文结合结论、反馈接口与插件自动更新（v0.10.0）**：
   - 在 `AGENTS.md` 新增 §1.1 多工具协作分工规范（Codex CLI 前后端联调与低价/免费 `pi` 子代理分担常规杂活）。
