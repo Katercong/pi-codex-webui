@@ -4,6 +4,8 @@
  */
 
 import { Resources } from "./resources.js";
+import { McpClientPool } from "./mcp-client.js";
+import { PanelsService } from "./panels-service.js";
 import { gzip } from "node:zlib";
 import crypto from "node:crypto";
 import fsSync from "node:fs";
@@ -44,7 +46,7 @@ import { WsHub, type WsConnection } from "./ws.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 5174;
-const DEFAULT_VERSION = "0.3.2";
+const DEFAULT_VERSION = "0.4.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -448,6 +450,11 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       maxWorkers: options.maxWorkers,
       idleTtlSec: options.idleTimeoutSec,
     });
+  const mcpPool = new McpClientPool({
+    agentDir,
+    getMemoryTier: () => workerPool.getSystemMetrics().memoryTier,
+  });
+  const panelsService = new PanelsService(agentDir, pathGuard, resources, mcpPool);
   const wsHub = new WsHub();
 
   let closingPromise: Promise<void> | null = null;
@@ -562,7 +569,8 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   };
 
   const outdated = new Set<string>();
-  const reloadIdle = async () => {
+  const reloadIdle = async (scopeCwd?: string) => {
+    await mcpPool.disposeScope(scopeCwd);
     for (const w of workerPool.getSystemMetrics().workers) {
       if (w.status === "idle") await workerPool.stopWorker(w.sessionId, "configuration");
       else outdated.add(w.sessionId);
@@ -953,6 +961,16 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       return;
     }
 
+    // 静态面板资源仅凭只读 capability assetToken 鉴权（供 sandbox 隔离的不透明源 iframe 与 ES Module 加载）。
+    const panelAssetMatch = /^\/api\/panels\/([^/]+)\/assets\/([^/]+)\/(.+)$/.exec(pathname);
+    if (panelAssetMatch) {
+      const panelId = decodeSegment(panelAssetMatch[1]!);
+      const assetToken = decodeSegment(panelAssetMatch[2]!);
+      const relPath = decodeSegment(panelAssetMatch[3]!);
+      await panelsService.servePanelAsset(req, res, panelId, assetToken, relPath);
+      return;
+    }
+
     if (!safeOrigin(req) || !isAuthorized(req, url)) {
       sendJson(res, 401, { code: "UNAUTHORIZED", message: "未授权访问" } satisfies ApiError);
       return;
@@ -1327,6 +1345,60 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       return;
     }
 
+    /* ------------------------------ 插件侧栏面板与 MCP App ------------------------------ */
+
+    if (method === "GET" && pathname === "/api/panels") {
+      const cwd = url.searchParams.get("cwd") || undefined;
+      sendJson(res, 200, await panelsService.listPanels(cwd));
+      return;
+    }
+
+    if (method === "GET" && pathname === "/api/panels/mcp/resource") {
+      const serverName = url.searchParams.get("server") ?? "";
+      const uri = url.searchParams.get("uri") ?? "";
+      const cwd = url.searchParams.get("cwd") || undefined;
+      sendJson(res, 200, await panelsService.readAdHocMcpResource(serverName, uri, cwd));
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/panels/mcp/call") {
+      const body = await readJsonBody<{ server?: unknown; cwd?: unknown; name?: unknown; arguments?: unknown }>(req);
+      if (typeof body.server !== "string" || typeof body.name !== "string") {
+        throw new ServerApiError("BAD_REQUEST", "缺少服务名或工具名", 400);
+      }
+      const cwd = typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : undefined;
+      const args =
+        body.arguments && typeof body.arguments === "object" && !Array.isArray(body.arguments)
+          ? (body.arguments as Record<string, unknown>)
+          : undefined;
+      sendJson(res, 200, await panelsService.callAdHocMcpTool(body.server, cwd, { name: body.name, arguments: args }));
+      return;
+    }
+
+    const panelMcpMatch = /^\/api\/panels\/([^/]+)\/(mcp-resource|mcp-call)$/.exec(pathname);
+    if (panelMcpMatch) {
+      const panelId = decodeSegment(panelMcpMatch[1]!);
+      const action = panelMcpMatch[2]!;
+      if (action === "mcp-resource" && method === "GET") {
+        const cwd = url.searchParams.get("cwd") || undefined;
+        sendJson(res, 200, await panelsService.readMcpAppResource(panelId, cwd));
+        return;
+      }
+      if (action === "mcp-call" && method === "POST") {
+        const body = await readJsonBody<{ cwd?: unknown; name?: unknown; arguments?: unknown }>(req);
+        if (typeof body.name !== "string") {
+          throw new ServerApiError("BAD_REQUEST", "缺少工具名", 400);
+        }
+        const cwd = typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : undefined;
+        const args =
+          body.arguments && typeof body.arguments === "object" && !Array.isArray(body.arguments)
+            ? (body.arguments as Record<string, unknown>)
+            : undefined;
+        sendJson(res, 200, await panelsService.callMcpAppTool(panelId, cwd, { name: body.name, arguments: args }));
+        return;
+      }
+    }
+
     /* ------------------------------ 插件与定时任务 ------------------------------ */
 
     if (method === "GET" && pathname === "/api/trust") {
@@ -1346,7 +1418,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         throw new ServerApiError("BAD_REQUEST", "trusted 必须为布尔值或 null", 400);
       }
       const state = await resources.setTrust(body.cwd, body.trusted);
-      await reloadIdle();
+      await reloadIdle(state.cwd);
       sendJson(res, 200, state);
       return;
     }
@@ -1370,7 +1442,10 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         } else {
           const { ticket } = await readJsonBody<{ ticket: string }>(req);
           const result = await resources.apply(ticket);
-          if (result === "配置已更新") await reloadIdle();
+          if (result === "配置已更新") {
+            await mcpPool.disposeAll();
+            await reloadIdle();
+          }
           sendJson(res, 200, { result });
         }
       } catch (e) {
@@ -1590,6 +1665,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
           }
         });
 
+        await mcpPool.disposeAll();
         await workerPool.disposeAll();
         sessionIndex.close();
       })();

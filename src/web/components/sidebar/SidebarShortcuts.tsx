@@ -2,8 +2,41 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import type { PanelIconName } from "@shared/index";
 import { useApp } from "../../state/AppProvider";
-import { IconClock, IconClose, IconNewSession, IconPlugins, IconSearch } from "../ui/Icons";
+import {
+  IconClock,
+  IconClose,
+  IconDatabase,
+  IconListPanel,
+  IconNewSession,
+  IconPanelLayout,
+  IconPlugins,
+  IconSearch,
+  IconShield,
+  IconSparkles,
+  IconTerminal,
+} from "../ui/Icons";
+
+function renderPanelIcon(icon: PanelIconName) {
+  switch (icon) {
+    case "sparkles":
+      return <IconSparkles />;
+    case "database":
+      return <IconDatabase />;
+    case "list":
+      return <IconListPanel />;
+    case "shield":
+      return <IconShield />;
+    case "terminal":
+      return <IconTerminal />;
+    case "panel":
+      return <IconPanelLayout />;
+    case "puzzle":
+    default:
+      return <IconPlugins />;
+  }
+}
 
 export type SidebarModalKind = "new" | "extensions" | "schedules" | "models";
 
@@ -28,7 +61,8 @@ export function SidebarShortcuts({
   onClearSearch,
   onOpenModal,
 }: SidebarShortcutsProps) {
-  const { extensions, scheduleItems } = useApp();
+  const { extensions, scheduleItems, panels, drawerOpen, drawerTab, activePanelId, openPanel } = useApp();
+  const sidebarPanels = panels.filter((item) => item.location === "sidebar");
   const inputRef = useRef<HTMLInputElement | null>(null);
   const localOpen = searchOpen;
   const origin = useRef<HTMLElement | null>(null);
@@ -97,6 +131,24 @@ export function SidebarShortcuts({
           <span>定时任务</span>
           <span className="nav-meta tnum">{enabledSchedules}</span>
         </button>
+
+        {sidebarPanels.map((panel) => {
+          const isActive = drawerOpen && drawerTab === "panel" && activePanelId === panel.id;
+          return (
+            <button
+              key={panel.id}
+              className={`nav-widget-btn${isActive ? " is-active" : ""}`}
+              type="button"
+              data-panel-shortcut={panel.id}
+              title={panel.description || panel.title}
+              onClick={() => openPanel(panel.id)}
+            >
+              {renderPanelIcon(panel.icon)}
+              <span>{panel.title}</span>
+              {!panel.trusted && <span className="nav-meta">待信任</span>}
+            </button>
+          );
+        })}
       </nav>
 
       <div className={`sidebar-search${localOpen ? " open" : ""}`} id="sidebar-search" inert={!localOpen}>

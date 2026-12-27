@@ -34,4 +34,6 @@ export {
 } from "./rpc-client.js";
 export { SessionIndex } from "./session-index.js";
 export { ModelsService, type ModelsServiceOptions } from "./models-service.js";
+export { McpClientPool, sanitizePanelCsp } from "./mcp-client.js";
+export { PanelsService, normalizePanelCspOrigin } from "./panels-service.js";
 export type * from "../shared/index.js";

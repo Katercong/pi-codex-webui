@@ -528,3 +528,54 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
 
 ### v0.2.0 前端
 浏览器只使用真实服务，状态栏按 WebSocket 和会话订阅确认显示连接状态。由真实进程驱动工具、命令与交互弹窗。迁移只清理匹配旧预置值的示例记录，不删除用户会话。
+
+### 插件侧栏开放接口与 MCP App 契约（v0.4.0）
+
+支持两类沙箱面板：**独立静态前端（`static`）**与 **MCP App（`mcpApp`，`ui://` 资源）**，统一在右侧审查抽屉「扩展面板」Tab 中渲染，并默认在左侧栏渲染快捷入口（`location: "sidebar"`）。未安装任何面板时保持原 2-Tab 布局。
+
+#### 1. 清单发现与项目信任门禁
+- 独立清单目录：全局 `<agentDir>/webui-panels/*.json`，项目 `<workspace>/.pi/webui-panels/*.json`。
+- 已安装 `pi` 扩展包自动发现：读取 `<agentDir>/settings.json` 与 `<workspace>/.pi/settings.json` 的 `packages`（跳过 `webuiDisabled` 停用包），按 `pi` 安装布局解析 `git:`（`<scopeDir>/git/<host>/<owner>/<repo>`）、`npm:`（`<scopeDir>/npm/node_modules/<pkg>`）及本地路径，依次检查 `<pkgRoot>/pi-webui.json` 与 `<pkgRoot>/package.json` 的 `piWebui` 字段。
+- 稳定 ID：全局独立 `global:<manifestId>`，项目独立 `project:<manifestId>`，扩展包 `pkg:<sha256(scope:source).slice(0,12)>:<manifestId>`。
+- 项目信任门禁：`<workspace>/.pi` 非符号链接；未通过 `trust.json` 信任校验的项目级面板仅返回元数据（`trusted: false`、`assetUrl: null`），在左侧栏标注「待信任」，前端点击后展示信任确认面板；绝不签发 `assetToken`、绝不读取静态文件或连接项目级 MCP Server。
+
+`pi-webui.json` 示例（适配 `pi-gemini-purge` 等扩展包）：
+
+```json
+{
+  "schemaVersion": 1,
+  "panels": [
+    {
+      "id": "purge-console",
+      "title": "Purge 控制台",
+      "icon": "shield",
+      "location": "sidebar",
+      "entry": { "kind": "static", "dir": "./web", "html": "index.html" },
+      "capabilities": ["readContext", "notify", "openFilePreview", "sendPrompt", "storage"],
+      "keepAlive": false
+    }
+  ]
+}
+```
+
+#### 2. HTTP 接口与只读 `assetToken` 隔离
+- `GET /api/panels?cwd=...`：返回当前全局 + 可选项目级 `PanelDescriptor[]`。
+- `GET/HEAD /api/panels/:id/assets/:assetToken/*`：仅凭随机 32 字节只读 `assetToken` 鉴权（`timingSafeEqual`），不依赖主站 Cookie（适配 `sandbox="allow-scripts allow-forms"` 不透明源 iframe 与 ES Module 加载），且该令牌不可访问任何其他 `/api/*` 或 `/ws` 接口。响应执行 `lstat` + `realpath` + `O_NOFOLLOW` 边界检查（单文件上限 `10 MB`），附加 `X-Content-Type-Options: nosniff`、`Access-Control-Allow-Origin: *`、`Cross-Origin-Resource-Policy: cross-origin`、`Cache-Control: no-store`；HTML 响应附加严格 `Content-Security-Policy`（显式宿主机源，默认 `connect-src 'none'`，仅放行清单声明的 `https://` 或回环 `http://` 域名）。
+- `GET /api/panels/:id/mcp-resource?cwd=...`：读取绑定 MCP Server 的 `ui://` 资源（上限 `2 MB`），返回 `PanelMcpResourceResponse`（含净化后的 `csp` 与 `prefersBorder`）。
+- `POST /api/panels/:id/mcp-call`：请求体 `{ cwd?, name, arguments? }`，校验面板声明 `callMcpTool` 能力且仅限调用绑定服务。
+- `GET /api/panels/mcp/resource?server=...&uri=...&cwd=...` 与 `POST /api/panels/mcp/call`：供对话流中带 `_meta.ui.resourceUri` 的工具结果动态唤起 MCP App 使用（仅当 `cwd` 已信任时查阅项目 `.pi/mcp.json`，否则仅查阅全局 `<agentDir>/mcp.json`）。
+- 轻量 `McpClientPool`：零外部依赖，支持 stdio（严格 LF 分帧，复用 `LfJsonlDecoder`）与 Streamable HTTP（兼容 JSON 与 SSE），`${VAR_NAME}` 环境变量展开不落日志，按内存档位控制最大并发（`low: 2` / `standard: 4` / `high: 6`）与空闲自动回收（`90s` / `180s` / `300s`）。
+
+#### 3. 沙箱与 `postMessage` JSON-RPC 2.0 协议
+- iframe 固定使用 `sandbox="allow-scripts allow-forms"`（**严禁**附加 `allow-same-origin`）与 `referrerPolicy="no-referrer"`；MCP App `srcDoc` 额外注入严格 `<meta http-equiv="Content-Security-Policy">`。
+- 宿主仅响应来自当前 `iframe.contentWindow` 的 JSON-RPC 2.0 消息：
+  - `ui/initialize`：握手返回 `protocolVersion: "2025-06-18"`、`hostInfo`、`hostCapabilities` 与 `hostContext`（含 `theme`、主题 CSS 变量、`locale: "zh-CN"`、`workspacePath`、`activeSessionId`、`sessionTitle`、`drawerWidth`）。
+  - `ui/notifications/host-context-changed`：主题、会话或抽屉宽度变更时主动推送。
+  - `ui/notifications/tool-input` / `ui/notifications/tool-result`：工具结果唤起 MCP App 时自动注入。
+  - `tools/call`（需 `callMcpTool`）：代理调用绑定的 MCP Server 工具。
+  - `ui/message`（需 `sendPrompt`）：默认安全回填至输入框；`mode: "send"` 需经用户确认后发送。
+  - `ui/open-link`：仅允许 `http://` / `https://` 外链。
+  - `pi/openFilePreview`（需 `openFilePreview`）：联动右侧「文件与图片」预览工作区文件。
+  - `pi/notify`（需 `notify`）：触发限频 Toast 通知。
+  - `pi/storage.get` / `pi/storage.set`（需 `storage`）：按面板 ID 隔离的 `localStorage`（上限 `256 KB`）。
+- 工具结果联动：`session-reader.ts` 与前端 `tool_execution_end` 自动提取 `toolResult` 中 `_meta.ui.resourceUri`（或 `_meta["ui/resourceUri"]`）到 `ToolExecutionItem.uiResource`，工具卡片展示「在侧栏打开」按钮。

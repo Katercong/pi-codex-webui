@@ -19,6 +19,7 @@ import type {
   ProcessPhase,
   SessionHistoryResponse,
   ToolExecutionItem,
+  ToolUiResourceRef,
   UserMessage,
 } from "../shared/index.js";
 
@@ -218,6 +219,52 @@ function buildMiniDiff(toolName: string, args: Record<string, unknown>): MiniDif
     }
   }
   return lines.length > 0 ? lines : null;
+}
+
+function extractToolUiResource(
+  toolName: string,
+  msg: Record<string, unknown>,
+): ToolUiResourceRef | null {
+  const recMeta =
+    msg._meta && typeof msg._meta === "object" ? (msg._meta as Record<string, unknown>) : null;
+  const details =
+    msg.details && typeof msg.details === "object" ? (msg.details as Record<string, unknown>) : null;
+  const detailsMeta =
+    details?._meta && typeof details._meta === "object"
+      ? (details._meta as Record<string, unknown>)
+      : null;
+  const resultObj =
+    msg.result && typeof msg.result === "object" ? (msg.result as Record<string, unknown>) : null;
+  const resultMeta =
+    resultObj?._meta && typeof resultObj._meta === "object"
+      ? (resultObj._meta as Record<string, unknown>)
+      : null;
+
+  const pick = (meta: Record<string, unknown> | null): ToolUiResourceRef | null => {
+    if (!meta) return null;
+    const uiObj = meta.ui && typeof meta.ui === "object" ? (meta.ui as Record<string, unknown>) : null;
+    const rawUri =
+      (typeof uiObj?.resourceUri === "string" ? uiObj.resourceUri : null) ??
+      (typeof meta["ui/resourceUri"] === "string" ? meta["ui/resourceUri"] : null);
+    if (!rawUri || !rawUri.startsWith("ui://")) return null;
+    const explicitServer =
+      (typeof uiObj?.serverName === "string" && uiObj.serverName.trim() ? uiObj.serverName.trim() : null) ??
+      (typeof details?.server === "string" && details.server.trim() ? details.server.trim() : null) ??
+      (typeof details?.serverName === "string" && details.serverName.trim()
+        ? details.serverName.trim()
+        : null);
+    const mcpMatch = /^mcp__([^_]+(?:-[^_]+)*)__/.exec(toolName);
+    const serverName = explicitServer ?? mcpMatch?.[1];
+    const title =
+      typeof uiObj?.title === "string" && uiObj.title.trim() ? uiObj.title.trim().slice(0, 40) : undefined;
+    return {
+      uri: rawUri,
+      ...(serverName ? { serverName } : {}),
+      ...(title ? { title } : {}),
+    };
+  };
+
+  return pick(recMeta) ?? pick(detailsMeta) ?? pick(resultMeta);
 }
 
 function extractToolResultContent(content: unknown): {
@@ -720,6 +767,10 @@ export async function readSessionHistory(
             owner.tool.status = isError ? "error" : "done";
             owner.tool.finishedAt = msgTimestamp;
             owner.tool.durationMs = computeDurationMs(owner.tool.startedAt, msgTimestamp);
+            const uiResource = extractToolUiResource(owner.tool.toolName, msg);
+            if (uiResource) {
+              owner.tool.uiResource = uiResource;
+            }
             if (images.length > 0) {
               owner.assistant.images.push(...images);
             }

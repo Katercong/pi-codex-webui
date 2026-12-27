@@ -27,6 +27,10 @@ import type {
 import type {
   ExtensionItem,
   ExtensionUiRequest,
+  PanelDescriptor,
+  PanelMcpResourceResponse,
+  PanelMcpToolCallRequest,
+  PanelMcpToolCallResponse,
   ProjectTrustStatus,
   ScheduledTask,
   SessionHistoryResponse,
@@ -175,4 +179,12 @@ export interface CodexTransport {
 
   /** 切换宿主机内存档位（低配 / 标准 / 高配）。 */
   setMemoryTier(tier: SystemMetrics["memoryTier"]): Promise<SystemMetrics>;
+
+  /* ------------------------------ 插件侧栏面板与 MCP App ------------------------------ */
+
+  listPanels(cwd?: string): Promise<PanelDescriptor[]>;
+  readPanelMcpResource(panelId: string, cwd?: string): Promise<PanelMcpResourceResponse>;
+  callPanelMcpTool(panelId: string, body: PanelMcpToolCallRequest): Promise<PanelMcpToolCallResponse>;
+  readAdHocMcpResource(server: string, uri: string, cwd?: string): Promise<PanelMcpResourceResponse>;
+  callAdHocMcpTool(server: string, body: PanelMcpToolCallRequest): Promise<PanelMcpToolCallResponse>;
 }

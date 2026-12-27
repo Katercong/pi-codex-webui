@@ -1,23 +1,33 @@
 "use client";
 
+import { useEffect } from "react";
+
 import "../../styles/drawer.css";
 
 import { useApp } from "../../state/AppProvider";
 import { IconClose } from "../ui/Icons";
 import { FilesPreviewTab } from "./FilesPreviewTab";
 import { GitChangesTab } from "./GitChangesTab";
+import { PanelFrame } from "./PanelFrame";
 
 /**
- * 右侧审查抽屉：顶部分段切换「变更审查 (N)」与「文件与图片」，带滑动指示块与关闭按钮。
+ * 右侧审查抽屉：顶部分段切换「变更审查 (N)」「文件与图片」以及按需显示的「扩展面板」。
  */
 export function ReviewDrawer() {
-  const { drawerTab, setDrawerTab, setDrawerOpen, changes } = useApp();
+  const { drawerTab, setDrawerTab, setDrawerOpen, changes, panels, adHocPanel } = useApp();
+  const hasPanels = panels.length > 0 || Boolean(adHocPanel);
+
+  useEffect(() => {
+    if (drawerTab === "panel" && !hasPanels) {
+      setDrawerTab("changes");
+    }
+  }, [drawerTab, hasPanels, setDrawerTab]);
 
   return (
     <div className="drawer-shell">
       <header className="drawer-head">
         <div
-          className="drawer-tabs"
+          className={`drawer-tabs${hasPanels ? " has-panel-tab" : ""}`}
           role="tablist"
           aria-label="审查抽屉视图"
           data-active-tab={drawerTab}
@@ -42,6 +52,17 @@ export function ReviewDrawer() {
           >
             <span>文件与图片</span>
           </button>
+          {hasPanels && (
+            <button
+              type="button"
+              role="tab"
+              className="drawer-tab"
+              aria-selected={drawerTab === "panel"}
+              onClick={() => setDrawerTab("panel")}
+            >
+              <span>扩展面板</span>
+            </button>
+          )}
         </div>
 
         <button
@@ -55,7 +76,15 @@ export function ReviewDrawer() {
         </button>
       </header>
 
-      <div className="drawer-body">{drawerTab === "changes" ? <GitChangesTab /> : <FilesPreviewTab />}</div>
+      <div className="drawer-body">
+        {drawerTab === "changes" ? (
+          <GitChangesTab />
+        ) : drawerTab === "files" ? (
+          <FilesPreviewTab />
+        ) : (
+          <PanelFrame />
+        )}
+      </div>
     </div>
   );
 }

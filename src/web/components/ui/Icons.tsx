@@ -303,6 +303,71 @@ export function IconCloseCircle(props: IconProps) {
   );
 }
 
+/* ------------------------------ 扩展面板图标 ------------------------------ */
+
+export function IconPanelLayout(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M15 4v16" />
+    </Svg>
+  );
+}
+
+export function IconSparkles(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3Z" />
+      <path d="M18.5 15l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7.7-1.8Z" />
+    </Svg>
+  );
+}
+
+export function IconDatabase(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <ellipse cx="12" cy="6" rx="8" ry="3" />
+      <path d="M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6" />
+      <path d="M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6" />
+    </Svg>
+  );
+}
+
+export function IconListPanel(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M9 6h11M9 12h11M9 18h11" />
+      <path d="M4 6h.01M4 12h.01M4 18h.01" />
+    </Svg>
+  );
+}
+
+export function IconShield(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 3l7 3v5c0 4.5-3 8.4-7 10-4-1.6-7-5.5-7-10V6l7-3Z" />
+    </Svg>
+  );
+}
+
+export function IconTerminal(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m5 8 4 4-4 4" />
+      <path d="M12 16h7" />
+    </Svg>
+  );
+}
+
+export function IconRefresh(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <path d="M21 4v5h-5" />
+    </Svg>
+  );
+}
+
 /* ------------------------------ 主题与设置 ------------------------------ */
 
 export function IconSun(props: IconProps) {
@@ -376,4 +441,11 @@ export const Icons = {
   Monitor: IconMonitor,
   Moon: IconMoon,
   Settings: IconSettings,
+  PanelLayout: IconPanelLayout,
+  Sparkles: IconSparkles,
+  Database: IconDatabase,
+  ListPanel: IconListPanel,
+  Shield: IconShield,
+  Terminal: IconTerminal,
+  Refresh: IconRefresh,
 };

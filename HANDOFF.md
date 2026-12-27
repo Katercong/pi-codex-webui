@@ -1,4 +1,4 @@
-# v0.3.2 开发交接
+# v0.4.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -10,9 +10,17 @@
 
 ## 发布验收
 
-运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
+运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **插件侧栏开放接口与 MCP App 支持（v0.4.0，与 Codex 协作完成）**：
+  - 新增共享契约 `src/shared/panels.ts` 并扩展 `ToolExecutionItem.uiResource`。
+  - 新增零依赖 `src/server/mcp-client.ts`（`McpClientPool`，支持 stdio 严格 LF 分帧与 Streamable HTTP / SSE、`${VAR_NAME}` 环境变量展开、按内存档位限制并发与空闲自动回收、`ui://` 校验与 CSP 净化）。
+  - 新增 `src/server/panels-service.ts`（扫描全局/项目 `webui-panels/*.json` 及已启用 `pi` 扩展包 `pi-webui.json` / `package.json#piWebui`、复用 `trust.json` 项目门禁、只读能力 `assetToken` 隔离静态托管、显式 origin CSP + `resourceDomains` + CORS、MCP App 资源读取与绑定工具调用代理）。
+  - 接入 `server.ts` 路由（`/api/panels*`）与 `session-reader.ts` 工具结果 `_meta.ui.resourceUri` 解析。
+  - 前端新增左侧栏面板快捷入口、右侧抽屉按需「扩展面板」Tab 与自定义切换浮层、沙箱宿主 `PanelFrame.tsx`（`sandbox="allow-scripts allow-forms"` + JSON-RPC 2.0 `postMessage` 桥：握手、主题与上下文同步、通知、文件预览、消息回填、隔离存储、`tools/call`）及工具卡片「在侧栏打开」按钮；空面板态自动回退至「变更审查」。
+  - 新增后端单测 `test/panels.test.ts` 与双视口自包含浏览器回归 `test/browser-panels.mjs`。
 
 - **修复思考与工具调用后的流式文字逐帧输出（v0.3.2，与 Codex 联调）**：
   - 解耦 `usePacedText` 的网络完成态与逐帧展示完成态（新增 `paceOnMount`），移除 `360ms` 硬截断并改为自适应平滑流速（基础 `120` 字/秒，大包文本温和加速封顶约 `1.6s`），支持历史刷新衔接不中断动画与 UTF-16 代理对安全。

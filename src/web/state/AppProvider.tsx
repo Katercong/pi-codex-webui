@@ -23,11 +23,14 @@ import type {
   ImageAttachment,
   MaskedProviderConfig,
   MemoryTier,
+  PanelDescriptor,
   ScheduledTask,
   ServerWsMessage,
   SessionSummary,
   SystemMetrics,
   ThinkingLevel,
+  ToolExecutionItem,
+  ToolUiResourceRef,
   UploadedFileItem,
   WorkerStatus,
   WorkspaceSummary,
@@ -60,8 +63,18 @@ export interface ToastItem {
   undo?: () => void;
 }
 
-export type DrawerTab = "changes" | "files";
+export type DrawerTab = "changes" | "files" | "panel";
 export type DiffMode = "unified" | "split";
+
+export interface AdHocPanelState {
+  id: string;
+  title: string;
+  mcpServer: string;
+  resourceUri: string;
+  toolInput?: Record<string, unknown>;
+  toolResult?: string | null;
+  cwd?: string;
+}
 
 export interface LightboxImage {
   src: string;
@@ -254,9 +267,18 @@ export interface AppState {
   selectedModelId: string | null;
   extensions: ExtensionItem[];
   scheduleItems: ScheduledTask[];
+  panels: PanelDescriptor[];
+  activePanelId: string | null;
+  adHocPanel: AdHocPanelState | null;
   refreshProviders: () => Promise<void>;
   refreshExtensions: () => Promise<void>;
   refreshSchedules: () => Promise<void>;
+  refreshPanels: () => Promise<void>;
+  openPanel: (panelId: string) => void;
+  openToolUiPanel: (tool: ToolExecutionItem) => void;
+  setActivePanelId: (panelId: string | null) => void;
+  clearAdHocPanel: () => void;
+  prefillComposer: (text: string) => void;
 
   /* 扩展 UI 弹窗 */
   pendingUi: ExtensionUiRequest[];
@@ -401,6 +423,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [extensions, setExtensions] = useState<ExtensionItem[]>([]);
   const [scheduleItems, setScheduleItems] = useState<ScheduledTask[]>([]);
+  const [panels, setPanels] = useState<PanelDescriptor[]>([]);
+  const [activePanelId, setActivePanelId] = useState<string | null>(null);
+  const [adHocPanel, setAdHocPanel] = useState<AdHocPanelState | null>(null);
   const [pendingUi, setPendingUi] = useState<ExtensionUiRequest[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -1134,6 +1159,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
             const toolIdx = current.tools.findIndex((tool) => tool.toolCallId === toolCallId);
             if (toolIdx === -1) return prev;
             const nextTools = current.tools.slice();
+            const evRec = event.result && typeof event.result === "object"
+              ? (event.result as Record<string, unknown>)
+              : null;
+            const evMeta =
+              (event._meta && typeof event._meta === "object" ? (event._meta as Record<string, unknown>) : null) ??
+              (evRec?._meta && typeof evRec._meta === "object" ? (evRec._meta as Record<string, unknown>) : null);
+            const evUi = evMeta?.ui && typeof evMeta.ui === "object" ? (evMeta.ui as Record<string, unknown>) : null;
+            const rawUiUri =
+              (typeof evUi?.resourceUri === "string" ? evUi.resourceUri : null) ??
+              (typeof evMeta?.["ui/resourceUri"] === "string" ? (evMeta["ui/resourceUri"] as string) : null);
+            let extractedUi: ToolUiResourceRef | undefined;
+            if (rawUiUri && rawUiUri.startsWith("ui://")) {
+              const mcpMatch = /^mcp__([^_]+(?:-[^_]+)*)__/.exec(nextTools[toolIdx].toolName);
+              const serverName =
+                (typeof evUi?.serverName === "string" && evUi.serverName.trim()
+                  ? evUi.serverName.trim()
+                  : undefined) ?? mcpMatch?.[1];
+              const title =
+                typeof evUi?.title === "string" && evUi.title.trim()
+                  ? evUi.title.trim().slice(0, 40)
+                  : undefined;
+              extractedUi = { uri: rawUiUri, ...(serverName ? { serverName } : {}), ...(title ? { title } : {}) };
+            }
             nextTools[toolIdx] = {
               ...nextTools[toolIdx],
               output: resultText(event.result) || nextTools[toolIdx].output,
@@ -1141,6 +1189,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               isError,
               durationMs,
               finishedAt: new Date().toISOString(),
+              ...(extractedUi ? { uiResource: extractedUi } : {}),
             };
             const copy = prev.slice();
             copy[idx] = { ...current, tools: nextTools };
@@ -1740,6 +1789,87 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setScheduleItems(await transport.listSchedules());
   }, [transport]);
 
+  const refreshPanels = useCallback(async () => {
+    if (!transport) return;
+    try {
+      const next = await transport.listPanels(activeSessionRef.current?.cwd);
+      setPanels(next);
+      setActivePanelId((prev) => (prev && next.some((p) => p.id === prev) ? prev : (next[0]?.id ?? null)));
+    } catch {
+      /* 忽略面板列表加载失败 */
+    }
+  }, [transport]);
+
+  useEffect(() => {
+    if (!transport) return;
+    void refreshPanels();
+  }, [transport, activeSession?.cwd, refreshPanels]);
+
+  const openPanel = useCallback((panelId: string) => {
+    setAdHocPanel(null);
+    setActivePanelId(panelId);
+    setDrawerTab("panel");
+    setDrawerOpen(true);
+    if (typeof window !== "undefined" && window.innerWidth <= 960) {
+      setSidebarOpen(false);
+    }
+  }, []);
+
+  const clearAdHocPanel = useCallback(() => {
+    setAdHocPanel(null);
+  }, []);
+
+  const openToolUiPanel = useCallback(
+    (tool: ToolExecutionItem) => {
+      const ref = tool.uiResource;
+      if (!ref || !ref.uri.startsWith("ui://")) return;
+      const matched = panels.find(
+        (p) =>
+          p.entryKind === "mcpApp" &&
+          p.resourceUri === ref.uri &&
+          (!ref.serverName || p.mcpServer === ref.serverName),
+      );
+      if (matched) {
+        setAdHocPanel({
+          id: matched.id,
+          title: ref.title ?? matched.title,
+          mcpServer: matched.mcpServer ?? ref.serverName ?? "",
+          resourceUri: ref.uri,
+          toolInput: tool.args,
+          toolResult: tool.output,
+          cwd: matched.cwd ?? activeSessionRef.current?.cwd,
+        });
+        setActivePanelId(matched.id);
+      } else if (ref.serverName) {
+        setAdHocPanel({
+          id: `tool:${ref.serverName}:${ref.uri}`,
+          title: ref.title ?? tool.toolName,
+          mcpServer: ref.serverName,
+          resourceUri: ref.uri,
+          toolInput: tool.args,
+          toolResult: tool.output,
+          cwd: activeSessionRef.current?.cwd,
+        });
+      } else {
+        pushToast("未找到对应的 MCP 服务", "warn");
+        return;
+      }
+      setDrawerTab("panel");
+      setDrawerOpen(true);
+      if (typeof window !== "undefined" && window.innerWidth <= 960) {
+        setSidebarOpen(false);
+      }
+    },
+    [panels, pushToast],
+  );
+
+  const prefillComposer = useCallback((text: string) => {
+    setComposerText((prev) => (prev.trim() ? `${prev}\n${text}` : text));
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLTextAreaElement>(".composer-textarea")?.focus({ preventScroll: true });
+    });
+  }, []);
+
   const respondUi = useCallback(
     async (
       request: ExtensionUiRequest,
@@ -1880,9 +2010,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectedModelId,
       extensions,
       scheduleItems,
+      panels,
+      activePanelId,
+      adHocPanel,
       refreshProviders,
       refreshExtensions,
       refreshSchedules,
+      refreshPanels,
+      openPanel,
+      openToolUiPanel,
+      setActivePanelId,
+      clearAdHocPanel,
+      prefillComposer,
 
       pendingUi,
       respondUi,
@@ -1963,9 +2102,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectedModelId,
       extensions,
       scheduleItems,
+      panels,
+      activePanelId,
+      adHocPanel,
       refreshProviders,
       refreshExtensions,
       refreshSchedules,
+      refreshPanels,
+      openPanel,
+      openToolUiPanel,
+      setActivePanelId,
+      clearAdHocPanel,
+      prefillComposer,
       pendingUi,
       respondUi,
       toasts,

@@ -46,7 +46,7 @@ function isUntrustedError(err: unknown): err is ApiRequestError {
  * 插件与扩展管理弹窗：按「扩展 / MCP 服务 / 技能」分组切换开关，支持项目信任确认、新增、改名与更新。
  */
 export function PluginsModal({ open, onClose }: PluginsModalProps) {
-  const { transport, activeSession, refreshExtensions, pushToast } = useApp();
+  const { transport, activeSession, refreshExtensions, refreshPanels, pushToast } = useApp();
   const [allItems, setItems] = useState<ExtensionItem[]>([]);
   const [editing, setEditing] = useState<ExtensionItem | null>(null);
   const [global, setGlobal] = useState(false);
@@ -157,6 +157,7 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
       if (trust) setTrustState(trust);
     }
     await refreshExtensions();
+    await refreshPanels();
   }
 
   async function applyTrustDecision(

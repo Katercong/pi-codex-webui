@@ -1392,12 +1392,19 @@
   color: var(--ink-1);
 }
 
+.nav-widget-btn > span:not(.nav-meta) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
 .nav-meta {
   margin-left: auto;
   font-size: var(--text-num);
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   font-family: var(--font-mono);
+  flex-shrink: 0;
 }
 
 .sidebar-search {

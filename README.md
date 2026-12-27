@@ -36,6 +36,7 @@ brew install poppler unzip
 - 在输入框里用 `@` 检索文件，用 `/` 获取进程可用命令。支持通过「＋」菜单、拖拽或粘贴上传多格式本地文件与图片（单文件上限 `50 MB`，单次最多 `10` 个附件）。支持的图片（`png`/`jpeg`/`webp`/`gif`/`bmp`，`<= 10 MB` 且模型声明图片输入能力）走多模态直传通道；其他格式（文档、表格、压缩包、音视频、代码、大图片等）通过流式接口落盘到 `~/.pi/agent/uploads/<sessionId>/`（不污染工作区 Git 状态），发送时附带路径供 Agent 直接读写，点击消息内的文件卡片可在右侧抽屉预览或下载；移除未发送附件或删除会话时会同步清理对应文件。消息排队、停止及重连通过当前会话的订阅处理。结果未知时先核对历史，避免重复执行。
 - 插件默认配置到当前项目，可切换个人全局。打开项目范围时显示项目信任状态；若操作前项目尚未信任，界面会弹出信任选项面板，支持「信任当前项目并继续」「改用个人全局（保留当前表单草稿）」「设为不信任」或「取消」。安装和更新前核对实际来源、版本与范围，支持标准 GitHub 地址（含 `.git`、尾部 `/`、`/tree/<分支>` 与 `/commit/<提交>`）。无论是个人全局还是项目范围，已安装扩展、技能与 MCP 服务均支持在编辑区直接修改名称并保存（扩展/技能自定义显示名称保存在 `webuiPackageNames`，不改动 `packages` 原始字符串条目；留空可恢复默认来源名称）。更新已停用包时会同步刷新其停用记录内的来源版本。MCP 支持 HTTP 地址或标准输入输出命令的 JSON 数组，HTTP 令牌使用环境变量名。请勿在地址或命令中填写密钥。
 - 扩展、MCP 进程和可写任务具有运行用户权限，务必检查来源。定时任务默认仅使用只读工具，按北京时间执行。只读限制不隔离文件读取范围，请使用权限适当的运行账户。服务端需持续运行，浏览器可以关闭。
+- 插件侧栏面板（v0.4.0）：支持通过 `~/.pi/agent/webui-panels/*.json`、`<workspace>/.pi/webui-panels/*.json` 或已启用 `pi` 扩展包内的 `pi-webui.json` / `package.json#piWebui` 注册独立静态前端（`static` iframe）与 MCP App（`mcpApp`，`ui://` 资源）面板。默认在左侧栏显示快捷入口并在右侧抽屉「扩展面板」Tab 渲染；对话流中携带 `_meta.ui.resourceUri` 的工具结果也可一键「在侧栏打开」。所有面板严格运行在无 `allow-same-origin` 沙箱与 CSP 下，通过 `postMessage` JSON-RPC 2.0 与宿主通信（主题同步、通知、文件预览、消息回填、隔离存储及受控 `tools/call`），项目级面板受 `trust.json` 信任门禁保护。
 - 变更审查可预览统一或双栏差异。回滚前核对目标文件，撤销备份有时间限制。
 
 详见 [接口规范](SPEC.md)、[升级与验收](HANDOFF.md)。
@@ -58,8 +59,11 @@ node test/browser-focus.mjs
 node test/browser-models.mjs
 node test/browser-lists.mjs
 node test/browser-plugins.mjs
+node test/browser-panels.mjs
 node test/browser-uploads.mjs
 ```
+
+`test/browser-panels.mjs` 自建临时隔离服务（无需预设 `WEBUI_TEST_URL`），在桌面（1440px）与移动端（390px）视口验证扩展包静态 iframe 面板（ES Module + 不透明源沙箱隔离）、左侧栏快捷入口、主题同步、通知/预览/回填桥接、stdio MCP App（`ui://` 与 `tools/call`）、自定义面板切换器以及项目信任门禁。
 
 `test/browser-uploads.mjs` 自建临时隔离服务（无需预设 `WEBUI_TEST_URL`），在桌面和移动端视口验证多格式文件上传、零工作区污染、移除即删、10 个附件上限、删除会话同步清理以及消息气泡文件卡片在右侧抽屉的预览联动。
 

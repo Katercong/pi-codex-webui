@@ -4,6 +4,7 @@
  */
 
 import type { WorkerStatus } from "./system.js";
+import type { ToolUiResourceRef } from "./panels.js";
 
 /** Workspace 摘要（SPEC §8.2）。 */
 export interface WorkspaceSummary {
@@ -71,6 +72,7 @@ export interface ToolExecutionItem {
   startedAt: string;
   finishedAt: string | null;
   miniDiff: MiniDiffLine[] | null;
+  uiResource?: ToolUiResourceRef | null;
 }
 
 /** Agent 内嵌图片输出资产。 */

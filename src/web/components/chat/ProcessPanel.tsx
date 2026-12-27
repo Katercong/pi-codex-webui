@@ -118,7 +118,7 @@ export const ProcessPanel = memo(function ProcessPanel({
   preamble,
   onOpenDiff,
 }: ProcessPanelProps) {
-  const { processUi, toggleProcess, runStage, runStartedAt } = useApp();
+  const { processUi, toggleProcess, runStage, runStartedAt, openToolUiPanel } = useApp();
   const [openTools, setOpenTools] = useState<Record<string, boolean>>({});
   const key = processKeyFor(sessionId, turn === undefined ? message.id : "turn-" + turn);
   const isOpen = processUi[key]?.open ?? false;
@@ -284,17 +284,28 @@ export const ProcessPanel = memo(function ProcessPanel({
 
                                   {tool.output && <pre className="tool-pre scroll-thin">{tool.output}</pre>}
 
-                                  {hasMiniDiff && target && onOpenDiff && (
+                                  {(hasMiniDiff && target && onOpenDiff) || tool.uiResource ? (
                                     <div className="tool-body-bar">
-                                      <button
-                                        type="button"
-                                        className="text-btn"
-                                        onClick={() => onOpenDiff(target)}
-                                      >
-                                        在右侧审查完整 Diff
-                                      </button>
+                                      {tool.uiResource && (
+                                        <button
+                                          type="button"
+                                          className="text-btn"
+                                          onClick={() => openToolUiPanel(tool)}
+                                        >
+                                          在侧栏打开
+                                        </button>
+                                      )}
+                                      {hasMiniDiff && target && onOpenDiff && (
+                                        <button
+                                          type="button"
+                                          className="text-btn"
+                                          onClick={() => onOpenDiff(target)}
+                                        >
+                                          在右侧审查完整 Diff
+                                        </button>
+                                      )}
                                     </div>
-                                  )}
+                                  ) : null}
                                 </div>
                               )}
                             </Disclosure>

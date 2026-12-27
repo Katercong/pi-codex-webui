@@ -20,6 +20,10 @@ import type {
   GitDiscardRequest,
   GitStatusResponse,
   HealthResponse,
+  PanelDescriptor,
+  PanelMcpResourceResponse,
+  PanelMcpToolCallRequest,
+  PanelMcpToolCallResponse,
   ProbeProviderRequest,
   ProbeProviderResponse,
   ProjectTrustStatus,
@@ -611,6 +615,38 @@ export class LiveTransport implements CodexTransport {
     return this.request<SystemMetrics>("/api/system/tier", {
       method: "POST",
       body: JSON.stringify({ memoryTier: tier }),
+    });
+  }
+
+  /* ------------------------------ 插件侧栏面板与 MCP App ------------------------------ */
+
+  listPanels(cwd?: string): Promise<PanelDescriptor[]> {
+    return this.request<PanelDescriptor[]>("/api/panels" + this.qs({ cwd }));
+  }
+
+  readPanelMcpResource(panelId: string, cwd?: string): Promise<PanelMcpResourceResponse> {
+    return this.request<PanelMcpResourceResponse>(
+      `/api/panels/${encodeURIComponent(panelId)}/mcp-resource` + this.qs({ cwd }),
+    );
+  }
+
+  callPanelMcpTool(panelId: string, body: PanelMcpToolCallRequest): Promise<PanelMcpToolCallResponse> {
+    return this.request<PanelMcpToolCallResponse>(`/api/panels/${encodeURIComponent(panelId)}/mcp-call`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  readAdHocMcpResource(server: string, uri: string, cwd?: string): Promise<PanelMcpResourceResponse> {
+    return this.request<PanelMcpResourceResponse>(
+      "/api/panels/mcp/resource" + this.qs({ server, uri, cwd }),
+    );
+  }
+
+  callAdHocMcpTool(server: string, body: PanelMcpToolCallRequest): Promise<PanelMcpToolCallResponse> {
+    return this.request<PanelMcpToolCallResponse>("/api/panels/mcp/call", {
+      method: "POST",
+      body: JSON.stringify({ server, ...body }),
     });
   }
 }

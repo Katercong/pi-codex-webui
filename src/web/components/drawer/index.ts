@@ -4,4 +4,5 @@ export { DiffViewer, type DiffViewerProps } from "./DiffViewer";
 export { FilesPreviewTab } from "./FilesPreviewTab";
 export { FileTree, type FileTreeProps } from "./FileTree";
 export { FilePreviewPane, type FilePreviewPaneProps } from "./FilePreviewPane";
+export { PanelFrame } from "./PanelFrame";
 export { Lightbox } from "./Lightbox";
