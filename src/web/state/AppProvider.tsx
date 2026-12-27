@@ -571,7 +571,45 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!transport) return;
-    return transport.onMessage((message: ServerWsMessage) => {
+    // Combine adjacent deltas per frame, never across message/tool boundaries.
+    let pendingDelta: { targetId: string | null; field: string; delta: string } | null = null;
+    let frame = 0;
+    const flush = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      if (!pendingDelta) return;
+      const { field, targetId, delta } = pendingDelta;
+      pendingDelta = null;
+      setMessagesState((prev) => {
+        const idx = targetId
+          ? prev.findIndex((item) => item.id === targetId && item.role === "assistant")
+          : (() => {
+              for (let i = prev.length - 1; i >= 0; i -= 1) {
+                if (prev[i].role === "assistant") return i;
+              }
+              return -1;
+            })();
+        if (idx === -1) return prev;
+        const current = prev[idx];
+        if (current.role !== "assistant") return prev;
+        const next =
+          field === "thinking_delta"
+            ? {
+                ...current,
+                thinking: current.thinking + delta,
+                phase: "thinking" as const,
+                isStreaming: true,
+              }
+            : field === "text_delta"
+              ? { ...current, text: current.text + delta, phase: "answering" as const, isStreaming: true }
+              : { ...current, phase: "tools" as const, isStreaming: true };
+        const copy = prev.slice();
+        copy[idx] = next;
+        return copy;
+      });
+    };
+    const unsubscribe = transport.onMessage((message: ServerWsMessage) => {
+      if (pendingDelta && (message.type !== "rpcEvent" || message.event.type !== "message_update")) flush();
       if (message.type === "subscribed" && message.sessionId === activeSessionId)
         setSubscribedId(activeSessionId);
       if (message.type === "systemMetrics") {
@@ -594,7 +632,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
               : session,
           ),
         );
-        if (message.sessionId === activeSessionId) setStreamingStatus(message.status);
+        // Cold workers report starting and idle before acknowledging the initial prompt.
+        // Do not move the stop / queue controls under the user's pointer during that window.
+        if (message.sessionId === activeSessionId) {
+          const startingPrompt =
+            (message.status === "starting" || message.status === "idle") &&
+            Array.from(pending.current.values()).some(
+              (item) => item.sessionId === message.sessionId && item.bubble.delivery === "pending",
+            );
+          if (!startingPrompt) setStreamingStatus(message.status);
+        }
         return;
       }
       if (message.type === "commandResult") {
@@ -640,6 +687,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           );
           if (item) setStreamingStatus("idle");
         }
+        if (
+          item &&
+          message.success &&
+          (message.data as { disposition?: string } | undefined)?.disposition === "handled"
+        )
+          setStreamingStatus("idle");
         if (item)
           setMessagesState((ms) =>
             ms.map((m) =>
@@ -732,9 +785,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return;
         }
         if (event.type === "message_end" && (event.message as { role?: string })?.role === "assistant") {
+          const toolTurn = (event.message as { stopReason?: string }).stopReason === "toolUse";
           setMessagesState((ms) =>
-            ms.map((m) =>
-              m.role === "assistant" && m.isStreaming ? { ...m, phase: "done", isStreaming: false } : m,
+            ms.map((m, i) =>
+              m.role === "assistant" && m.isStreaming
+                ? toolTurn && i === ms.length - 1
+                  ? { ...m, phase: "tools" }
+                  : { ...m, phase: "done", isStreaming: false }
+                : m,
             ),
           );
           return;
@@ -785,35 +843,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const targetId = typeof event.messageId === "string" ? event.messageId : null;
           const field = update.field ?? update.type;
           const delta = typeof update.delta === "string" ? update.delta : "";
-          if (!delta) return;
-          setMessagesState((prev) => {
-            const idx = targetId
-              ? prev.findIndex((item) => item.id === targetId && item.role === "assistant")
-              : (() => {
-                  for (let i = prev.length - 1; i >= 0; i -= 1) {
-                    if (prev[i].role === "assistant") return i;
-                  }
-                  return -1;
-                })();
-            if (idx === -1) return prev;
-            const current = prev[idx];
-            if (current.role !== "assistant") return prev;
-            const next =
-              field === "thinking_delta"
-                ? {
-                    ...current,
-                    thinking: current.thinking + delta,
-                    phase: "thinking" as const,
-                    isStreaming: true,
-                  }
-                : field === "text_delta"
-                  ? { ...current, text: current.text + delta, phase: "answering" as const, isStreaming: true }
-                  : current;
-            if (next === current) return prev;
-            const copy = prev.slice();
-            copy[idx] = next;
-            return copy;
-          });
+          if (!delta && field !== "toolcall_start") return;
+          if (field !== "text_delta" && field !== "thinking_delta" && field !== "toolcall_start") return;
+          if (pendingDelta && (pendingDelta.field !== field || pendingDelta.targetId !== targetId)) flush();
+          if (pendingDelta) pendingDelta.delta += delta;
+          else pendingDelta = { field, targetId, delta };
+          if (document.hidden || field === "toolcall_start") flush();
+          else if (!frame) frame = requestAnimationFrame(flush);
           return;
         }
         if (event.type === "tool_execution_start") {
@@ -930,6 +966,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
       }
     });
+    return () => {
+      cancelAnimationFrame(frame);
+      unsubscribe();
+    };
   }, [transport, activeSessionId, pushToast]);
 
   /* ------------------------------ 会话操作 ------------------------------ */

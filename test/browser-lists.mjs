@@ -12,7 +12,8 @@ try {
       actions = 0,
       confirmed = false,
       errors = [],
-      requests = 0;
+      extraRemoved = false,
+      searchUnavailable = true;
     const workspaces = await (await fetch(base.origin + "/api/workspaces")).json(),
       cwd = workspaces[0].path;
     p.on("pageerror", (e) => errors.push(e.message));
@@ -55,14 +56,20 @@ try {
       });
     });
     await p.route("**/api/workspaces", (r) =>
-      r.fulfill({ json: [...workspaces, { path: cwd + "/other", name: "Extra", sessionCount: 0 }] }),
+      r.fulfill({
+        json: extraRemoved
+          ? workspaces
+          : [...workspaces, { path: cwd + "/other", name: "Extra", sessionCount: 0 }],
+      }),
     );
-    await p.route("**/api/workspaces/remove", (r) => r.fulfill({ json: { ok: true } }));
+    await p.route("**/api/workspaces/remove", (r) => {
+      extraRemoved = true;
+      return r.fulfill({ json: { ok: true } });
+    });
     await p.route("**/api/sessions?*", async (r) => {
       const q = new URL(r.request().url()).searchParams.get("q");
       if (!q) return r.continue();
-      requests++;
-      if (q === "fail" && requests === 2) return r.abort();
+      if (q === "fail" && searchUnavailable) return r.abort();
       if (q === "late") await new Promise((done) => setTimeout(done, 900));
       return r.fulfill({
         json: [{ id: "x", title: "result-" + q, cwd, messageCount: 1, updatedAt: new Date().toISOString() }],
@@ -124,7 +131,9 @@ try {
     await p.keyboard.press("Escape");
     await open("新建会话");
     await p.getByRole("button", { name: "移除", exact: true }).last().click();
-    await p.getByText("Extra", { exact: true }).waitFor({ state: "hidden" });
+    await p.getByText("Extra", { exact: true }).first().waitFor({ state: "detached" });
+    assert.equal(await p.getByText("Extra", { exact: true }).count(), 0);
+    assert.ok(extraRemoved);
     assert.equal(await p.locator(".attachment-thumb").count(), 1);
     await btn("浏览目录").click();
     await btn(cwd.split("/").at(-1)).click();
@@ -139,6 +148,7 @@ try {
       await field.fill("fail");
       await btn("重试").waitFor();
       await p.getByText("result-first", { exact: true }).first().waitFor();
+      searchUnavailable = false;
       await btn("重试").click();
       await p.getByText("result-fail", { exact: true }).first().waitFor();
       await field.fill("late");

@@ -1,7 +1,8 @@
 "use client";
 
+import type { ChatMessage, AssistantMessage } from "@shared/index";
 import { recall, remember } from "../../state/tabMemory";
-import { useLayoutEffect, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useMemo, useLayoutEffect, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useApp } from "../../state/AppProvider";
 import { IconChevronDown } from "../ui/Icons";
@@ -18,6 +19,27 @@ export interface ChatPaneProps {
 
 const NEAR_BOTTOM_PX = 24;
 
+// Group only tool continuations. Keep the original history intact for retry, fork and replay.
+function conversationRows(messages: ChatMessage[]) {
+  const rows: { start: number; message: ChatMessage; steps?: AssistantMessage[] }[] = [];
+  messages.forEach((message, start) => {
+    const row = rows.at(-1);
+    const prev = row?.message;
+    if (
+      row &&
+      message.role === "assistant" &&
+      prev?.role === "assistant" &&
+      prev.tools.length &&
+      !prev.failed &&
+      prev.phase !== "aborted"
+    ) {
+      (row.steps ??= []).push(prev);
+      row.message = message;
+    } else rows.push({ start, message });
+  });
+  return rows;
+}
+
 export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, bannerSlot }: ChatPaneProps) {
   const {
     activeSessionId,
@@ -32,6 +54,7 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const following = useRef(true);
   const restored = useRef(false);
+  const disclosureTimer = useRef<number | undefined>(undefined);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [unread, setUnread] = useState(false);
   const lastReply = useRef("");
@@ -80,7 +103,10 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
       if ((e as CustomEvent).detail === activeSessionId) scrollToBottom();
     };
     window.addEventListener("pi:outgoing", outgoing);
-    return () => window.removeEventListener("pi:outgoing", outgoing);
+    return () => {
+      window.removeEventListener("pi:outgoing", outgoing);
+      clearTimeout(disclosureTimer.current);
+    };
   }, [activeSessionId, scrollToBottom]);
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -135,6 +161,7 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
     [setSelectedChangePath, setDrawerTab, setDrawerOpen],
   );
 
+  const rows = useMemo(() => conversationRows(messages), [messages]);
   const firstUi = pendingUi[0] ?? null;
 
   return (
@@ -161,14 +188,27 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
       )}
 
       <div className="chat-scroll-wrap">
-        <div ref={scrollRef} className="chat-scroll scroll-thin" onScroll={handleScroll}>
+        <div
+          ref={scrollRef}
+          className="chat-scroll scroll-thin"
+          onScroll={handleScroll}
+          onClickCapture={(e) => {
+            if (!(e.target instanceof Element) || !e.target.closest(".process-trigger, .tool-head")) return;
+            // Keep the chosen step under the pointer instead of pulling the reader to the end.
+            following.current = false;
+            clearTimeout(disclosureTimer.current);
+            disclosureTimer.current = window.setTimeout(handleScroll, 300);
+          }}
+        >
           {messages.length === 0 ? (
             <EmptyState onOpenModelManager={onOpenModelManager} />
           ) : (
             <div className="chat-thread">
-              {messages.map((message) => (
+              {rows.map(({ start, message, steps }) => (
                 <MessageBubble
-                  key={message.id}
+                  key={message.role === "assistant" ? activeSessionId + ":turn:" + start : message.id}
+                  steps={steps}
+                  turn={start}
                   sessionId={activeSessionId}
                   message={message}
                   onOpenDiff={handleOpenDiff}

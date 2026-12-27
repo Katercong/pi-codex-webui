@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 
 import type { ChatCodeBlock } from "@shared/index";
 
+import { usePacedText } from "./usePacedText";
 import { IconCheck, IconCopyCode } from "../ui/Icons";
 
 /* -------------------------------------------------------------------------- */
@@ -239,49 +240,64 @@ export const CodeCard = memo(function CodeCard({ language, code, filename }: Cod
 /* 行内 & 块级 Markdown 解析                                                   */
 /* -------------------------------------------------------------------------- */
 
-const INLINE_RE = /(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\((https?:\/\/[^)\s]+)\))/g;
-
-function renderInline(text: string, keyPrefix: string): ReactNode[] {
+// Parse emphasis recursively, keeping code literal and never interpreting raw HTML.
+function renderInline(text: string, keyPrefix: string, links = true, partial = false): ReactNode[] {
   const nodes: ReactNode[] = [];
-  let lastIndex = 0;
-  INLINE_RE.lastIndex = 0;
-
-  let match: RegExpExecArray | null;
-  let idx = 0;
-  while ((match = INLINE_RE.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
-    }
-    const token = match[1];
-    const linkUrl = match[2];
-    const key = `${keyPrefix}-${idx++}`;
-
-    if (token.startsWith("`") && token.endsWith("`")) {
+  const tokens = /`[^`]+`|\*\*[^*]+\*\*|\[([^\]]+)\]\((https?:\/\/[^\s<>]+)|https?:\/\/[^\s<>`]+/gi;
+  let offset = 0;
+  for (let match; (match = tokens.exec(text));) {
+    const [raw, label, destination] = match;
+    if (match.index > offset) nodes.push(text.slice(offset, match.index));
+    const key = keyPrefix + "-" + match.index;
+    if (raw.startsWith("`")) {
       nodes.push(
         <code key={key} className="md-inline-code mono">
-          {token.slice(1, -1)}
+          {raw.slice(1, -1)}
         </code>,
       );
-    } else if (token.startsWith("**") && token.endsWith("**")) {
-      nodes.push(<strong key={key}>{token.slice(2, -2)}</strong>);
-    } else if (linkUrl) {
-      const labelEnd = token.indexOf("]");
-      const label = labelEnd > 1 ? token.slice(1, labelEnd) : linkUrl;
-      nodes.push(
-        <a key={key} className="md-link" href={linkUrl} target="_blank" rel="noreferrer">
-          {label}
-        </a>,
-      );
+    } else if (raw.startsWith("**")) {
+      nodes.push(<strong key={key}>{renderInline(raw.slice(2, -2), key, links, partial)}</strong>);
     } else {
-      nodes.push(token);
+      const candidate = destination ?? raw;
+      let depth = 0,
+        end = 0;
+      for (; end < candidate.length; end++) {
+        const c = candidate[end];
+        if (c === "(") depth++;
+        if (c === ")" && depth-- === 0) break;
+        if (!destination && /[，。！？；、）】]/.test(c)) break;
+      }
+      const closed = !destination || candidate[end] === ")";
+      const href = destination ? candidate.slice(0, end) : candidate.slice(0, end).replace(/[.,;:!?*]+$/, "");
+      if (!closed) {
+        // Do not expose half of a long destination as a clickable URL while streaming.
+        nodes.push(partial ? label : raw);
+      } else {
+        tokens.lastIndex = match.index + (destination ? label.length + 4 : 0) + href.length;
+        if (
+          links &&
+          (destination || !partial || tokens.lastIndex < text.length) &&
+          URL.canParse(href) &&
+          !/[\\\x00-\x1f]/.test(href)
+        ) {
+          nodes.push(
+            <a
+              key={key}
+              className="md-link"
+              href={href}
+              title={href}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {label ? renderInline(label, key, false) : href}
+            </a>,
+          );
+        } else nodes.push(text.slice(match.index, tokens.lastIndex));
+      }
     }
-
-    lastIndex = match.index + token.length;
+    offset = tokens.lastIndex;
   }
-
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
+  if (offset < text.length) nodes.push(text.slice(offset));
   return nodes;
 }
 
@@ -402,24 +418,28 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   codeBlocks,
   isStreaming = false,
 }: MarkdownRendererProps) {
-  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
+  const shown = usePacedText(text, isStreaming);
+  const catchingUp = shown !== text;
+  const blocks = useMemo(() => parseMarkdownBlocks(shown), [shown]);
   const extraCodeBlocks = useMemo(() => {
-    if (!codeBlocks || codeBlocks.length === 0) return [];
+    if (catchingUp || !codeBlocks || codeBlocks.length === 0) return [];
     const embeddedCodes = new Set(
       blocks
         .filter((b): b is Extract<MdBlock, { kind: "code" }> => b.kind === "code")
         .map((b) => b.code.trim()),
     );
     return codeBlocks.filter((cb) => !embeddedCodes.has(cb.code.trim()));
-  }, [blocks, codeBlocks]);
+  }, [blocks, codeBlocks, catchingUp]);
 
   if (blocks.length === 0 && extraCodeBlocks.length === 0 && !isStreaming) {
     return null;
   }
 
   const lastBlockIndex = blocks.length - 1;
-  const showCaretAfterText = isStreaming && extraCodeBlocks.length === 0;
+  const showCaretAfterText = (isStreaming || catchingUp) && extraCodeBlocks.length === 0;
 
+  const inline = (line: string, key: string, last: boolean) =>
+    renderInline(line, key, true, showCaretAfterText && last);
   return (
     <div className="md-content">
       {blocks.map((block, index) => {
@@ -435,7 +455,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           const Tag = block.level === 1 ? "h2" : block.level === 2 ? "h3" : "h4";
           return (
             <Tag key={index} className={`md-heading md-h${block.level}`}>
-              {renderInline(block.text, `h-${index}`)}
+              {inline(block.text, `h-${index}`, isLast)}
               {isLast && showCaretAfterText && <span className="stream-caret" aria-hidden="true" />}
             </Tag>
           );
@@ -446,7 +466,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
             <blockquote key={index} className="md-quote">
               {block.lines.map((line, li) => (
                 <p key={li}>
-                  {renderInline(line, `q-${index}-${li}`)}
+                  {inline(line, `q-${index}-${li}`, isLast && li === block.lines.length - 1)}
                   {isLast && li === block.lines.length - 1 && showCaretAfterText && (
                     <span className="stream-caret" aria-hidden="true" />
                   )}
@@ -462,7 +482,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
             <ListTag key={index} className="md-list">
               {block.items.map((item, li) => (
                 <li key={li}>
-                  {renderInline(item, `l-${index}-${li}`)}
+                  {inline(item, `l-${index}-${li}`, isLast && li === block.items.length - 1)}
                   {isLast && li === block.items.length - 1 && showCaretAfterText && (
                     <span className="stream-caret" aria-hidden="true" />
                   )}
@@ -476,7 +496,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
           <p key={index} className="md-para">
             {block.lines.map((line, li) => (
               <span key={li}>
-                {renderInline(line, `p-${index}-${li}`)}
+                {inline(line, `p-${index}-${li}`, isLast && li === block.lines.length - 1)}
                 {li < block.lines.length - 1 ? <br /> : null}
               </span>
             ))}

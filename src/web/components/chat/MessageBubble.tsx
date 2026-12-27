@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useMemo, type ReactNode } from "react";
+import { memo, useEffect, useState, useCallback, useMemo, type ReactNode } from "react";
 
 import type { AssistantMessage, ChatMessage, ImageAttachment, UserMessage } from "@shared/index";
 
@@ -16,6 +16,8 @@ import { TimelineMarker } from "./TimelineMarker";
 export interface MessageBubbleProps {
   sessionId: string | null;
   message: ChatMessage;
+  steps?: AssistantMessage[];
+  turn?: number;
   onOpenDiff?: (path: string) => void;
 }
 
@@ -204,10 +206,14 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
 const AssistantBubble = memo(function AssistantBubble({
   sessionId,
   message,
+  steps,
+  turn,
   onOpenDiff,
 }: {
   sessionId: string | null;
   message: AssistantMessage;
+  steps?: AssistantMessage[];
+  turn?: number;
   onOpenDiff?: (path: string) => void;
 }) {
   const { forkSessionAt, messages, sendPrompt, streamingStatus } = useApp();
@@ -223,23 +229,46 @@ const AssistantBubble = memo(function AssistantBubble({
     void forkSessionAt(message.entryId);
   }, [forkSessionAt, message.entryId]);
 
-  const tokenLabel = formatTokens(message.usageTokens);
+  // Brief tool preambles often arrive just before the tool call. Keep them in the disclosure.
+  const [released, setReleased] = useState("");
+  const short = message.isStreaming && message.phase === "answering" && message.text.length < 32;
+  useEffect(() => {
+    if (!short) return;
+    const timer = setTimeout(() => setReleased(message.id), 280);
+    return () => clearTimeout(timer);
+  }, [short, message.id]);
+  const preamble = short && released !== message.id;
+  const working = message.phase === "tools" || preamble;
+  const tokens = (steps ?? []).reduce((sum, m) => sum + (m.usageTokens ?? 0), message.usageTokens ?? 0);
+  const tokenLabel = formatTokens(tokens || null);
   const durLabel = formatDurationSec(message.durationMs);
-  const costLabel = message.costUsd !== null && message.costUsd > 0 ? `$${message.costUsd.toFixed(2)}` : null;
+  const cost = (steps ?? []).reduce((sum, m) => sum + (m.costUsd ?? 0), message.costUsd ?? 0);
+  const costLabel = cost > 0 ? `$${cost.toFixed(2)}` : null;
   const showFooter =
     !message.isStreaming &&
+    (message.text.length > 0 || !message.tools.length || message.failed || message.phase === "aborted") &&
     (Boolean(message.model) || Boolean(tokenLabel) || Boolean(durLabel) || Boolean(message.entryId));
 
   return (
     <article data-message-id={message.entryId ?? message.id} className="msg-row is-assistant">
       <div className="assistant-col">
-        <ProcessPanel sessionId={sessionId} message={message} onOpenDiff={onOpenDiff} />
-
-        <MarkdownRenderer
-          text={message.text}
-          codeBlocks={message.codeBlocks}
-          isStreaming={message.isStreaming}
+        <ProcessPanel
+          preamble={preamble}
+          steps={steps}
+          turn={turn}
+          sessionId={sessionId}
+          message={message}
+          onOpenDiff={onOpenDiff}
         />
+
+        {!working && (
+          <MarkdownRenderer
+            key={steps?.length ?? 0}
+            text={message.text}
+            codeBlocks={message.codeBlocks}
+            isStreaming={message.isStreaming && message.phase === "answering"}
+          />
+        )}
 
         {message.images.length > 0 && (
           <div className="agent-img-grid">
@@ -289,6 +318,8 @@ const AssistantBubble = memo(function AssistantBubble({
 export const MessageBubble = memo(function MessageBubble({
   sessionId,
   message,
+  steps,
+  turn,
   onOpenDiff,
 }: MessageBubbleProps) {
   if (message.role === "compact" || message.role === "branchSummary") {
@@ -297,5 +328,13 @@ export const MessageBubble = memo(function MessageBubble({
   if (message.role === "user") {
     return <UserBubble message={message} />;
   }
-  return <AssistantBubble sessionId={sessionId} message={message} onOpenDiff={onOpenDiff} />;
+  return (
+    <AssistantBubble
+      steps={steps}
+      turn={turn}
+      sessionId={sessionId}
+      message={message}
+      onOpenDiff={onOpenDiff}
+    />
+  );
 });

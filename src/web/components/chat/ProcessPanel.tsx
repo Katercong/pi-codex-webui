@@ -1,15 +1,21 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useState, useEffect, type ReactNode } from "react";
 
-import type { AssistantMessage, ProcessPhase, ToolExecutionItem } from "@shared/index";
+import type { AssistantMessage, ToolExecutionItem } from "@shared/index";
 
+import { usePacedText } from "./usePacedText";
+import { MarkdownRenderer } from "./MarkdownRenderer";
+import { AgentImageCard } from "./AgentImageCard";
 import { processKeyFor, useApp } from "../../state/AppProvider";
 import { IconAborted, IconCheck, IconChevronRight, IconProcessChevron } from "../ui/Icons";
 
 export interface ProcessPanelProps {
   sessionId: string | null;
   message: AssistantMessage;
+  steps?: AssistantMessage[];
+  turn?: number;
+  preamble?: boolean;
   onOpenDiff?: (path: string) => void;
 }
 
@@ -34,8 +40,7 @@ function getToolVerb(toolName: string): string {
 
 function getToolTarget(tool: ToolExecutionItem): string {
   const { args } = tool;
-  const candidate =
-    args.path ?? args.file ?? args.command ?? args.query ?? args.pattern ?? args.url ?? "";
+  const candidate = args.path ?? args.file ?? args.command ?? args.query ?? args.pattern ?? args.url ?? "";
   return typeof candidate === "string" ? candidate : "";
 }
 
@@ -64,74 +69,83 @@ function formatDurationMs(ms: number | null): string | null {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-function isRunningPhase(phase: ProcessPhase): boolean {
-  return phase === "thinking" || phase === "tools";
+function Thinking({ text, live }: { text: string; live: boolean }) {
+  const visible = usePacedText(text, live);
+  return (
+    <div className="process-thinking">
+      {visible}
+      {live && <span className="stream-caret is-subtle" aria-hidden="true" />}
+    </div>
+  );
+}
+
+// Keep the content during the closing transition only. Hidden logs can be very large.
+function Disclosure({
+  open,
+  tool = false,
+  children,
+}: {
+  open: boolean;
+  tool?: boolean;
+  children: () => ReactNode;
+}) {
+  const [mounted, setMounted] = useState(open);
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      return;
+    }
+    if (!mounted) return;
+    const timer = setTimeout(
+      () => setMounted(false),
+      matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 280,
+    );
+    return () => clearTimeout(timer);
+  }, [open, mounted]);
+  return (
+    <div className={tool ? "tool-body-wrap" : "process-body"} inert={!open}>
+      <div className={tool ? "tool-body-inner" : "process-body-inner"}>{(open || mounted) && children()}</div>
+    </div>
+  );
 }
 
 export const ProcessPanel = memo(function ProcessPanel({
   sessionId,
   message,
+  steps = [],
+  turn,
+  preamble,
   onOpenDiff,
 }: ProcessPanelProps) {
-  const { processUi, toggleProcess, setProcessOpen } = useApp();
+  const { processUi, toggleProcess } = useApp();
   const [openTools, setOpenTools] = useState<Record<string, boolean>>({});
-  const prevPhaseRef = useRef<ProcessPhase>(message.phase);
-
-  const key = processKeyFor(sessionId, message.id);
-  const uiState = processUi[key];
-
-  const hasRunningTool = useMemo(
-    () => message.tools.some((tool) => tool.status === "running"),
-    [message.tools],
-  );
-  const processRunning = isRunningPhase(message.phase) || hasRunningTool;
-  const defaultOpen = processRunning;
-  const isOpen = uiState?.open ?? defaultOpen;
-
-  // 仅当阶段从 thinking/tools 自动过渡到 answering/done 且用户未手动切换时自动收起
-  useEffect(() => {
-    const prevPhase = prevPhaseRef.current;
-    prevPhaseRef.current = message.phase;
-
-    if (
-      isRunningPhase(prevPhase) &&
-      (message.phase === "answering" || message.phase === "done") &&
-      !uiState?.userToggled
-    ) {
-      setProcessOpen(key, false, false);
-    }
-  }, [message.phase, uiState?.userToggled, key, setProcessOpen]);
-
-  const handleTogglePanel = useCallback(() => {
-    toggleProcess(key, defaultOpen);
-  }, [toggleProcess, key, defaultOpen]);
-
-  const toggleToolRow = useCallback((toolCallId: string, currentOpen: boolean) => {
-    setOpenTools((prev) => ({ ...prev, [toolCallId]: !currentOpen }));
-  }, []);
-
-  const hasContent = Boolean(message.thinking) || message.tools.length > 0 || processRunning;
-  if (!hasContent) return null;
-
-  const totalTools = message.tools.length;
-  const doneTools = message.tools.filter((tool) => tool.status !== "running").length;
-  const progressText = totalTools > 0 ? `${doneTools}/${totalTools}` : "";
-
-  const statusText = (() => {
-    if (message.phase === "aborted") return "过程已中止";
-    if (processRunning) {
-      if (message.phase === "thinking") return "正在思考...";
-      const activeTool = message.tools.find((tool) => tool.status === "running");
-      if (activeTool) return `正在${getToolVerb(activeTool.toolName)}...`;
-      return "正在调用工具...";
-    }
-    const secMs = message.thinkingDurationMs ?? message.durationMs;
-    const secText = secMs !== null ? `${(secMs / 1000).toFixed(1)} 秒` : null;
-    if (secText && totalTools > 0) return `已思考 ${secText} · 完成 ${totalTools} 项工具调用`;
-    if (secText) return `已思考 ${secText}`;
-    if (totalTools > 0) return `完成 ${totalTools} 项工具调用`;
-    return "思考已完成";
-  })();
+  const key = processKeyFor(sessionId, turn === undefined ? message.id : "turn-" + turn);
+  const isOpen = processUi[key]?.open ?? false;
+  const parts = [...steps, message];
+  const tools = parts.flatMap((part) => part.tools);
+  const active = tools.find((tool) => tool.status === "running");
+  const aborted = message.phase === "aborted" || tools.some((tool) => tool.status === "aborted");
+  const errors = tools.filter((tool) => tool.isError || tool.status === "error").length;
+  const processRunning =
+    !aborted && (preamble || Boolean(active) || message.phase === "thinking" || message.phase === "tools");
+  if (!processRunning && !tools.length && !parts.some((part) => part.thinking)) return null;
+  const completed = tools.filter((tool) => tool.status !== "running").length;
+  const progressText = processRunning && tools.length ? `${completed}/${tools.length}` : "";
+  const duration = parts.reduce((sum, part) => sum + (part.thinkingDurationMs ?? 0), 0);
+  const statusText = aborted
+    ? "过程已中止"
+    : active
+      ? "正在" + getToolVerb(active.toolName)
+      : processRunning
+        ? tools.length
+          ? "正在处理"
+          : "正在思考"
+        : tools.length
+          ? `已调用 ${tools.length} 次工具`
+          : duration
+            ? `已思考 ${(duration / 1000).toFixed(1)} 秒`
+            : "思考已完成";
+  const toggleToolRow = (id: string, open: boolean) => setOpenTools((prev) => ({ ...prev, [id]: !open }));
 
   return (
     <section
@@ -144,137 +158,133 @@ export const ProcessPanel = memo(function ProcessPanel({
         type="button"
         className="process-trigger"
         aria-expanded={isOpen}
-        onClick={handleTogglePanel}
+        onClick={() => toggleProcess(key, false)}
       >
         <span className="process-indicator">
           {processRunning ? (
             <span className="proc-spin" aria-hidden="true" />
-          ) : message.phase === "aborted" ? (
+          ) : aborted || errors ? (
             <IconAborted className="proc-aborted" />
           ) : (
             <IconCheck className="proc-check" />
           )}
         </span>
-        <span className={`process-label${processRunning ? " shimmer-text" : ""}`}>
-          {statusText}
-        </span>
+        <span className={`process-label${processRunning ? " shimmer-text" : ""}`}>{statusText}</span>
+        {errors > 0 && <span className="process-errors">{errors} 项失败</span>}
         <span className="process-progress tnum">{progressText}</span>
         <IconProcessChevron className="process-chev" />
       </button>
 
-      <div className="process-body">
-        <div className="process-body-inner">
-          <div className="process-stream">
-            {message.thinking && (
-              <div className="process-thinking">
-                {message.thinking}
-                {message.phase === "thinking" && message.isStreaming && (
-                  <span className="stream-caret is-subtle" aria-hidden="true" />
+      <Disclosure open={isOpen}>
+        {() => (
+          <div className="process-stream scroll-thin">
+            {parts.map((part, index) => (
+              <Fragment key={index}>
+                {part.thinking && (
+                  <Thinking text={part.thinking} live={part.phase === "thinking" && part.isStreaming} />
                 )}
-              </div>
-            )}
+                {(part !== message || part.phase === "tools" || preamble) && (
+                  <MarkdownRenderer text={part.text} codeBlocks={part.codeBlocks} />
+                )}
+                {part !== message &&
+                  part.images.map((asset, i) => (
+                    <AgentImageCard key={asset.id} asset={asset} allAssets={part.images} index={i} />
+                  ))}
+                {part.tools.length > 0 && (
+                  <div className="tool-group">
+                    {part.tools.map((tool) => {
+                      const target = getToolTarget(tool);
+                      const diffStats = getToolDiffStats(tool);
+                      const dur = formatDurationMs(tool.durationMs);
+                      const hasMiniDiff = Boolean(tool.miniDiff && tool.miniDiff.length > 0);
+                      const hasBody = hasMiniDiff || Boolean(tool.output);
+                      const toolOpen = openTools[tool.toolCallId] === true;
 
-            {totalTools > 0 && (
-              <div className="tool-group">
-                {message.tools.map((tool) => {
-                  const target = getToolTarget(tool);
-                  const diffStats = getToolDiffStats(tool);
-                  const dur = formatDurationMs(tool.durationMs);
-                  const hasMiniDiff = Boolean(tool.miniDiff && tool.miniDiff.length > 0);
-                  const hasBody = hasMiniDiff || Boolean(tool.output);
-                  const toolOpen =
-                    openTools[tool.toolCallId] ??
-                    (tool.status === "running" || tool.isError || hasMiniDiff);
-
-                  return (
-                    <div
-                      key={tool.toolCallId}
-                      className="tool-item"
-                      data-status={tool.status}
-                      data-open={String(toolOpen && hasBody)}
-                    >
-                      <button
-                        type="button"
-                        className="tool-head"
-                        aria-expanded={hasBody ? toolOpen : undefined}
-                        disabled={!hasBody}
-                        onClick={() => hasBody && toggleToolRow(tool.toolCallId, toolOpen)}
-                      >
-                        <span className="tool-state">
-                          {tool.status === "running" ? (
-                            <span className="proc-spin" aria-hidden="true" />
-                          ) : tool.status === "error" || tool.status === "aborted" || tool.isError ? (
-                            <IconAborted className="proc-aborted" />
-                          ) : (
-                            <IconCheck className="proc-check" />
-                          )}
-                        </span>
-                        <span className="tool-verb">{getToolVerb(tool.toolName)}</span>
-                        {target && (
-                          <span className="tool-target mono" title={target}>
-                            {target}
-                          </span>
-                        )}
-                        <span className="tool-meta tnum">
-                          {diffStats && (
-                            <>
-                              {diffStats.add > 0 && (
-                                <span className="stat-add">+{diffStats.add}</span>
+                      return (
+                        <div
+                          key={tool.toolCallId}
+                          className="tool-item"
+                          data-status={tool.status}
+                          data-open={String(toolOpen && hasBody)}
+                        >
+                          <button
+                            type="button"
+                            className="tool-head"
+                            aria-expanded={hasBody ? toolOpen : undefined}
+                            disabled={!hasBody}
+                            onClick={() => hasBody && toggleToolRow(tool.toolCallId, toolOpen)}
+                          >
+                            <span className="tool-state">
+                              {tool.status === "running" ? (
+                                <span className="proc-spin" aria-hidden="true" />
+                              ) : tool.status === "error" || tool.status === "aborted" || tool.isError ? (
+                                <IconAborted className="proc-aborted" />
+                              ) : (
+                                <IconCheck className="proc-check" />
                               )}
-                              {diffStats.del > 0 && (
-                                <span className="stat-del">-{diffStats.del}</span>
+                            </span>
+                            <span className="tool-verb">{getToolVerb(tool.toolName)}</span>
+                            {target && (
+                              <span className="tool-target mono" title={target}>
+                                {target}
+                              </span>
+                            )}
+                            <span className="tool-meta tnum">
+                              {diffStats && (
+                                <>
+                                  {diffStats.add > 0 && <span className="stat-add">+{diffStats.add}</span>}
+                                  {diffStats.del > 0 && <span className="stat-del">-{diffStats.del}</span>}
+                                </>
                               )}
-                            </>
-                          )}
-                          {dur && <span className="tool-dur">{dur}</span>}
-                        </span>
-                        {hasBody && <IconChevronRight className="tool-chev" />}
-                      </button>
+                              {dur && <span className="tool-dur">{dur}</span>}
+                            </span>
+                            {hasBody && <IconChevronRight className="tool-chev" />}
+                          </button>
 
-                      {hasBody && (
-                        <div className="tool-body-wrap">
-                          <div className="tool-body-inner">
-                            <div className="tool-body">
-                              {hasMiniDiff && (
-                                <div className="mini-diff">
-                                  {tool.miniDiff!.map((line, idx) => (
-                                    <div key={idx} className={`mini-diff-line ${line.kind}`}>
-                                      <span>
-                                        {line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}
-                                      </span>
-                                      <span>{line.text}</span>
+                          {hasBody && (
+                            <Disclosure open={toolOpen} tool>
+                              {() => (
+                                <div className="tool-body">
+                                  {hasMiniDiff && (
+                                    <div className="mini-diff">
+                                      {tool.miniDiff!.map((line, idx) => (
+                                        <div key={idx} className={`mini-diff-line ${line.kind}`}>
+                                          <span>
+                                            {line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}
+                                          </span>
+                                          <span>{line.text}</span>
+                                        </div>
+                                      ))}
                                     </div>
-                                  ))}
+                                  )}
+
+                                  {tool.output && <pre className="tool-pre scroll-thin">{tool.output}</pre>}
+
+                                  {hasMiniDiff && target && onOpenDiff && (
+                                    <div className="tool-body-bar">
+                                      <button
+                                        type="button"
+                                        className="text-btn"
+                                        onClick={() => onOpenDiff(target)}
+                                      >
+                                        在右侧审查完整 Diff
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
                               )}
-
-                              {tool.output && (
-                                <pre className="tool-pre scroll-thin">{tool.output}</pre>
-                              )}
-
-                              {hasMiniDiff && target && onOpenDiff && (
-                                <div className="tool-body-bar">
-                                  <button
-                                    type="button"
-                                    className="text-btn"
-                                    onClick={() => onOpenDiff(target)}
-                                  >
-                                    在右侧审查完整 Diff
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          </div>
+                            </Disclosure>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                      );
+                    })}
+                  </div>
+                )}
+              </Fragment>
+            ))}
           </div>
-        </div>
-      </div>
+        )}
+      </Disclosure>
     </section>
   );
 });

@@ -828,3 +828,33 @@
     animation: none !important;
   }
 }
+
+.md-content, .process-thinking, .md-inline-code {
+  overflow-wrap: anywhere;
+}
+.md-link { text-decoration-thickness: 1px; }
+.md-link:hover, .md-link:focus-visible { text-decoration-thickness: 2px; }
+
+.process-trigger { min-height: 32px; }
+.process-errors { flex: none; color: var(--status-err); font-size: var(--text-num); }
+.process-stream {
+  max-height: min(calc(var(--visible-height, 100dvh) * .42), 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.process-stream > * { flex-shrink: 0; min-width: 0; }
+.process-stream .md-content { color: var(--ink-2); font-size: var(--text-ui); }
+.process-stream .tool-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (pointer: coarse) {
+  .process-trigger, .tool-head { min-height: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .process-stream, .tool-body {
+    animation: show-details 170ms var(--ease-out);
+  }
+  @keyframes show-details {
+    from { opacity: 0; transform: translateY(-3px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
