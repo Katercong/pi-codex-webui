@@ -135,6 +135,12 @@
     color 140ms var(--ease-out);
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .ssh-pill[data-busy="true"] .ssh-dot.connected {
+    animation: ssh-pulse 1.4s ease-in-out infinite;
+  }
+}
+
 .ssh-pill:hover {
   border-color: var(--line-strong);
   background: var(--bg-hover);

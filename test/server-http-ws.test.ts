@@ -419,6 +419,20 @@ describe("HTTP & WebSocket Server", () => {
       const createdSession = (await sessionCreateRes.json()) as SessionSummary;
       assert.equal(createdSession.title, "HTTP Created Session");
 
+      const text = "长对话测试".repeat(2000);
+      await fs.appendFile(createdSession.filePath, JSON.stringify({
+        type: "message", id: "longtext", parentId: null, timestamp: new Date().toISOString(),
+        message: { role: "user", content: text, timestamp: Date.now() },
+      }) + "\n");
+      const historyUrl = `${server.url}/api/sessions/${createdSession.id}/history`;
+      const zipped = await fetch(historyUrl, { headers: { "Accept-Encoding": "gzip" } });
+      const plain = await fetch(historyUrl, { headers: { "Accept-Encoding": "identity" } });
+      assert.equal(zipped.headers.get("content-encoding"), "gzip");
+      assert.equal(plain.headers.get("content-encoding"), null);
+      const body = await zipped.text();
+      assert.equal(JSON.parse(body).messages[0].text, text);
+      assert.equal(body, await plain.text());
+
       // Static asset serving
       const jsRes = await fetch(`${server.url}/assets/app.js`);
       assert.equal(jsRes.status, 200);

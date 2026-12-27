@@ -10,6 +10,20 @@ export interface ChatHeaderProps {
   onOpenNewSession?: () => void;
 }
 
+function RunTimer({ label }: { label: string }) {
+  const [start] = useState(() => performance.now());
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - start) / 1000)), 250);
+    return () => window.clearInterval(timer);
+  }, [start]);
+  return (
+    <span className="tnum" role="timer">
+      {label} {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+    </span>
+  );
+}
+
 export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
   const {
     sidebarOpen,
@@ -18,6 +32,7 @@ export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
     toggleDrawer,
     activeSession,
 
+    streamingStatus,
     subscribedId,
     connectionState,
 
@@ -46,6 +61,7 @@ export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
     flashTimerRef.current = setTimeout(() => setSavedFlash(false), 900);
   }, []);
 
+  const busy = streamingStatus === "running" || streamingStatus === "compacting";
   const sshLabel =
     connectionState === "connected"
       ? activeSession
@@ -118,9 +134,16 @@ export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
       </div>
 
       <div className="chat-header-right">
-        <span className="ssh-pill" data-state={connectionState}>
+        <span className="ssh-pill" data-state={connectionState} data-busy={busy} title={sshLabel}>
           <span className={`ssh-dot ${connectionState}`} aria-hidden="true" />
-          <span className="ssh-label">{sshLabel}</span>
+          {busy ? (
+            <RunTimer
+              key={activeSession?.id}
+              label={connectionState !== "connected" ? sshLabel : streamingStatus === "compacting" ? "压缩中" : "处理中"}
+            />
+          ) : (
+            <span className="ssh-label">{sshLabel}</span>
+          )}
         </span>
 
         <button

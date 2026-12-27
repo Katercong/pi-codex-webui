@@ -353,6 +353,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setTransport(instance);
 
     const disposeConnection = instance.onConnectionChange((state) => {
+      socketReady.current = state === "connected";
       setConnectionState(state);
       if (state !== "connected") setSubscribedId(null);
       if (state === "reconnecting") {
@@ -370,15 +371,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     void (async () => {
       try {
-        const [nextWorkspaces, nextSessions, providerResp, nextExtensions, nextSchedules] = await Promise.all(
-          [
-            instance.listWorkspaces(),
-            instance.listSessions(),
-            instance.listProviders(),
-            instance.listExtensions().catch(() => []),
-            instance.listSchedules(),
-          ],
-        );
+        const sessions = instance.listSessions();
+        const workspaces = instance.listWorkspaces();
+        // A slow model catalog or schedule must not block the current conversation.
+        void instance.listProviders().then((result) => {
+          if (cancelled) return;
+          setProviders(result.providers);
+          setSelectedModelId(result.defaultModelId ?? result.providers[0]?.models[0]?.id ?? null);
+        }).catch(() => { if (!cancelled) pushToast("模型列表加载失败", "err"); });
+        void instance.listExtensions().then((items) => { if (!cancelled) setExtensions(items); }).catch(() => {});
+        void instance.listSchedules().then((items) => { if (!cancelled) setScheduleItems(items); }).catch(() => {});
+        const [nextSessions, nextWorkspaces] = await Promise.all([sessions, workspaces]);
         if (cancelled) return;
         const last = recall("active");
         if (last && !nextSessions.some((s) => s.id === last)) {
@@ -392,10 +395,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setActiveSessionId(
           (prev) => prev ?? nextSessions.find((s) => s.id === last)?.id ?? nextSessions[0]?.id ?? null,
         );
-        setProviders(providerResp.providers);
-        setSelectedModelId(providerResp.defaultModelId ?? providerResp.providers[0]?.models[0]?.id ?? null);
-        setExtensions(nextExtensions);
-        setScheduleItems(nextSchedules);
       } catch {
         if (!cancelled) pushToast("加载初始数据失败", "err");
       }
@@ -413,6 +412,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const modelRequests = useRef(new Map<string, { model?: string; level?: ThinkingLevel }>());
   const drafts = useRef(new Map<string, { text: string; files: PendingAttachment[] }>());
   const removed = useRef(new Set<string>());
+  const socketReady = useRef(false);
   const previousId = useRef<string | null>(null);
   const revision = useRef(0);
   const pending = useRef(
@@ -541,7 +541,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setStreamingStatus(activeSessionRef.current?.workerStatus ?? null);
     if (!transport || !activeSessionId) return;
     transport.subscribe(activeSessionId);
-    void refreshActiveHistory(activeSessionId);
+    // HTTP may be available even while the socket is down.
+    if (!socketReady.current) void refreshActiveHistory(activeSessionId);
     return () => {
       revision.current++;
       transport.unsubscribe(activeSessionId);
@@ -733,7 +734,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         if (message.model && typeof message.model === "object" && "id" in message.model)
           setActiveModelId(String(message.model.id));
-        void refreshActiveHistory(message.sessionId);
+        // The connection effect already hydrates history for both snapshot and replay.
         setQueue(mergeQueueState(message.queue.steering, message.queue.followUp));
         setStreamingStatus(message.isStreaming ? "running" : message.status);
         if (message.thinkingLevel && !latestLevel.current.has(message.sessionId))

@@ -7,6 +7,10 @@ const b = await chromium.launch({ channel: "chrome" });
 try {
   const p = await b.newPage({ viewport: { width: 1400, height: 800 } });
   p.setDefaultTimeout(8000);
+  const histories = [];
+  p.on("request", (req) => {
+    if (req.url().endsWith("/history")) histories.push(req.url());
+  });
   let socket,
     id,
     seq = 0;
@@ -17,6 +21,10 @@ try {
       if (msg.type === "subscribe") {
         id = msg.sessionId;
         ws.send(JSON.stringify({ type: "subscribed", sessionId: id }));
+        ws.send(JSON.stringify({
+          type: "threadSnapshot", sessionId: id, seq, status: "idle", isStreaming: false,
+          widgets: {}, statusMap: {}, queue: { steering: [], followUp: [] },
+        }));
       }
     });
   });
@@ -28,6 +36,34 @@ try {
   const session = await (await created).json();
   await p.waitForTimeout(750);
   assert.equal(id, session.id);
+  const historyCount = () => histories.filter((url) => url.endsWith("/" + id + "/history")).length;
+  assert.equal(historyCount(), 1);
+  const synced = p.waitForResponse((r) => r.url().endsWith("/" + id + "/history"));
+  await socket.close();
+  await synced;
+  await p.waitForTimeout(300);
+  assert.equal(historyCount(), 2);
+  const input = p.locator(".composer-textarea");
+  await input.fill("等待首字测试");
+  await input.press("Enter");
+  const clock = p.getByRole("timer");
+  await clock.waitFor();
+  await p.setViewportSize({ width: 320, height: 560 });
+  await p.waitForFunction(() => document.querySelector('[role="timer"]')?.textContent.includes("0:01"));
+  assert.ok(await clock.isVisible());
+  const box = p.locator(".composer-box");
+  assert.ok(await box.evaluate((el) => {
+    const beam = getComputedStyle(el, "::before");
+    return parseFloat(beam.height) >= el.clientHeight && parseFloat(beam.width) >= el.clientWidth;
+  }));
+  await p.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(await box.evaluate((el) => getComputedStyle(el, "::before").animationName), "none");
+  await p.emulateMedia({ reducedMotion: "no-preference" });
+  await p.setViewportSize({ width: 1400, height: 800 });
+  const reloaded = p.waitForResponse((r) => r.url().endsWith("/" + id + "/history"));
+  await p.reload();
+  await reloaded;
+  await clock.waitFor({ state: "detached" });
   const emit = (type, fields = {}) =>
     socket.send(JSON.stringify({ type: "rpcEvent", sessionId: id, seq: ++seq, event: { type, ...fields } }));
   const start = () => emit("message_start", { message: { role: "assistant" } });

@@ -4,6 +4,7 @@
  */
 
 import { Resources } from "./resources.js";
+import { gzip } from "node:zlib";
 import crypto from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
@@ -194,6 +195,25 @@ function sendJson(res: http.ServerResponse, statusCode: number, data: unknown): 
   res.setHeader("Content-Length", Buffer.byteLength(payload, "utf8"));
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.end(payload);
+}
+
+function sendHistory(req: http.IncomingMessage, res: http.ServerResponse, data: unknown): void {
+  res.setHeader("Vary", "Accept-Encoding");
+  if (!req.headers["accept-encoding"]?.split(",").some((v) => v.trim() === "gzip")) {
+    return sendJson(res, 200, data);
+  }
+  const payload = JSON.stringify(data);
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  if (payload.length < 4096) {
+    res.end(payload);
+    return;
+  }
+  gzip(payload, { level: 1 }, (error, compressed) => {
+    if (res.destroyed) return;
+    if (!error) res.setHeader("Content-Encoding", "gzip");
+    res.end(error ? payload : compressed);
+  });
 }
 
 function sendNoContent(res: http.ServerResponse): void {
@@ -1056,13 +1076,13 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
           if (snapshot.thinkingLevel) history.thinkingLevel = snapshot.thinkingLevel;
           const liveModel = snapshot.model as { id?: string } | null;
           if (liveModel?.id) history.model = liveModel.id;
-          sendJson(res, 200, {
+          sendHistory(req, res, {
             ...history,
             pendingUiRequests: snapshot.pendingUiRequests,
           });
           return;
         }
-        sendJson(res, 200, history);
+        sendHistory(req, res, history);
         return;
       }
 
