@@ -522,6 +522,48 @@ try {
       assert.equal(await turn1Card.getAttribute("data-open"), "false", "Historical Turn 1 card must default collapsed");
       assert.equal(await turn2Card.getAttribute("data-open"), "true", "Latest Turn 2 card must default expanded");
       assert.equal(await turn2Card.locator('[role="timer"]').count(), 0);
+      // DOM order inside Turn 2 .assistant-col: .process-shell -> .swarm-card (-> .md-content if present)
+      const swarmOrderOk = await page.evaluate(() => {
+        const cards = document.querySelectorAll(".chat-thread .swarm-card");
+        const col = cards[1]?.closest(".assistant-col");
+        if (!col) return false;
+        const proc = col.querySelector(".process-shell");
+        const swarm = col.querySelector(".swarm-card");
+        const md = col.querySelector(":scope > .md-content");
+        if (!proc || !swarm) return false;
+        const procBeforeSwarm = Boolean(proc.compareDocumentPosition(swarm) & Node.DOCUMENT_POSITION_FOLLOWING);
+        const swarmBeforeMd = !md || Boolean(swarm.compareDocumentPosition(md) & Node.DOCUMENT_POSITION_FOLLOWING);
+        return procBeforeSwarm && swarmBeforeMd;
+      });
+      assert.equal(swarmOrderOk, true, "Assistant column order must be ProcessPanel -> SwarmCard -> Markdown");
+      // Running SwarmCard in view hides LiveActivityBar; scrolling out of view reveals it
+      await page.evaluate(
+        ({ sessionId }) => {
+          const ws = window.__sockets[window.__sockets.length - 1];
+          ws.__emitFake({ type: "workerStateChanged", sessionId, status: "running" });
+        },
+        { sessionId: sid },
+      );
+      await page.waitForTimeout(160);
+      assert.equal(await page.locator(".live-activity-bar").count(), 0, "LiveActivityBar must hide when running SwarmCard is visible");
+      await page.setViewportSize({ width, height: 260 });
+      await page.evaluate(() => {
+        const scroller = document.querySelector(".chat-scroll");
+        if (scroller) scroller.scrollTop = 0;
+      });
+      await page.waitForTimeout(160);
+      assert.equal(await page.locator(".live-activity-bar").count(), 1, "LiveActivityBar must show when running SwarmCard is scrolled out of view");
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(
+        ({ sessionId }) => {
+          const scroller = document.querySelector(".chat-scroll");
+          if (scroller) scroller.scrollTop = scroller.scrollHeight;
+          const ws = window.__sockets[window.__sockets.length - 1];
+          ws.__emitFake({ type: "workerStateChanged", sessionId, status: "idle" });
+        },
+        { sessionId: sid },
+      );
+      await page.waitForTimeout(160);
       const turn2Text = await turn2Card.innerText();
       assert.match(turn2Text, /代码审查/);
       assert.match(turn2Text, /文档整理/);

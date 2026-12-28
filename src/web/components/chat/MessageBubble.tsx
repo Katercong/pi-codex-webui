@@ -39,6 +39,9 @@ export interface MessageBubbleProps {
   failedPrompt?: UserMessage | null;
   runStage?: RunStage | null;
   runStartedAt?: number | null;
+  preparingToolName?: string | null;
+  promoteTimerRole?: boolean;
+  isLiveTurn?: boolean;
   turn?: number;
   plans?: TaskPlanSnapshot[];
   swarm?: RowSwarmMount;
@@ -337,7 +340,10 @@ function bubbleEqual(a: MessageBubbleProps, b: MessageBubbleProps) {
     a.processUserToggled === b.processUserToggled &&
     a.failedPrompt === b.failedPrompt &&
     a.runStage === b.runStage &&
-    a.runStartedAt === b.runStartedAt
+    a.runStartedAt === b.runStartedAt &&
+    a.preparingToolName === b.preparingToolName &&
+    a.promoteTimerRole === b.promoteTimerRole &&
+    a.isLiveTurn === b.isLiveTurn
   );
 }
 const AssistantBubble = memo(function AssistantBubble({
@@ -351,6 +357,9 @@ const AssistantBubble = memo(function AssistantBubble({
   failedPrompt,
   runStage,
   runStartedAt,
+  preparingToolName,
+  promoteTimerRole,
+  isLiveTurn,
   plans,
   swarm,
 }: MessageBubbleProps & { message: AssistantMessage }) {
@@ -533,6 +542,22 @@ const AssistantBubble = memo(function AssistantBubble({
   return (
     <article data-message-id={message.entryId ?? message.id} className="msg-row is-assistant">
       <div className="assistant-col">
+        <ProcessPanel
+          isOpen={processOpen}
+          userToggled={processUserToggled}
+          runStage={runStage}
+          runStartedAt={runStartedAt}
+          preparingToolName={preparingToolName}
+          promoteTimerRole={promoteTimerRole}
+          verifiedStageAssets={verifiedStageAssets}
+          preamble={false}
+          steps={steps}
+          turn={turn}
+          sessionId={sessionId}
+          message={message}
+          onOpenDiff={onOpenDiff}
+        />
+
         {plans && plans.length > 0 && (
           <div className="plan-card-list">
             {plans.map((plan) => (
@@ -546,22 +571,9 @@ const AssistantBubble = memo(function AssistantBubble({
             sessionId={sessionId}
             snapshot={swarm.snapshot}
             defaultOpen={swarm.defaultOpen}
+            isLiveTurn={isLiveTurn}
           />
         )}
-
-        <ProcessPanel
-          isOpen={processOpen}
-          userToggled={processUserToggled}
-          runStage={runStage}
-          runStartedAt={runStartedAt}
-          verifiedStageAssets={verifiedStageAssets}
-          preamble={false}
-          steps={steps}
-          turn={turn}
-          sessionId={sessionId}
-          message={message}
-          onOpenDiff={onOpenDiff}
-        />
 
         {!working && (
           <MarkdownRenderer
@@ -569,6 +581,7 @@ const AssistantBubble = memo(function AssistantBubble({
             text={message.text}
             codeBlocks={message.codeBlocks}
             isStreaming={message.isStreaming && message.phase === "answering"}
+            liveIndicator={message.isStreaming && message.phase === "answering" && message.text.trim().length > 0}
             inlineImages={inlineConclusionAssets.length > 0 ? inlineConclusionAssets : undefined}
             allGalleryAssets={allConclusionAssets.length > 0 ? allConclusionAssets : undefined}
             renderGallery={inlineConclusionAssets.length > 0 ? renderInlineGallery : undefined}
@@ -625,6 +638,9 @@ export const MessageBubble = memo(function MessageBubble({
   failedPrompt,
   runStage,
   runStartedAt,
+  preparingToolName,
+  promoteTimerRole,
+  isLiveTurn,
   turn,
   plans,
   swarm,
@@ -645,12 +661,13 @@ export const MessageBubble = memo(function MessageBubble({
                 </div>
               )}
               {swarm && (
-          <SwarmCard
-            sessionId={sessionId}
-            snapshot={swarm.snapshot}
-            defaultOpen={swarm.defaultOpen}
-          />
-        )}
+                <SwarmCard
+                  sessionId={sessionId}
+                  snapshot={swarm.snapshot}
+                  defaultOpen={swarm.defaultOpen}
+                  isLiveTurn={isLiveTurn}
+                />
+              )}
             </div>
           </div>
         )}
@@ -667,6 +684,9 @@ export const MessageBubble = memo(function MessageBubble({
       failedPrompt={failedPrompt}
       runStage={runStage}
       runStartedAt={runStartedAt}
+      preparingToolName={preparingToolName}
+      promoteTimerRole={promoteTimerRole}
+      isLiveTurn={isLiveTurn}
       steps={steps}
       turn={turn}
       plans={plans}

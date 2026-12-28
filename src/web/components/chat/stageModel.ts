@@ -1,5 +1,6 @@
 import type {
   AssistantMessage,
+  ChatMessage,
   ConnectionState,
   GeneratedImageAsset,
   RetryNotice,
@@ -562,4 +563,83 @@ export function describeLiveActivity(params: {
     return { tone: "normal", label: "连接中…", target: null, detail: null };
   }
   return { tone: "normal", label: "等待模型响应…", target: null, detail: null };
+}
+
+export interface LiveActivityVisibilityInput {
+  connectionState: ConnectionState;
+  runStage: string | null;
+  streamingStatus: WorkerStatus | null;
+  retryState: RetryNotice | null;
+  hasInlineIndicator: boolean;
+  inlineIndicatorVisible: boolean;
+}
+
+/**
+ * 底部工作状态栏仅在以下情况出现：
+ * - 非连接态、重试倒计时、压缩上下文、停止中、启动/连接中等全局/中断/前置阶段；
+ * - 对话流内尚无可见运行态指示（如等待首包、空正文），或用户上滑导致所有活跃锚点滚出视口。
+ */
+export function shouldShowLiveActivityBar(input: LiveActivityVisibilityInput): boolean {
+  const {
+    connectionState,
+    runStage,
+    streamingStatus,
+    retryState,
+    hasInlineIndicator,
+    inlineIndicatorVisible,
+  } = input;
+
+  const busy =
+    streamingStatus === "running" ||
+    streamingStatus === "compacting" ||
+    runStage !== null ||
+    retryState !== null;
+
+  if (!busy && connectionState === "connected") return false;
+  if (connectionState !== "connected") return true;
+  if (retryState !== null) return true;
+  if (runStage === "compacting" || streamingStatus === "compacting") return true;
+  if (runStage === "stopping" || runStage === "starting" || runStage === "connecting") return true;
+
+  return !hasInlineIndicator || !inlineIndicatorVisible;
+}
+
+/**
+ * 判断当前对话流末尾是否已渲染用户可见的运行态锚点（活跃 ProcessPanel、流式正文、活跃 SwarmCard）。
+ */
+export function hasTurnInlineLiveIndicator(
+  rows: Array<{ start: number; message: ChatMessage; steps?: AssistantMessage[] }>,
+  swarmsByRow: Map<number, { snapshot: { activeCount: number } }>,
+): boolean {
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const row = rows[i]!;
+    const msg = row.message;
+    if (msg.role === "assistant" && msg.isStreaming) {
+      const parts = row.steps ? [...row.steps, msg] : [msg];
+      const tools = parts.flatMap((part) => part.tools);
+      const hasThinking = parts.some((part) => part.thinking.length > 0);
+      const aborted = msg.phase === "aborted" || tools.some((tool) => tool.status === "aborted");
+      const hasActiveTool = tools.some((tool) => tool.status === "running");
+      const processRunning =
+        !aborted &&
+        msg.isStreaming &&
+        (hasActiveTool ||
+          (hasThinking && msg.phase === "thinking") ||
+          (tools.length > 0 && msg.phase === "tools"));
+      const answeringVisible = msg.phase === "answering" && msg.text.trim().length > 0;
+      if (processRunning || answeringVisible) return true;
+      break;
+    }
+    if (msg.role === "user") break;
+  }
+
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const row = rows[i]!;
+    const r = row.message.role;
+    if (r === "assistant" || r === "compact" || r === "branchSummary") {
+      const mount = swarmsByRow.get(row.start);
+      return Boolean(mount && mount.snapshot.activeCount > 0);
+    }
+  }
+  return false;
 }

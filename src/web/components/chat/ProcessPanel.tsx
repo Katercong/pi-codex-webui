@@ -11,6 +11,7 @@ import { imageSources, withImagePreviewWidth } from "./imagePaths";
 import {
   buildTurnStages,
   classifyTool,
+  classifyToolName,
   formatStageDuration,
   getToolTarget,
   summarizeTurnProcess,
@@ -30,6 +31,8 @@ export interface ProcessPanelProps {
   userToggled?: boolean;
   runStage?: RunStage | null;
   runStartedAt?: number | null;
+  preparingToolName?: string | null;
+  promoteTimerRole?: boolean;
   verifiedStageAssets?: GeneratedImageAsset[];
   onOpenDiff?: (path: string) => void;
 }
@@ -56,7 +59,10 @@ function getToolDiffStats(tool: ToolExecutionItem): { add: number; del: number }
 function Thinking({ text, live, compact }: { text: string; live: boolean; compact?: boolean }) {
   const visible = usePacedText(text, live);
   return (
-    <div className={compact ? "process-thinking stage-thinking-excerpt" : "process-thinking"}>
+    <div
+      className={compact ? "process-thinking stage-thinking-excerpt" : "process-thinking"}
+      data-live-indicator={live ? "thinking" : undefined}
+    >
       {visible}
       {live && <span className="stream-caret is-subtle" aria-hidden="true" />}
     </div>
@@ -147,6 +153,8 @@ function panelEqual(a: ProcessPanelProps, b: ProcessPanelProps) {
     a.userToggled !== b.userToggled ||
     a.runStage !== b.runStage ||
     a.runStartedAt !== b.runStartedAt ||
+    a.preparingToolName !== b.preparingToolName ||
+    a.promoteTimerRole !== b.promoteTimerRole ||
     a.verifiedStageAssets !== b.verifiedStageAssets
   )
     return false;
@@ -179,6 +187,8 @@ export const ProcessPanel = memo(function ProcessPanel({
   userToggled = false,
   runStage = null,
   runStartedAt = null,
+  preparingToolName = null,
+  promoteTimerRole = false,
   verifiedStageAssets = [],
   turn,
   preamble,
@@ -246,7 +256,15 @@ export const ProcessPanel = memo(function ProcessPanel({
   const progressText = processRunning && tools.length ? `${completed}/${tools.length}` : "";
   const turnSummary = summarizeTurnProcess(stages);
   const showActiveTarget =
-    processRunning && Boolean(active) && Boolean(activeTarget) && runStage !== "stopping";
+    processRunning &&
+    runStage !== "stopping" &&
+    ((Boolean(active) && Boolean(activeTarget)) ||
+      (!active && runStage === "tool_preparing" && Boolean(preparingToolName)));
+  const activeDisplayTarget = active
+    ? activeTarget
+    : preparingToolName
+      ? classifyToolName(preparingToolName)
+      : "";
 
   const statusText = aborted
     ? "过程已中止"
@@ -254,13 +272,15 @@ export const ProcessPanel = memo(function ProcessPanel({
       ? "正在停止…"
       : activeCls
         ? activeCls.activeLabel
-        : processRunning
-          ? tools.length
-            ? "等待模型响应…"
-            : hasThinking
-              ? "思考中…"
-              : "等待模型响应…"
-          : turnSummary.label;
+        : processRunning && runStage === "tool_preparing"
+          ? "准备调用工具"
+          : processRunning
+            ? tools.length
+              ? "等待模型响应…"
+              : hasThinking
+                ? "思考中…"
+                : "等待模型响应…"
+            : turnSummary.label;
 
   const panelExpanded = processRunning ? (userToggled ? isOpen : true) : isOpen;
 
@@ -297,6 +317,7 @@ export const ProcessPanel = memo(function ProcessPanel({
           className="tool-head"
           aria-expanded={hasBody ? toolOpen : undefined}
           disabled={!hasBody}
+          data-live-indicator={tool.status === "running" ? "tool" : undefined}
           onClick={() => hasBody && toggleToolRow(tool.toolCallId, toolOpen)}
         >
           <span className="tool-state">
@@ -376,6 +397,7 @@ export const ProcessPanel = memo(function ProcessPanel({
         type="button"
         className="process-trigger"
         aria-expanded={panelExpanded}
+        data-live-indicator={processRunning ? "process-head" : undefined}
         onClick={() => toggleProcess(key, processRunning)}
       >
         <span className="process-indicator">
@@ -389,13 +411,13 @@ export const ProcessPanel = memo(function ProcessPanel({
         </span>
         <span className={`process-label${processRunning ? " shimmer-text" : ""}`}>{statusText}</span>
         {showActiveTarget && (
-          <span className="process-target mono" title={activeTarget}>
-            {activeTarget}
+          <span className="process-target mono" title={activeDisplayTarget}>
+            {activeDisplayTarget}
           </span>
         )}
         {errors > 0 && <span className="process-errors">{errors} 项失败</span>}
         <span className="process-progress tnum">{progressText}</span>
-        {processRunning && <ElapsedTimerQuiet startedAt={runStartedAt} />}
+        {processRunning && <ElapsedTimerQuiet startedAt={runStartedAt} asTimerRole={promoteTimerRole} />}
         <IconProcessChevron className="process-chev" />
       </button>
 
@@ -498,16 +520,16 @@ export const ProcessPanel = memo(function ProcessPanel({
   );
 }, panelEqual);
 
-/** 过程面板内的轻量耗时显示（不设置 role="timer"，保持全局唯一计时器在底部活动条）。 */
-function ElapsedTimerQuiet({ startedAt }: { startedAt: number | null }) {
+/** 过程面板内的轻量耗时显示；仅当底部活动条隐藏时承接全局唯一 role="timer"。 */
+function ElapsedTimerQuiet({ startedAt, asTimerRole = false }: { startedAt: number | null; asTimerRole?: boolean }) {
   return (
-    <span className="process-timer-quiet" aria-hidden="true">
-      <ElapsedTimerNoRole startedAt={startedAt} />
+    <span className="process-timer-quiet" aria-hidden={asTimerRole ? undefined : "true"}>
+      <ElapsedTimerNoRole startedAt={startedAt} asTimerRole={asTimerRole} />
     </span>
   );
 }
 
-function ElapsedTimerNoRole({ startedAt }: { startedAt: number | null }) {
+function ElapsedTimerNoRole({ startedAt, asTimerRole = false }: { startedAt: number | null; asTimerRole?: boolean }) {
   const [fallback] = useState(() => performance.now());
   const origin = startedAt ?? fallback;
   const [elapsedMs, setElapsedMs] = useState(() => Math.max(0, performance.now() - origin));
@@ -522,5 +544,9 @@ function ElapsedTimerNoRole({ startedAt }: { startedAt: number | null }) {
 
   const totalSec = Math.max(0, Math.floor(elapsedMs / 1000));
   const text = totalSec < 60 ? `${totalSec}s` : `${Math.floor(totalSec / 60)}m ${totalSec % 60}s`;
-  return <span className="run-timer tnum process-timer">{text}</span>;
+  return (
+    <span className="run-timer tnum process-timer" role={asTimerRole ? "timer" : undefined}>
+      {text}
+    </span>
+  );
 }

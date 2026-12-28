@@ -11,6 +11,7 @@ import { ChatHeader } from "./ChatHeader";
 import { EmptyState } from "./EmptyState";
 import { MessageBubble } from "./MessageBubble";
 import { LiveActivityBar } from "./RunStatusRow";
+import { hasTurnInlineLiveIndicator, shouldShowLiveActivityBar } from "./stageModel";
 import { resolveRowSwarms } from "./swarmModel";
 import { resolveRowPlans } from "./taskPlan";
 
@@ -22,6 +23,33 @@ export interface ChatPaneProps {
 }
 
 const NEAR_BOTTOM_PX = 24;
+
+function checkInlineActivityVisible(scrollEl: HTMLElement | null): boolean {
+  if (!scrollEl) return false;
+  const containerRect = scrollEl.getBoundingClientRect();
+  if (containerRect.height <= 0) return false;
+  const indicators = scrollEl.querySelectorAll<HTMLElement>("[data-live-indicator]");
+  for (const node of indicators) {
+    const rect = node.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0) continue;
+    let visTop = containerRect.top;
+    let visBottom = containerRect.bottom;
+    let parent = node.parentElement;
+    while (parent && parent !== scrollEl) {
+      const oy = getComputedStyle(parent).overflowY;
+      if (oy === "auto" || oy === "scroll" || oy === "hidden" || oy === "clip") {
+        const pr = parent.getBoundingClientRect();
+        visTop = Math.max(visTop, pr.top);
+        visBottom = Math.min(visBottom, pr.bottom);
+      }
+      parent = parent.parentElement;
+    }
+    if (visBottom - visTop > 2 && rect.bottom > visTop + 2 && rect.top < visBottom - 2) {
+      return true;
+    }
+  }
+  return false;
+}
 
 // Group only tool continuations. Keep the original history intact for retry, fork and replay.
 function conversationRows(messages: ChatMessage[]) {
@@ -61,6 +89,7 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
     streamingStatus,
     runStage,
     runStartedAt,
+    preparingToolName,
     retryState,
     connectionState,
     sessionLatestPlan,
@@ -78,8 +107,44 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [unread, setUnread] = useState(false);
+  const [inlineActivityVisible, setInlineActivityVisible] = useState(true);
   const lastReply = useRef("");
   const key = "reading." + activeSessionId;
+
+  const busy =
+    streamingStatus === "running" ||
+    streamingStatus === "compacting" ||
+    runStage !== null ||
+    retryState !== null;
+
+  const rows = useMemo(() => conversationRows(messages), [messages]);
+  const plansByRow = useMemo(
+    () => resolveRowPlans(rows, sessionLatestPlan),
+    [rows, sessionLatestPlan],
+  );
+  const swarmsByRow = useMemo(
+    () => resolveRowSwarms(rows, sessionSwarm),
+    [rows, sessionSwarm],
+  );
+  const latestAssistantStart = useMemo(() => {
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      if (rows[i]!.message.role === "assistant") return rows[i]!.start;
+    }
+    return -1;
+  }, [rows]);
+  const hasInlineIndicator = useMemo(
+    () => hasTurnInlineLiveIndicator(rows, swarmsByRow),
+    [rows, swarmsByRow],
+  );
+
+  const updateInlineVisibility = useCallback(() => {
+    if (!busy || !hasInlineIndicator) {
+      setInlineActivityVisible(false);
+      return;
+    }
+    setInlineActivityVisible(checkInlineActivityVisible(scrollRef.current));
+  }, [busy, hasInlineIndicator]);
+
   const scrollToBottom = useCallback(() => {
     const node = scrollRef.current;
     if (!node) return;
@@ -89,11 +154,13 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
     setShowScrollBottom(false);
     setUnread(false);
     remember(key, "");
-  }, [key]);
+    updateInlineVisibility();
+  }, [key, updateInlineVisibility]);
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
     setScrolled(el.scrollTop > 4);
+    updateInlineVisibility();
     if (!restored.current || !messages.length) return;
     const near = el.scrollHeight - el.clientHeight - el.scrollTop <= NEAR_BOTTOM_PX;
     following.current = near;
@@ -163,18 +230,23 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
     }
     if (following.current) el.scrollTop = el.scrollHeight;
     else if (changed) setUnread(true);
-  }, [messages, key]);
+    updateInlineVisibility();
+  }, [messages, key, updateInlineVisibility]);
+  useLayoutEffect(() => {
+    updateInlineVisibility();
+  }, [messages, sessionSwarm, runStage, busy, hasInlineIndicator, processUi, key, updateInlineVisibility]);
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     const resize = new ResizeObserver(() => {
       if (restored.current && following.current) el.scrollTop = el.scrollHeight;
+      updateInlineVisibility();
     });
     resize.observe(el);
     const thread = el.querySelector(".chat-thread");
     if (thread) resize.observe(thread);
     return () => resize.disconnect();
-  }, [activeSessionId, !!messages.length]);
+  }, [activeSessionId, !!messages.length, updateInlineVisibility]);
 
   const handleOpenDiff = useCallback(
     (path: string) => {
@@ -185,15 +257,6 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
     [setSelectedChangePath, setDrawerTab, setDrawerOpen],
   );
 
-  const rows = useMemo(() => conversationRows(messages), [messages]);
-  const plansByRow = useMemo(
-    () => resolveRowPlans(rows, sessionLatestPlan),
-    [rows, sessionLatestPlan],
-  );
-  const swarmsByRow = useMemo(
-    () => resolveRowSwarms(rows, sessionSwarm),
-    [rows, sessionSwarm],
-  );
   const activeAskQuestion = useMemo(
     () => pendingUi.find((item) => item.kind === "askQuestion" && item.askQuestion) ?? null,
     [pendingUi],
@@ -203,12 +266,14 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
     [pendingUi],
   );
   const firstUi = standardPendingUi[0] ?? null;
-  const busy =
-    streamingStatus === "running" ||
-    streamingStatus === "compacting" ||
-    runStage !== null ||
-    retryState !== null;
-  const showLiveActivityBar = busy || connectionState !== "connected";
+  const showLiveActivityBar = shouldShowLiveActivityBar({
+    connectionState,
+    runStage,
+    streamingStatus,
+    retryState,
+    hasInlineIndicator,
+    inlineIndicatorVisible: inlineActivityVisible,
+  });
 
   return (
     <section className="chat-pane" data-scrolled={scrolled ? "true" : "false"} aria-label="主对话区">
@@ -268,6 +333,9 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
                     processUserToggled={processUserToggled}
                     runStage={isStreamingAssistant ? runStage : null}
                     runStartedAt={isStreamingAssistant ? runStartedAt : null}
+                    preparingToolName={isStreamingAssistant ? preparingToolName : null}
+                    promoteTimerRole={isStreamingAssistant && !showLiveActivityBar}
+                    isLiveTurn={isStreamingAssistant || (busy && start === latestAssistantStart)}
                     steps={steps}
                     turn={start}
                     sessionId={activeSessionId}

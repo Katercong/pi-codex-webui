@@ -465,5 +465,58 @@ export function resolveRowSwarms(
     });
   }
 
+  // Step 5: trail still-running background agents from earlier turns onto the latest assistant turn
+  let latestAssistantStart: number | null = null;
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    if (rows[i]!.message.role === "assistant") {
+      latestAssistantStart = rows[i]!.start;
+      break;
+    }
+  }
+  if (latestAssistantStart !== null) {
+    const trailingAgents: SwarmAgentSummary[] = [];
+    let fallbackMeta: SwarmSessionSnapshot | null = latestGlobalSnap;
+    for (const [rowStart, mount] of Array.from(result.entries())) {
+      if (rowStart >= latestAssistantStart) continue;
+      const runningAgents = mount.snapshot.agents.filter((a) => isAgentRunning(a.status));
+      if (runningAgents.length === 0) continue;
+      const settledAgents = mount.snapshot.agents.filter((a) => !isAgentRunning(a.status));
+      if (!fallbackMeta) fallbackMeta = mount.snapshot;
+      trailingAgents.push(...runningAgents);
+      if (settledAgents.length === 0 && mount.snapshot.board.length === 0) {
+        result.delete(rowStart);
+      } else {
+        result.set(rowStart, {
+          snapshot: {
+            ...mount.snapshot,
+            agents: settledAgents,
+            activeCount: 0,
+          },
+          defaultOpen: false,
+        });
+      }
+    }
+
+    if (trailingAgents.length > 0 && fallbackMeta) {
+      const existing = result.get(latestAssistantStart);
+      const baseAgents = existing ? existing.snapshot.agents.slice() : [];
+      const seenIds = new Set(baseAgents.map((a) => a.id));
+      for (const agent of trailingAgents) {
+        if (seenIds.has(agent.id)) continue;
+        seenIds.add(agent.id);
+        baseAgents.push(agent);
+      }
+      const activeCount = baseAgents.filter((a) => isAgentRunning(a.status)).length;
+      result.set(latestAssistantStart, {
+        snapshot: {
+          ...(existing?.snapshot ?? { ...fallbackMeta, board: [] }),
+          agents: baseAgents,
+          activeCount,
+        },
+        defaultOpen: true,
+      });
+    }
+  }
+
   return result;
 }

@@ -7,6 +7,8 @@ import {
   classifyToolName,
   describeLiveActivity,
   formatRetryReason,
+  hasTurnInlineLiveIndicator,
+  shouldShowLiveActivityBar,
   summarizeTurnProcess,
 } from "../src/web/components/chat/stageModel.js";
 import {
@@ -463,5 +465,197 @@ describe("stageModel", () => {
     ];
     const compactRes = resolveRowSwarms(compactRows, snapOf(10, [preCompact, postCompactNew]));
     assert.deepEqual(compactRes.get(2)?.snapshot.agents.map((a) => a.id), ["new-c"]);
+  });
+
+  it("shows LiveActivityBar only for global/interrupt/initial waits or scrolled-out inline indicators", () => {
+    const base = {
+      connectionState: "connected" as const,
+      runStage: "tools",
+      streamingStatus: "running" as const,
+      retryState: null,
+      hasInlineIndicator: true,
+      inlineIndicatorVisible: true,
+    };
+
+    // Idle connected -> hidden
+    assert.equal(
+      shouldShowLiveActivityBar({
+        ...base,
+        runStage: null,
+        streamingStatus: "idle",
+        hasInlineIndicator: false,
+        inlineIndicatorVisible: false,
+      }),
+      false,
+    );
+
+    // Inline indicator visible at bottom -> hidden
+    assert.equal(shouldShowLiveActivityBar(base), false);
+
+    // Scrolled up (inline indicator out of view) -> shown
+    assert.equal(shouldShowLiveActivityBar({ ...base, inlineIndicatorVisible: false }), true);
+
+    // No inline indicator yet (waiting for first chunk) -> shown
+    assert.equal(shouldShowLiveActivityBar({ ...base, hasInlineIndicator: false }), true);
+
+    // Global / interrupt / pre-turn phases always force bar visible
+    assert.equal(shouldShowLiveActivityBar({ ...base, connectionState: "reconnecting" }), true);
+    assert.equal(
+      shouldShowLiveActivityBar({
+        ...base,
+        retryState: {
+          kind: "model",
+          attempt: 1,
+          maxAttempts: 3,
+          delayMs: 3000,
+          errorMessage: "502",
+          startedAt: "2026-12-28T00:00:00.000Z",
+        },
+      }),
+      true,
+    );
+    assert.equal(shouldShowLiveActivityBar({ ...base, runStage: "compacting" }), true);
+    assert.equal(shouldShowLiveActivityBar({ ...base, streamingStatus: "compacting" }), true);
+    assert.equal(shouldShowLiveActivityBar({ ...base, runStage: "stopping" }), true);
+    assert.equal(shouldShowLiveActivityBar({ ...base, runStage: "starting" }), true);
+    assert.equal(shouldShowLiveActivityBar({ ...base, runStage: "connecting" }), true);
+
+    // hasTurnInlineLiveIndicator checks active process, non-empty answering text, and live swarm
+    const emptyAnswering = [{ start: 0, message: makeAssistant({ id: "e1", isStreaming: true, phase: "answering", text: "   " }) }];
+    assert.equal(hasTurnInlineLiveIndicator(emptyAnswering, new Map()), false);
+
+    const visibleAnswering = [{ start: 0, message: makeAssistant({ id: "e2", isStreaming: true, phase: "answering", text: "你好" }) }];
+    assert.equal(hasTurnInlineLiveIndicator(visibleAnswering, new Map()), true);
+
+    const thinkingStreaming = [{ start: 0, message: makeAssistant({ id: "e3", isStreaming: true, phase: "thinking", thinking: "分析中" }) }];
+    assert.equal(hasTurnInlineLiveIndicator(thinkingStreaming, new Map()), true);
+
+    const runningTool = [{ start: 0, message: makeAssistant({ id: "e4", isStreaming: true, phase: "tools", tools: [makeTool({ status: "running" })] }) }];
+    assert.equal(hasTurnInlineLiveIndicator(runningTool, new Map()), true);
+
+    const swarmOnlyRow = [{ start: 0, message: makeAssistant({ id: "e5", isStreaming: false, phase: "done" }) }];
+    assert.equal(
+      hasTurnInlineLiveIndicator(swarmOnlyRow, new Map([[0, { snapshot: { activeCount: 1 } }]])),
+      true,
+    );
+    assert.equal(
+      hasTurnInlineLiveIndicator(swarmOnlyRow, new Map([[0, { snapshot: { activeCount: 0 } }]])),
+      false,
+    );
+  });
+
+  it("trails only the latest unfinished plan to the latest turn and pins terminal plans", () => {
+    const planOldDone: TaskPlanSnapshot = {
+      version: 1,
+      planId: "plan-old",
+      title: "旧计划",
+      phases: [{ id: "p1", title: "阶段", steps: [{ id: "s1", title: "完成", status: "done" }] }],
+      updatedAt: "2026-12-28T00:00:00.000Z",
+      revision: 1,
+    };
+    const planUnfinished: TaskPlanSnapshot = {
+      version: 1,
+      planId: "plan-live",
+      title: "进行中计划",
+      phases: [{ id: "p1", title: "阶段", steps: [{ id: "s1", title: "待办", status: "in_progress" }] }],
+      updatedAt: "2026-12-28T00:01:00.000Z",
+      revision: 1,
+    };
+    const planLiveDone: TaskPlanSnapshot = {
+      ...planUnfinished,
+      phases: [{ id: "p1", title: "阶段", steps: [{ id: "s1", title: "待办", status: "done" }] }],
+      updatedAt: "2026-12-28T00:03:00.000Z",
+      revision: 2,
+    };
+
+    const trailingRows = [
+      { start: 0, message: makeAssistant({ id: "a0", tools: [makeTool({ toolCallId: "p0", toolName: "plan_set", planSnapshot: planOldDone })] }) },
+      { start: 1, message: makeAssistant({ id: "a1", tools: [makeTool({ toolCallId: "p1", toolName: "plan_set", planSnapshot: planUnfinished })] }) },
+      { start: 2, message: makeUser("u1", "2026-12-28T00:02:00.000Z") },
+      { start: 3, message: makeAssistant({ id: "a2", text: "继续推进" }) },
+    ];
+    const trailed = resolveRowPlans(trailingRows, null);
+    assert.deepEqual(trailed.get(0), [planOldDone]);
+    assert.equal(trailed.get(1), undefined);
+    assert.deepEqual(trailed.get(3), [planUnfinished]);
+
+    const doneRows = [
+      { start: 0, message: makeAssistant({ id: "a0", tools: [makeTool({ toolCallId: "p0", toolName: "plan_set", planSnapshot: planOldDone })] }) },
+      { start: 1, message: makeAssistant({ id: "a1", tools: [makeTool({ toolCallId: "p1", toolName: "plan_update", planSnapshot: planLiveDone })] }) },
+      { start: 2, message: makeUser("u1", "2026-12-28T00:04:00.000Z") },
+      { start: 3, message: makeAssistant({ id: "a2", text: "后续新问答" }) },
+    ];
+    const pinned = resolveRowPlans(doneRows, null);
+    assert.deepEqual(pinned.get(0), [planOldDone]);
+    assert.deepEqual(pinned.get(1), [planLiveDone]);
+    assert.equal(pinned.get(3), undefined);
+  });
+
+  it("trails still-running background swarm agents to latest turn and returns them when settled", () => {
+    const mkAgent = (id: string, status: SwarmAgentSummary["status"], updatedAt: string): SwarmAgentSummary => ({
+      id,
+      name: id,
+      role: "助手",
+      model: "mock/fast",
+      provider: "mock",
+      modelId: "fast",
+      thinkingLevel: "low",
+      permission: "read_only",
+      workspaceMode: "shared",
+      status,
+      prompt: "task",
+      currentActivity: null,
+      toolCount: 1,
+      errorMessage: null,
+      summary: status === "done" ? "ok" : null,
+      processAlive: status === "running" || status === "starting",
+      startedAt: "2026-12-28T00:00:00.000Z",
+      updatedAt,
+      finishedAt: status === "done" ? updatedAt : null,
+      durationMs: status === "done" ? 2000 : null,
+    });
+    const snapOf = (revision: number, agents: SwarmAgentSummary[]): SwarmSessionSnapshot => ({
+      version: 1,
+      sessionId: "s1",
+      agents,
+      board: [],
+      activeCount: agents.filter((a) => a.status === "running" || a.status === "starting").length,
+      maxConcurrency: 3,
+      updatedAt: `2026-12-28T00:00:${String(revision).padStart(2, "0")}.000Z`,
+      revision,
+    });
+
+    // Case A: Turn 1 has one done + one still-running wait:false agent -> running trails to Turn 2, done stays collapsed in Turn 1
+    const settled1 = mkAgent("settled-1", "done", "2026-12-28T00:00:05.000Z");
+    const running1 = mkAgent("bg-1", "running", "2026-12-28T00:00:06.000Z");
+    const rowsA = [
+      { start: 0, message: makeUser("u1", "2026-12-28T00:00:00.000Z") },
+      { start: 1, message: makeAssistant({ id: "m1", tools: [makeTool({ toolCallId: "sw1", toolName: "swarm", args: { action: "spawn", wait: false }, swarmSnapshot: snapOf(1, [settled1, running1]) })] }) },
+      { start: 2, message: makeUser("u2", "2026-12-28T00:01:00.000Z") },
+      { start: 3, message: makeAssistant({ id: "m2", text: "主对话继续" }) },
+    ];
+    const resA = resolveRowSwarms(rowsA, snapOf(2, [settled1, running1]));
+    assert.deepEqual(resA.get(1)?.snapshot.agents.map((a) => a.id), ["settled-1"]);
+    assert.equal(resA.get(1)?.defaultOpen, false);
+    assert.deepEqual(resA.get(3)?.snapshot.agents.map((a) => a.id), ["bg-1"]);
+    assert.equal(resA.get(3)?.defaultOpen, true);
+
+    // Case B: Turn 1 only had the single running agent -> removed from Turn 1, no duplicate card
+    const rowsB = [
+      { start: 0, message: makeUser("u1", "2026-12-28T00:00:00.000Z") },
+      { start: 1, message: makeAssistant({ id: "m1", tools: [makeTool({ toolCallId: "sw1", toolName: "swarm", args: { action: "spawn", wait: false }, swarmSnapshot: snapOf(1, [running1]) })] }) },
+      { start: 2, message: makeUser("u2", "2026-12-28T00:01:00.000Z") },
+      { start: 3, message: makeAssistant({ id: "m2", text: "主对话继续" }) },
+    ];
+    const resB = resolveRowSwarms(rowsB, snapOf(2, [running1]));
+    assert.equal(resB.has(1), false);
+    assert.deepEqual(resB.get(3)?.snapshot.agents.map((a) => a.id), ["bg-1"]);
+
+    // Case C: Once the background agent finishes, it returns to Turn 1 (collapsed since Turn 2 follows) without polluting Turn 2
+    const running1Done = mkAgent("bg-1", "done", "2026-12-28T00:02:00.000Z");
+    const resC = resolveRowSwarms(rowsA, snapOf(3, [settled1, running1Done]));
+    assert.deepEqual(resC.get(1)?.snapshot.agents.map((a) => a.id), ["settled-1", "bg-1"]);
+    assert.equal(resC.get(1)?.defaultOpen, false);
+    assert.equal(resC.has(3), false);
   });
 });

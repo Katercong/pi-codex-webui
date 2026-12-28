@@ -1,4 +1,4 @@
-# v0.15.0 开发交接
+# v0.15.1 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,17 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **自适应工作状态栏、任务清单/Swarm 顺延与协作规范升级（v0.15.1）**：
+  - **自适应底部工作状态栏（`ChatPane.tsx`、`stageModel.ts`、`ProcessPanel.tsx`、`MarkdownRenderer.tsx`、`SwarmCard.tsx`）**：
+    - `LiveActivityBar` 不再在繁忙全程常驻输入框上方；仅在断线/重连、接口/摘要重试倒计时、压缩上下文、停止/启动/连接中、等待首包/空正文，或用户上滑导致对话流内所有活跃锚点滚出视口时挂载。
+    - 活跃锚点收敛至 `ProcessPanel` 头部/思考块/运行中工具行、`SwarmCard` 头部/运行中子代理行以及流式正文末尾，并叠加父级可滚动容器（如 `.process-stream`）裁剪边界检测；底部栏隐藏且 `ProcessPanel` 活跃时临时承接全局唯一 `role="timer"`。
+  - **对话流顺序重排与跨轮顺延（`MessageBubble.tsx`、`taskPlan.ts`、`TaskPlanCard.tsx`、`swarmModel.ts`）**：
+    - 单轮渲染顺序调整为 `ProcessPanel -> TaskPlanCard -> SwarmCard -> MarkdownRenderer`，保持 `.assistant-col > .md-content` 直子元素结构不变。
+    - 最新未全部终态的任务计划自动顺延至最新 assistant/compact/branchSummary 行并按 `planId` 缓存手动展开/折叠状态，全部终态后定格在完成轮。
+    - 较早轮次仍持续运行（`starting`/`running`）的后台子代理临时顺延跟进到最新 assistant 轮（原轮已终态项保持折叠；结束后回落原轮，不污染新轮）。
+  - **协作规范更新（`AGENTS.md`）**：升级「把握不准意图或需求边界时自动先提问确认」为通用强制规则，并新增 `pi-gemini-purge` 生态深度绑定与向后兼容性保护要求。
+  - **验证**：`pnpm typecheck`、`pnpm build`、**134/134** 单测以及 `browser-plan`（1440/390）、`browser-swarm`（1440/390）、`browser-stream` 浏览器回归全部通过。
 
 - **Swarm 子代理扩展白名单透传、安全加固与 `rpc-client` 关停定时器修复（v0.15.0）**：
   - **共享契约（`src/shared/swarm.ts`）**：新增 `SwarmAgentExtensionSkip`、`SwarmDiscoveredExtension`；`SwarmGuardrailConfig` 新增 `allowedExtensions: string[]`；`SwarmAgentSummary` 新增可选 `loadedExtensions?: string[]`、`skippedExtensions?: SwarmAgentExtensionSkip[]` 并纳入快照往返校验。

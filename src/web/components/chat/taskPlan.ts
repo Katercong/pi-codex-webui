@@ -170,6 +170,25 @@ export function resolveRowPlans(
 
   const byRow = new Map<number, TaskPlanSnapshot[]>();
   const entries = [...latestByPlanId.values()].sort((a, b) => a.order - b.order);
+
+  let latestAnchorStart: number | null = null;
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const role = rows[i]!.message.role;
+    if (role === "assistant" || role === "compact" || role === "branchSummary") {
+      latestAnchorStart = rows[i]!.start;
+      break;
+    }
+  }
+  const lastEntry = entries[entries.length - 1];
+  if (
+    lastEntry &&
+    !isPlanAllTerminal(lastEntry.plan) &&
+    latestAnchorStart !== null &&
+    latestAnchorStart > lastEntry.rowStart
+  ) {
+    lastEntry.rowStart = latestAnchorStart;
+  }
+
   for (const entry of entries) {
     const list = byRow.get(entry.rowStart) ?? [];
     list.push(entry.plan);

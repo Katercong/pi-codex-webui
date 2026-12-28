@@ -95,6 +95,8 @@ try {
   emit("auto_retry_end", { success: true, attempt: 2 });
   thinkingDelta("分析需求");
   await p.waitForFunction(() => document.querySelector(".process-trigger")?.textContent?.includes("思考中"));
+  // Inline thinking indicator is visible at bottom -> bottom LiveActivityBar auto-hides, single role="timer" moves to ProcessPanel
+  await p.waitForFunction(() => !document.querySelector(".live-activity-bar"));
   assert.equal(await p.locator("[role='timer']").count(), 1);
   emit("message_end", { message: { role: "assistant", stopReason: "stop" } });
   socket.send(JSON.stringify({ type: "workerStateChanged", sessionId: id, status: "idle" }));
@@ -142,12 +144,33 @@ try {
   await p.locator(".stage-row-trigger").first().click();
   await p.locator(".tool-head").first().click();
   await p.locator(".tool-pre").waitFor();
-  // Read an image file -> semantic "正在查看图片" + stage thumbnail strip
+  // Read an image file -> semantic "正在查看图片" in ProcessPanel; LiveActivityBar hides while inline indicator is visible,
+  // re-appears when scrolled out of view, and hides again when jumping back to bottom.
   const tinyPngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVQIW2P8z8BQz0AEYBxVSF+FABJADveWkH6oAAAAAElFTkSuQmCC";
   start();
   emit("message_end", { message: { role: "assistant", stopReason: "toolUse" } });
   emit("tool_execution_start", { toolName: "read", toolCallId: "img-read-1", args: { path: "preview.png" } });
+  await p.waitForFunction(() => document.querySelector(".process-trigger")?.textContent?.includes("正在查看图片"));
+  await p.waitForFunction(() => !document.querySelector(".live-activity-bar"));
+  assert.equal(await p.locator("[role='timer']").count(), 1);
+  // Simulate long preceding history so scrolling to top moves ALL active indicators below the viewport.
+  await p.evaluate(() => {
+    const thread = document.querySelector(".chat-thread");
+    const scroller = document.querySelector(".chat-scroll");
+    if (thread instanceof HTMLElement && scroller instanceof HTMLElement) {
+      thread.style.paddingTop = "1200px";
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event("scroll"));
+    }
+  });
   await p.waitForFunction(() => document.querySelector(".live-activity-bar")?.textContent?.includes("正在查看图片"));
+  assert.equal(await p.locator("[role='timer']").count(), 1);
+  await statusRow.click();
+  await p.waitForFunction(() => !document.querySelector(".live-activity-bar"));
+  await p.evaluate(() => {
+    const thread = document.querySelector(".chat-thread");
+    if (thread instanceof HTMLElement) thread.style.paddingTop = "";
+  });
   emit("tool_execution_end", {
     toolCallId: "img-read-1",
     result: { content: [{ type: "image", data: tinyPngB64, mimeType: "image/png" }] },

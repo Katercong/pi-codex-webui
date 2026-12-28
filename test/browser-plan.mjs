@@ -250,6 +250,20 @@ try {
       // Must be inside .chat-thread (NOT sticky above composer) and zero role="timer" inside card
       assert.equal(await page.locator(".chat-thread .plan-card").count(), 1);
       assert.equal(await persistedCard.locator('[role="timer"]').count(), 0);
+      // DOM order inside .assistant-col: .process-shell -> .plan-card-list -> .md-content
+      const orderOk = await page.evaluate(() => {
+        const col = document.querySelector(".chat-thread .assistant-col");
+        if (!col) return false;
+        const proc = col.querySelector(".process-shell");
+        const plan = col.querySelector(".plan-card-list");
+        const md = col.querySelector(":scope > .md-content");
+        if (!proc || !plan || !md) return false;
+        return Boolean(
+          (proc.compareDocumentPosition(plan) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+          (plan.compareDocumentPosition(md) & Node.DOCUMENT_POSITION_FOLLOWING),
+        );
+      });
+      assert.equal(orderOk, true, "Assistant column order must be ProcessPanel -> TaskPlanCard -> Markdown");
       // Phase 1 (done) is collapsed; phase 2 (in_progress) is expanded
       assert.equal(await persistedCard.locator(".plan-phase").nth(0).getAttribute("data-open"), "false");
       assert.equal(await persistedCard.locator(".plan-phase").nth(1).getAttribute("data-open"), "true");
@@ -371,6 +385,109 @@ try {
       await liveCard.locator(".plan-phase-trigger").nth(0).click();
       assert.equal(await liveCard.locator(".plan-phase").nth(0).getAttribute("data-open"), "true");
       assert.match(await liveCard.innerText(), /类型校验已通过/);
+
+      // Terminal plan (done/failed/skipped) stays pinned to its turn; unfinished plan trails to the latest assistant turn
+      await page.evaluate(
+        ({ sid, plan }) => {
+          const ws = window.__sockets[window.__sockets.length - 1];
+          ws.__emitFake({ type: "rpcEvent", sessionId: sid, seq: 7, event: { type: "message_end", message: { role: "assistant", stopReason: "stop" } } });
+          ws.__emitFake({
+            type: "rpcEvent",
+            sessionId: sid,
+            seq: 8,
+            event: { type: "message_start", message: { role: "user", content: "继续下一步" } },
+          });
+          ws.__emitFake({
+            type: "rpcEvent",
+            sessionId: sid,
+            seq: 9,
+            event: { type: "message_start", message: { role: "assistant", model: "mock-1", provider: "mock" } },
+          });
+          ws.__emitFake({
+            type: "rpcEvent",
+            sessionId: sid,
+            seq: 10,
+            event: { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "核对上一轮结果" } },
+          });
+          ws.__emitFake({
+            type: "rpcEvent",
+            sessionId: sid,
+            seq: 11,
+            event: { type: "message_end", message: { role: "assistant", stopReason: "stop" } },
+          });
+          // Now emit an unfinished rev 3 plan in Turn 2
+          const unfinished = {
+            ...plan,
+            revision: 3,
+            phases: plan.phases.map((ph, idx) =>
+              idx === 1
+                ? { ...ph, steps: ph.steps.map((s) => (s.id === "s3" ? { ...s, status: "in_progress", note: "正在修复" } : s)) }
+                : ph,
+            ),
+          };
+          ws.__emitFake({
+            type: "rpcEvent",
+            sessionId: sid,
+            seq: 12,
+            event: { type: "message_start", message: { role: "user", content: "开始修复" } },
+          });
+          ws.__emitFake({
+            type: "rpcEvent",
+            sessionId: sid,
+            seq: 13,
+            event: { type: "message_start", message: { role: "assistant", model: "mock-1", provider: "mock" } },
+          });
+          ws.__emitFake({
+            type: "rpcEvent",
+            sessionId: sid,
+            seq: 14,
+            event: { type: "tool_execution_start", toolCallId: "tc-upd-3", toolName: "plan_update", args: { title: plan.title } },
+          });
+          ws.__emitFake({
+            type: "rpcEvent",
+            sessionId: sid,
+            seq: 15,
+            event: {
+              type: "tool_execution_end",
+              toolCallId: "tc-upd-3",
+              toolName: "plan_update",
+              isError: false,
+              durationMs: 12,
+              result: {
+                content: [{ type: "text", text: "已恢复进行中" }],
+                details: { kind: "taskPlan", action: "update", plan: unfinished },
+              },
+            },
+          });
+          ws.__emitFake({ type: "rpcEvent", sessionId: sid, seq: 16, event: { type: "message_end", message: { role: "assistant", stopReason: "stop" } } });
+          ws.__emitFake({
+            type: "rpcEvent",
+            sessionId: sid,
+            seq: 17,
+            event: { type: "message_start", message: { role: "user", content: "再跟进一轮" } },
+          });
+          ws.__emitFake({
+            type: "rpcEvent",
+            sessionId: sid,
+            seq: 18,
+            event: { type: "message_start", message: { role: "assistant", model: "mock-1", provider: "mock" } },
+          });
+          ws.__emitFake({
+            type: "rpcEvent",
+            sessionId: sid,
+            seq: 19,
+            event: { type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "继续跟进中" } },
+          });
+        },
+        { sid: liveSession.id, plan: makePlanV2() },
+      );
+      await page.waitForTimeout(200);
+      const trailedToLatest = await page.evaluate(() => {
+        const rows = document.querySelectorAll(".chat-thread > .msg-row.is-assistant");
+        const lastRow = rows[rows.length - 1];
+        return Boolean(rows.length >= 3 && lastRow && lastRow.querySelector(".plan-card") && document.querySelectorAll(".plan-card").length === 1);
+      });
+      assert.equal(trailedToLatest, true, "Unfinished plan card must trail to the latest assistant turn");
 
       // Switch back to persisted session and verify its plan restores cleanly
       if (width === 390 && (await btn("展开侧栏").isVisible())) await btn("展开侧栏").click();

@@ -2157,3 +2157,11 @@ button.live-activity-bar:hover {
     transition: none;
   }
 }
+
+.stream-tail-anchor {
+  display: block;
+  width: 100%;
+  height: 1px;
+  margin-top: -1px;
+  pointer-events: none;
+}

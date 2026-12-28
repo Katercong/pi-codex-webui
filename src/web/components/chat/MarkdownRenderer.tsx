@@ -511,6 +511,7 @@ export interface MarkdownRendererProps {
   codeBlocks?: ChatCodeBlock[];
   isStreaming?: boolean;
   paceOnMount?: boolean;
+  liveIndicator?: boolean;
   inlineImages?: GeneratedImageAsset[];
   allGalleryAssets?: GeneratedImageAsset[];
   renderGallery?: (
@@ -556,6 +557,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   codeBlocks,
   isStreaming = false,
   paceOnMount = false,
+  liveIndicator = false,
   inlineImages,
   allGalleryAssets,
   renderGallery,
@@ -623,6 +625,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
         <CodeCard key={`extra-${index}`} language={block.language} code={block.code} />
       ))}
       {leftovers.length > 0 && renderGallery && renderGallery(leftovers, fullGallery, "tail")}
+      {liveIndicator && <span className="stream-tail-anchor" data-live-indicator="answering" aria-hidden="true" />}
     </div>
   );
 });

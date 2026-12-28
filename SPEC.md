@@ -684,8 +684,9 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - `plan_update`：支持 `planId` 校验、标题/摘要更新、`updates` 批量更新、顶层单步简写 `stepId`、`addSteps`（单次上限 `10` 条）与 `addPhases`；`note: ""` 或 `null` 清空备注；无实际变更时不递增 `revision`。
   - **持久化与恢复语义**：每次有效变更同步调用 `pi.appendEntry("webui-plan", plan)` 并返回 `details: { kind: "taskPlan", action, plan }`；`session-reader.ts` 在投影活跃分支时同时识别 `custom`（`customType === "webui-plan"`）与 `toolResult.details` 并保持同 `planId` 不降级 `revision`（`readSessionIndexEntry` 跳过 `custom` 条目不污染计数与搜索）；`WorkerPool` 在 `tool_execution_end` 写入 `activeTools[toolCallId].planSnapshot` 与 `ThreadSnapshot.latestPlan`；分支切换或分叉按各自活跃分支隔离恢复。
   - **`/plan` 斜杠命令**：前端 `SlashCommandPopover` 内建预置并去重。用户消息仅保留简洁的 `/plan` 或 `/plan <任务目标>`，内部自主执行指令通过无状态 `context` 钩子在发往模型前于内存副本中展开，不写入磁盘 JSONL、不出现在前端对话栏中。
-- **前端内联实时计划卡片（`TaskPlanCard`、`taskPlan.ts`）**：
-  - 仅在对话流内联渲染（不叠加输入框上方吸顶条，不包含 `[role="timer"]`）。按 `planId` 去重并挂接到最后一次更新它的消息行；同一计划更新原地刷新，新 `planId` 新增卡片；若历史或运行态快照中的 `latestPlan` 未出现在工具结果中且未全部终态，则兜底挂接到最后一条 assistant 或 compact 行。
+- **前端内联实时计划卡片（`TaskPlanCard`、`taskPlan.ts`，v0.15.1 顺延更新）**：
+  - 仅在对话流内联渲染（不叠加输入框上方吸顶条，不包含 `[role="timer"]`），单轮内渲染顺序为 `ProcessPanel -> TaskPlanCard -> SwarmCard -> MarkdownRenderer`。
+  - 按 `planId` 去重并挂接到最后一次更新它的消息行；同一计划更新原地刷新，新 `planId` 新增卡片；最新且未全部终态的计划自动顺延至最新 assistant/compact/branchSummary 行（按 `planId` 缓存并保留用户手动展开/折叠状态），全部终态后定格在完成轮；若历史或运行态快照中的 `latestPlan` 未出现在工具结果中且未全部终态，则兜底挂接到最后一条 assistant 或 compact 行。
   - 历史请求回包受实时计划版本计数与 `revision` 双重保护，延迟返回的历史响应不会覆盖或清空已收到的较新实时计划快照。
   - 多阶段默认展开策略：单阶段默认展开；多阶段默认展开含 `in_progress` 或 `failed` 的阶段（否则展开首个含 `pending` 的阶段），已完成与后续待办阶段默认折叠并保留用户手动切换状态。
 
@@ -719,9 +720,10 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - `GET /api/sessions/:id/swarm/agents/:agentId`：返回 `SwarmAgentDetailResponse`。
   - `POST /api/sessions/:id/swarm/agents/:agentId/abort`：中止指定子代理并返回更新后快照。
   - `GET /api/sessions/:id/history` 合并 `swarmService.getSnapshot(id)` 与历史快照（保留更高 `revision`）；`DELETE /api/sessions/:id` 同步清理对应协同进程、工作树与磁盘目录。
-- **前端展示与同步语义（v0.13.1 更新）**：
-  - `resolveRowSwarms` 按对话轮次拆分并隔离 `SwarmSessionSnapshot`（基于工具结果快照差集、显式 `agentId`/`agentIds` 与时间戳过滤，后端 `state.json` 仍保留全量记录以支持跨轮 `send` 与 worktree 合并）；仅渲染本轮新建/唤醒的子代理与本轮新增/变更的任务板项。
-  - 每轮渲染独立内联 `SwarmCard`（不吸顶、无额外 `[role="timer"]`），已完成的历史轮次卡片默认折叠（`defaultOpen: false`），当前最新轮或仍含运行中代理的轮次默认展开；点击子代理行在卡片内原地手风琴展开完整详情（任务简报、思考过程、可折叠工具调用、汇报与隔离区变更），不再提供右侧抽屉「子代理」标签页。
+- **前端展示、自适应活动条与同步语义（v0.13.1 / v0.15.1 更新）**：
+  - `resolveRowSwarms` 按对话轮次拆分并隔离 `SwarmSessionSnapshot`（基于工具结果快照差集、显式 `agentId`/`agentIds` 与时间戳过滤，后端 `state.json` 仍保留全量记录以支持跨轮 `send` 与 worktree 合并）；仅渲染本轮新建/唤醒的子代理与本轮新增/变更的任务板项。若较早轮次仍存在后台持续运行（`starting`/`running`）的子代理，则临时将该运行中子代理顺延跟进到最新 assistant 轮（原轮已终态项保持折叠；结束后回落原轮，不污染新轮）。
+  - 每轮渲染独立内联 `SwarmCard`（不吸顶、无额外 `[role="timer"]`），单轮内位于 `ProcessPanel` 与 `TaskPlanCard` 之后、`MarkdownRenderer` 之前；已完成的历史轮次卡片默认折叠（`defaultOpen: false`），当前最新轮或仍含运行中代理的轮次默认展开；点击子代理行在卡片内原地手风琴展开完整详情（任务简报、思考过程、可折叠工具调用、汇报与隔离区变更），不再提供右侧抽屉「子代理」标签页。
+  - 输入框上方 `LiveActivityBar` 仅在全局/中断/前置等待态（断线/重连、重试倒计时、压缩上下文、停止/启动/连接中、等待首包/空正文）或对话流内活跃锚点（`ProcessPanel` 活跃头/思考中/运行中工具、运行中 `SwarmCard` 头部/运行中子代理行、已输出非空文本的流式回复末尾）均滚出视口时挂载；当底部栏隐藏且 `ProcessPanel` 活跃时，由 `ProcessPanel` 临时承接全局唯一 `role="timer"`（任意时刻页面 `[role="timer"]` 至多 1 个）。
   - `refreshActiveHistory` 合并 `swarm` 快照时始终按更高 `revision` 选新，避免延迟回包覆盖实时快照或遗漏 `wait: false` 后台完成状态。
 
 ### WebUI 本体自更新、工作区管理升级与灯箱交互（v0.14.0）

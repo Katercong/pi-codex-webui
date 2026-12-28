@@ -113,22 +113,56 @@ function PlanPhaseSection({
   );
 }
 
+const planExpansionCache = new Map<
+  string,
+  { cardOpen: boolean; manualPhaseOpen: Map<string, boolean> }
+>();
+
+function getPlanExpansionState(planId: string): {
+  cardOpen: boolean;
+  manualPhaseOpen: Map<string, boolean>;
+} {
+  let state = planExpansionCache.get(planId);
+  if (!state) {
+    if (planExpansionCache.size >= 100) {
+      const oldestKey = planExpansionCache.keys().next().value;
+      if (oldestKey !== undefined) planExpansionCache.delete(oldestKey);
+    }
+    state = { cardOpen: true, manualPhaseOpen: new Map() };
+    planExpansionCache.set(planId, state);
+  }
+  return state;
+}
+
 /**
- * 对话流内联实时任务计划卡片（不吸顶、不包含任何 `[role="timer"]`）。
+ * 对话流内联实时任务计划卡片（不吸顶、不包含任何 `[role="timer"]`，跨轮顺延时保留手动展开状态）。
  */
 export const TaskPlanCard = memo(function TaskPlanCard({ plan }: TaskPlanCardProps) {
   const progress = useMemo(() => summarizePlanProgress(plan), [plan]);
   const defaultPhaseOpen = useMemo(() => getDefaultPhaseOpenMap(plan), [plan]);
-  const [cardOpen, setCardOpen] = useState(true);
-  const [manualPhaseOpen, setManualPhaseOpen] = useState<Map<string, boolean>>(() => new Map());
+  const [cardOpen, setCardOpen] = useState(() => getPlanExpansionState(plan.planId).cardOpen);
+  const [manualPhaseOpen, setManualPhaseOpen] = useState<Map<string, boolean>>(
+    () => new Map(getPlanExpansionState(plan.planId).manualPhaseOpen),
+  );
 
   const showPhaseHeaders = plan.phases.length > 1;
   const finishedCount = progress.done + progress.skipped;
+
+  const toggleCard = () => {
+    setCardOpen((prev) => {
+      const next = !prev;
+      const cached = getPlanExpansionState(plan.planId);
+      cached.cardOpen = next;
+      return next;
+    });
+  };
 
   const togglePhase = (phaseId: string, currentOpen: boolean) => {
     setManualPhaseOpen((prev) => {
       const next = new Map(prev);
       next.set(phaseId, !currentOpen);
+      const cached = getPlanExpansionState(plan.planId);
+      cached.manualPhaseOpen = new Map(next);
       return next;
     });
   };
@@ -144,7 +178,7 @@ export const TaskPlanCard = memo(function TaskPlanCard({ plan }: TaskPlanCardPro
         type="button"
         className="plan-card-head"
         aria-expanded={cardOpen}
-        onClick={() => setCardOpen((prev) => !prev)}
+        onClick={toggleCard}
       >
         <span className="plan-card-icon" aria-hidden="true">
           <IconListChecks />

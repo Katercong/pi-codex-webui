@@ -26,6 +26,7 @@ export interface SwarmCardProps {
   sessionId: string | null;
   snapshot: SwarmSessionSnapshot;
   defaultOpen?: boolean;
+  isLiveTurn?: boolean;
 }
 
 function AgentStatusIcon({ status }: { status: SwarmAgentSummary["status"] }) {
@@ -288,6 +289,7 @@ export const SwarmCard = memo(function SwarmCard({
   sessionId,
   snapshot,
   defaultOpen = true,
+  isLiveTurn = false,
 }: SwarmCardProps) {
   const { abortSwarmAgent } = useChatActions();
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
@@ -311,6 +313,7 @@ export const SwarmCard = memo(function SwarmCard({
         type="button"
         className="swarm-card-head"
         aria-expanded={cardOpen}
+        data-live-indicator={isLiveTurn && progress.state === "running" ? "swarm-head" : undefined}
         onClick={() => setUserOpen(!cardOpen)}
       >
         <span className="swarm-card-icon" aria-hidden="true">
@@ -366,7 +369,10 @@ export const SwarmCard = memo(function SwarmCard({
                     data-expanded={String(isExpanded)}
                     role="listitem"
                   >
-                    <div className="swarm-agent-head">
+                    <div
+                      className="swarm-agent-head"
+                      data-live-indicator={isLiveTurn && isRunning ? "swarm-agent" : undefined}
+                    >
                       <button
                         type="button"
                         className="swarm-agent-main"
