@@ -117,8 +117,9 @@ try {
       await btn("关闭").click();
       await page.waitForTimeout(200);
 
-      // 7. v0.10.0: Feedback modal submit -> saved tab -> delete
+      // 7. v0.10.0 / v0.13.1: Feedback modal lives inside SystemCapsule popover -> submit -> saved tab -> delete
       if (width === 390 && (await btn("展开侧栏").isVisible())) await btn("展开侧栏").click();
+      await page.locator(".vps-capsule").click();
       await page.getByRole("button", { name: "反馈", exact: true }).click();
       await page.getByRole("dialog", { name: "反馈与问题上报" }).waitFor();
       await page.locator("#feedback-title").fill("状态栏优化反馈");

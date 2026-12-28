@@ -78,7 +78,7 @@ export interface ToastItem {
   undo?: () => void;
 }
 
-export type DrawerTab = "changes" | "files" | "panel" | "swarm";
+export type DrawerTab = "changes" | "files" | "panel";
 export type DiffMode = "unified" | "split";
 
 export interface AdHocPanelState {
@@ -252,9 +252,6 @@ export interface AppState {
   activeModelId: string | null;
   sessionLatestPlan: TaskPlanSnapshot | null;
   sessionSwarm: SwarmSessionSnapshot | null;
-  selectedSwarmAgentId: string | null;
-  setSelectedSwarmAgentId: (agentId: string | null) => void;
-  openSwarmAgent: (agentId: string) => void;
   abortSwarmAgent: (agentId: string) => Promise<void>;
 
   widgets: Record<string, WidgetPayload>;
@@ -357,7 +354,6 @@ export type ChatActionsState = Pick<
   | "markImageFailed"
   | "toggleProcess"
   | "openToolUiPanel"
-  | "openSwarmAgent"
   | "abortSwarmAgent"
 > & { activeCwd: string | null; isBusy: boolean };
 const ChatActionsContext = createContext<ChatActionsState | null>(null);
@@ -569,7 +565,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const livePlanEpochRef = useRef(0);
   const [sessionSwarm, setSessionSwarm] = useState<SwarmSessionSnapshot | null>(null);
   const liveSwarmEpochRef = useRef(0);
-  const [selectedSwarmAgentId, setSelectedSwarmAgentId] = useState<string | null>(null);
 
   const runStageBySessionRef = useRef(new Map<string, RunStage>());
   const runStartBySessionRef = useRef(new Map<string, number>());
@@ -925,7 +920,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setSessionLatestPlan(null);
     liveSwarmEpochRef.current = 0;
     setSessionSwarm(null);
-    setSelectedSwarmAgentId(null);
     if (activeSessionId) remember("active", activeSessionId);
     previousId.current = activeSessionId;
     const draft = activeSessionId ? drafts.current.get(activeSessionId) : null;
@@ -2411,15 +2405,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [pushToast],
   );
 
-  const openSwarmAgent = useCallback((agentId: string) => {
-    setSelectedSwarmAgentId(agentId);
-    setDrawerTab("swarm");
-    setDrawerOpen(true);
-    if (typeof window !== "undefined" && window.innerWidth <= 960) {
-      setSidebarOpen(false);
-    }
-  }, []);
-
   const abortSwarmAgent = useCallback(
     async (agentId: string) => {
       const sid = activeSessionRef.current?.id;
@@ -2516,7 +2501,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         markImageFailed,
         toggleProcess,
         openToolUiPanel,
-        openSwarmAgent,
         abortSwarmAgent,
         activeCwd,
         isBusy,
@@ -2535,7 +2519,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       markImageFailed,
       toggleProcess,
       openToolUiPanel,
-      openSwarmAgent,
       abortSwarmAgent,
       activeCwd,
       isBusy,
@@ -2601,9 +2584,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       activeModelId,
       sessionLatestPlan,
       sessionSwarm,
-      selectedSwarmAgentId,
-      setSelectedSwarmAgentId,
-      openSwarmAgent,
       abortSwarmAgent,
 
       widgets,
@@ -2714,8 +2694,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       activeModelId,
       sessionLatestPlan,
       sessionSwarm,
-      selectedSwarmAgentId,
-      openSwarmAgent,
       abortSwarmAgent,
       widgets,
       statusItems,

@@ -645,7 +645,7 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
 - 用户反馈接口：
   - `GET /api/feedback?limit=50` 返回 `FeedbackListResponse`（`{ items, total }`）。
   - `POST /api/feedback` 接收 `FeedbackCreateRequest`（`category`: `"bug" | "ux" | "feature" | "other"`、`title`、`description`、可选 `steps`、`includeDiagnostics`、`diagnostics`），自动对诊断字段中的密钥/令牌执行脱敏并原子写入 `<agentDir>/feedback/items.json`（上限 `200` 条，`0o600`），返回 `201 FeedbackEntry`。
-  - `DELETE /api/feedback/:id` 删除指定记录。
+  - `DELETE /api/feedback/:id` 删除指定记录；前端反馈入口位于左下角系统状态浮层（与联网搜索、多代理协同同列，`v0.13.1` 调整）。
 - 插件更新检查与自动更新接口：
   - `GET /api/extensions/auto-update` 与 `POST /api/extensions/auto-update` 读写 `<agentDir>/webui-plugin-updates.json`（对外返回 `{ checkEnabled, autoApply, intervalHours: 6 | 12 | 24, lastCheckedAt, lastUpdatedAt, lastSummary, availableCount }`；内部维护 `availableByScope` 按作用域汇总 `availableCount` 且不对外暴露，兼容仅含 `availableCount` 的旧版配置迁移；默认 `checkEnabled: true`、`autoApply: false`、`intervalHours: 12`）。开启 `autoApply: true` 时必须携带 `X-Webui-Action: confirm`。
   - `POST /api/extensions/updates/check` 接收 `{ cwd? }`，并发对比已安装 Git/npm 插件与远端最新版本（未信任项目返回 `status: "unsupported"` 且不执行外部命令），返回 `ExtensionUpdateCheckResponse`。
@@ -716,6 +716,7 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - `GET /api/sessions/:id/swarm/agents/:agentId`：返回 `SwarmAgentDetailResponse`。
   - `POST /api/sessions/:id/swarm/agents/:agentId/abort`：中止指定子代理并返回更新后快照。
   - `GET /api/sessions/:id/history` 合并 `swarmService.getSnapshot(id)` 与历史快照（保留更高 `revision`）；`DELETE /api/sessions/:id` 同步清理对应协同进程、工作树与磁盘目录。
-- **前端展示与同步语义**：
-  - 对话流内联渲染单张 `SwarmCard`（不吸顶、无额外 `[role="timer"]`），支持单点中止、共享任务板折叠与点击打开右侧抽屉「子代理」详情标签页（`SwarmAgentTab`，自定义浮层切换，零原生 `<select>`）。
+- **前端展示与同步语义（v0.13.1 更新）**：
+  - `resolveRowSwarms` 按对话轮次拆分并隔离 `SwarmSessionSnapshot`（基于工具结果快照差集、显式 `agentId`/`agentIds` 与时间戳过滤，后端 `state.json` 仍保留全量记录以支持跨轮 `send` 与 worktree 合并）；仅渲染本轮新建/唤醒的子代理与本轮新增/变更的任务板项。
+  - 每轮渲染独立内联 `SwarmCard`（不吸顶、无额外 `[role="timer"]`），已完成的历史轮次卡片默认折叠（`defaultOpen: false`），当前最新轮或仍含运行中代理的轮次默认展开；点击子代理行在卡片内原地手风琴展开完整详情（任务简报、思考过程、可折叠工具调用、汇报与隔离区变更），不再提供右侧抽屉「子代理」标签页。
   - `refreshActiveHistory` 合并 `swarm` 快照时始终按更高 `revision` 选新，避免延迟回包覆盖实时快照或遗漏 `wait: false` 后台完成状态。

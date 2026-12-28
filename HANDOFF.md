@@ -1,4 +1,4 @@
-# v0.13.0 开发交接
+# v0.13.1 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,14 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览与灯箱 A/B 对比、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **Swarm 按轮次隔离、内联手风琴详情、移除右侧子代理栏与底栏整理（v0.13.1）**：
+  - `src/web/components/chat/swarmModel.ts`：新增 `RowSwarmMount`、`swarmMountEqual` 与 `resolveRowSwarms`，强化 `swarmEqual` 逐项比较。前端基于各轮工具结果快照差集、显式 `agentId`/`agentIds` 引用及时间戳自动拆分归属，防止新一轮对话残留上一轮子代理或旧失败项；支持压缩后过滤、`wait: false` 后台终态回刷与 `swarm(action="models")` 去重；已完成的历史轮次卡片默认折叠（`defaultOpen: false`），当前最新轮或仍含运行中代理的轮次默认展开。
+  - 移除右侧审查抽屉「子代理」标签页（删除 `SwarmAgentTab.tsx`，清理 `ReviewDrawer.tsx`、`drawer/index.ts`、`AppProvider.tsx` 及 `drawer.css` 中对应状态与样式），保持右侧抽屉精简为「变更审查」「文件与图片」及按需「扩展面板」。
+  - `SwarmCard.tsx` / `ChatPane.tsx` / `MessageBubble.tsx` / `chat.css`：升级为每轮独立内联卡片（不吸顶、零额外 `[role="timer"]`），点击子代理行改为在卡片内原地手风琴展开完整详情（元数据、报错提示、任务简报、思考过程、可折叠工具调用、Markdown 汇报与隔离区变更文件）。
+  - `SystemCapsule.tsx` / `Sidebar.tsx`：将「反馈」入口移入左下角系统状态浮层（与「联网搜索」「多代理协同」同列），底栏 `.foot-actions` 恢复为「深色外观 / 浅色外观」+「模型管理」两项，解决窄侧栏裁切拥挤问题。
+  - 更新 `test/stage-model.test.ts`（覆盖 7 类多轮/实时/唤醒/后台/压缩隔离场景）、`test/browser-swarm.mjs` 与 `test/browser-plugins.mjs`。
+  - 验证：`typecheck`、`build`、**123/123** 单测及全部 **12 组**隔离浏览器回归（`swarm`、`plugins`、`plan`、`ask-web`、`panels`、`images`、`uploads`、`lists`、`focus`、`markdown`、`stream`、`mobile`）全部通过。
 
 - **多模型 `swarm` 子代理协同、护栏与隔离工作区（v0.13.0）**：
   - 共享契约（`src/shared/swarm.ts`、`session.ts`、`protocol.ts`）：新增 `SwarmAgentSummary`、`SwarmBoardTask`、`SwarmSessionSnapshot`、`SwarmAgentDetailResponse`、`SwarmGuardrailConfig`、`SwarmAvailableModel`、`ToolExecutionItem.swarmSnapshot`、`SessionHistoryResponse.swarm`、`ThreadSnapshot.swarm` 与 `swarmUpdated` WS 事件。

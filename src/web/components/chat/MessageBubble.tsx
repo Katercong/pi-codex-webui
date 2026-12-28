@@ -7,7 +7,6 @@ import type {
   ChatMessage,
   GeneratedImageAsset,
   ImageAttachment,
-  SwarmSessionSnapshot,
   TaskPlanSnapshot,
   UserMessage,
 } from "@shared/index";
@@ -26,7 +25,7 @@ import { isReadToolName } from "./stageModel";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ProcessPanel } from "./ProcessPanel";
 import { SwarmCard } from "./SwarmCard";
-import { swarmEqual } from "./swarmModel";
+import { swarmMountEqual, type RowSwarmMount } from "./swarmModel";
 import { TaskPlanCard } from "./TaskPlanCard";
 import { plansEqual } from "./taskPlan";
 import { TimelineMarker } from "./TimelineMarker";
@@ -42,7 +41,7 @@ export interface MessageBubbleProps {
   runStartedAt?: number | null;
   turn?: number;
   plans?: TaskPlanSnapshot[];
-  swarm?: SwarmSessionSnapshot;
+  swarm?: RowSwarmMount;
   onOpenDiff?: (path: string) => void;
 }
 
@@ -329,7 +328,7 @@ function bubbleEqual(a: MessageBubbleProps, b: MessageBubbleProps) {
   return (
     stepsEqual(a.steps, b.steps) &&
     plansEqual(a.plans, b.plans) &&
-    swarmEqual(a.swarm, b.swarm) &&
+    swarmMountEqual(a.swarm, b.swarm) &&
     a.message === b.message &&
     a.turn === b.turn &&
     a.sessionId === b.sessionId &&
@@ -542,7 +541,13 @@ const AssistantBubble = memo(function AssistantBubble({
           </div>
         )}
 
-        {swarm && <SwarmCard snapshot={swarm} />}
+        {swarm && (
+          <SwarmCard
+            sessionId={sessionId}
+            snapshot={swarm.snapshot}
+            defaultOpen={swarm.defaultOpen}
+          />
+        )}
 
         <ProcessPanel
           isOpen={processOpen}
@@ -639,7 +644,13 @@ export const MessageBubble = memo(function MessageBubble({
                   ))}
                 </div>
               )}
-              {swarm && <SwarmCard snapshot={swarm} />}
+              {swarm && (
+          <SwarmCard
+            sessionId={sessionId}
+            snapshot={swarm.snapshot}
+            defaultOpen={swarm.defaultOpen}
+          />
+        )}
             </div>
           </div>
         )}

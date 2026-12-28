@@ -17,9 +17,10 @@ import {
 import {
   getSwarmAgentStatusLabel,
   getSwarmPermissionLabel,
-  resolveRowSwarm,
+  resolveRowSwarms,
+  swarmMountEqual,
 } from "../src/web/components/chat/swarmModel.js";
-import type { SwarmSessionSnapshot, TaskPlanSnapshot } from "../src/shared/index.js";
+import type { SwarmAgentSummary, SwarmSessionSnapshot, TaskPlanSnapshot, UserMessage } from "../src/shared/index.js";
 
 function makeTool(partial: Partial<ToolExecutionItem>): ToolExecutionItem {
   return {
@@ -34,6 +35,18 @@ function makeTool(partial: Partial<ToolExecutionItem>): ToolExecutionItem {
     finishedAt: "2026-12-28T00:00:00.120Z",
     miniDiff: null,
     ...(partial.planSnapshot !== undefined ? { planSnapshot: partial.planSnapshot } : {}),
+    ...(partial.swarmSnapshot !== undefined ? { swarmSnapshot: partial.swarmSnapshot } : {}),
+  };
+}
+
+function makeUser(id: string, timestamp: string): UserMessage {
+  return {
+    id,
+    role: "user",
+    entryId: id,
+    timestamp,
+    text: "user prompt",
+    images: [],
   };
 }
 
@@ -280,7 +293,7 @@ describe("stageModel", () => {
     assert.equal(withoutDoneFallback.size, 0);
   });
 
-  it("classifies swarm tool and resolves inline swarm card", () => {
+  it("classifies swarm tool and resolves isolated per-turn swarm cards", () => {
     const cls = classifyTool(makeTool({ toolName: "swarm", args: { action: "spawn" } }));
     assert.equal(cls.verb, "多代理协同");
     assert.equal(cls.activeLabel, "正在调度子代理");
@@ -289,40 +302,166 @@ describe("stageModel", () => {
     assert.equal(getSwarmPermissionLabel("read_only"), "只读");
     assert.equal(getSwarmPermissionLabel("workspace_write"), "可写");
 
-    const snap: SwarmSessionSnapshot = {
+    const agent = (overrides: Partial<SwarmAgentSummary> & { id: string }): SwarmAgentSummary => ({
+      name: overrides.id,
+      role: "助手",
+      model: "mock/fast",
+      provider: "mock",
+      modelId: "fast",
+      thinkingLevel: "low",
+      permission: "read_only",
+      workspaceMode: "shared",
+      status: "done",
+      prompt: "task",
+      currentActivity: null,
+      toolCount: 1,
+      errorMessage: null,
+      summary: "ok",
+      processAlive: false,
+      startedAt: "2026-12-28T00:00:00.000Z",
+      updatedAt: "2026-12-28T00:00:05.000Z",
+      finishedAt: "2026-12-28T00:00:05.000Z",
+      durationMs: 5000,
+      ...overrides,
+    });
+
+    const snapOf = (revision: number, agents: SwarmAgentSummary[], board: SwarmSessionSnapshot["board"] = []): SwarmSessionSnapshot => ({
       version: 1,
       sessionId: "s1",
-      agents: [
-        {
-          id: "a1",
-          name: "reviewer",
-          role: "代码审查",
-          model: "mock/fast",
-          provider: "mock",
-          modelId: "fast",
-          thinkingLevel: "low",
-          permission: "read_only",
-          workspaceMode: "shared",
-          status: "running",
-          prompt: "检查变更",
-          currentActivity: "正在读取 src/server/ws.ts",
-          toolCount: 1,
-          errorMessage: null,
-          summary: null,
-          processAlive: true,
-          startedAt: "2026-12-28T00:00:00.000Z",
-          updatedAt: "2026-12-28T00:00:01.000Z",
-          finishedAt: null,
-          durationMs: null,
-        },
-      ],
-      board: [],
-      activeCount: 1,
+      agents,
+      board,
+      activeCount: agents.filter((a) => a.status === "starting" || a.status === "running").length,
       maxConcurrency: 3,
-      updatedAt: "2026-12-28T00:00:01.000Z",
-      revision: 2,
-    };
-    const resolved = resolveRowSwarm([{ start: 0, message: makeAssistant({ id: "m1" }) }], snap);
-    assert.deepEqual(resolved, { rowStart: 0, snapshot: snap });
+      updatedAt: `2026-12-28T00:00:${String(revision).padStart(2, "0")}.000Z`,
+      revision,
+    });
+
+    // 1. Single-turn fallback mounts and defaults open
+    const a1Run = agent({ id: "a1", status: "running", processAlive: true, finishedAt: null, durationMs: null });
+    const single = resolveRowSwarms([{ start: 0, message: makeAssistant({ id: "m1" }) }], snapOf(2, [a1Run]));
+    assert.equal(single.size, 1);
+    assert.equal(single.get(0)?.defaultOpen, true);
+    assert.deepEqual(single.get(0)?.snapshot.agents.map((a) => a.id), ["a1"]);
+
+    // 2. Multi-turn: Turn 1 has [a1, a2] (auto-collapsed), Turn 2 has [a3, a4] (expanded)
+    const a1Done = agent({ id: "a1", status: "error", errorMessage: "429", summary: null });
+    const a2Done = agent({ id: "a2", status: "done" });
+    const a3Done = agent({ id: "a3", status: "done", startedAt: "2026-12-28T00:10:00.000Z", updatedAt: "2026-12-28T00:10:05.000Z" });
+    const a4Done = agent({ id: "a4", status: "done", startedAt: "2026-12-28T00:10:00.000Z", updatedAt: "2026-12-28T00:10:06.000Z" });
+    const snap1 = snapOf(2, [a1Done, a2Done], [{ id: "b1", title: "old", status: "done", updatedAt: "2026-12-28T00:00:05.000Z" }]);
+    const snap2 = snapOf(4, [a1Done, a2Done, a3Done, a4Done], [
+      { id: "b1", title: "old", status: "done", updatedAt: "2026-12-28T00:00:05.000Z" },
+      { id: "b2", title: "new", status: "done", updatedAt: "2026-12-28T00:10:05.000Z" },
+    ]);
+    const twoTurnRows = [
+      { start: 0, message: makeUser("u1", "2026-12-28T00:00:00.000Z") },
+      { start: 1, message: makeAssistant({ id: "m1", tools: [makeTool({ toolCallId: "sw1", toolName: "swarm", args: { action: "spawn" }, swarmSnapshot: snap1 })] }) },
+      { start: 2, message: makeUser("u2", "2026-12-28T00:10:00.000Z") },
+      { start: 3, message: makeAssistant({ id: "m2", tools: [makeTool({ toolCallId: "sw2", toolName: "swarm", args: { action: "spawn" }, swarmSnapshot: snap2 })] }) },
+    ];
+    const multi = resolveRowSwarms(twoTurnRows, snap2);
+    assert.equal(multi.size, 2);
+    assert.equal(multi.get(1)?.defaultOpen, false);
+    assert.deepEqual(multi.get(1)?.snapshot.agents.map((a) => a.id), ["a1", "a2"]);
+    assert.deepEqual(multi.get(1)?.snapshot.board.map((b) => b.id), ["b1"]);
+    assert.equal(multi.get(3)?.defaultOpen, true);
+    assert.deepEqual(multi.get(3)?.snapshot.agents.map((a) => a.id), ["a3", "a4"]);
+    assert.deepEqual(multi.get(3)?.snapshot.board.map((b) => b.id), ["b2"]);
+
+    // swarmMountEqual checks nested fields and defaultOpen
+    assert.equal(swarmMountEqual(multi.get(1), multi.get(1)), true);
+    assert.equal(
+      swarmMountEqual(multi.get(1), { snapshot: multi.get(1)!.snapshot, defaultOpen: true }),
+      false,
+    );
+
+    // 3. Live Turn 2 streaming (no tool.swarmSnapshot yet, WS pushes cumulative fallback)
+    const a3Run = agent({ id: "a3", status: "running", processAlive: true, startedAt: "2026-12-28T00:10:00.000Z", updatedAt: "2026-12-28T00:10:02.000Z" });
+    const liveRows = [
+      { start: 0, message: makeUser("u1", "2026-12-28T00:00:00.000Z") },
+      { start: 1, message: makeAssistant({ id: "m1", tools: [makeTool({ toolCallId: "sw1", toolName: "swarm", args: { action: "spawn" }, swarmSnapshot: snap1 })] }) },
+      { start: 2, message: makeUser("u2", "2026-12-28T00:10:00.000Z") },
+      { start: 3, message: makeAssistant({ id: "m2", isStreaming: true, tools: [makeTool({ toolCallId: "sw2", toolName: "swarm", args: { action: "spawn" }, status: "running" })] }) },
+    ];
+    const liveRes = resolveRowSwarms(liveRows, snapOf(3, [a1Done, a2Done, a3Run]));
+    assert.equal(liveRes.get(1)?.defaultOpen, false);
+    assert.deepEqual(liveRes.get(1)?.snapshot.agents.map((a) => a.id), ["a1", "a2"]);
+    assert.equal(liveRes.get(3)?.defaultOpen, true);
+    assert.deepEqual(liveRes.get(3)?.snapshot.agents.map((a) => a.id), ["a3"]);
+
+    // 4. Turn 2 only calls swarm(action="models") -> no duplicate card
+    const modelsOnlyRows = [
+      ...twoTurnRows.slice(0, 3),
+      { start: 3, message: makeAssistant({ id: "m2", tools: [makeTool({ toolCallId: "sw2", toolName: "swarm", args: { action: "models" }, swarmSnapshot: snap1 })] }) },
+    ];
+    const modelsRes = resolveRowSwarms(modelsOnlyRows, snap1);
+    assert.equal(modelsRes.size, 1);
+    assert.equal(modelsRes.has(3), false);
+
+    // 5. Turn 2 wakes old agent via send (new startedAt / explicit agentId) -> shown in Turn 2 while Turn 1 keeps old status
+    const a2Woken = agent({
+      id: "a2",
+      status: "running",
+      processAlive: true,
+      startedAt: "2026-12-28T00:12:00.000Z",
+      updatedAt: "2026-12-28T00:12:01.000Z",
+      finishedAt: null,
+      durationMs: null,
+    });
+    const sendSnap = snapOf(5, [a1Done, a2Woken]);
+    const sendRows = [
+      ...twoTurnRows.slice(0, 3),
+      { start: 3, message: makeAssistant({ id: "m2", tools: [makeTool({ toolCallId: "sw2", toolName: "swarm", args: { action: "send", agentId: "a2" }, swarmSnapshot: sendSnap })] }) },
+    ];
+    const sendRes = resolveRowSwarms(sendRows, sendSnap);
+    assert.equal(sendRes.get(1)?.snapshot.agents.find((a) => a.id === "a2")?.status, "done");
+    assert.deepEqual(sendRes.get(3)?.snapshot.agents.map((a) => a.id), ["a2"]);
+    assert.equal(sendRes.get(3)?.snapshot.agents[0]?.status, "running");
+
+    // 6. Background wait:false from Turn 1 refreshes final status without leaking into Turn 2
+    const bgRun = agent({ id: "a-bg", status: "running", processAlive: true, startedAt: "2026-12-28T00:00:00.000Z", updatedAt: "2026-12-28T00:00:01.000Z" });
+    const bgDone = agent({ id: "a-bg", status: "done", processAlive: false, startedAt: "2026-12-28T00:00:00.000Z", updatedAt: "2026-12-28T00:02:00.000Z" });
+    const bgSnap1 = snapOf(2, [bgRun]);
+    const bgSnap2 = snapOf(3, [bgDone, a3Done]);
+    const bgRows = [
+      { start: 0, message: makeUser("u1", "2026-12-28T00:00:00.000Z") },
+      { start: 1, message: makeAssistant({ id: "m1", tools: [makeTool({ toolCallId: "sw1", toolName: "swarm", args: { action: "spawn", wait: false }, swarmSnapshot: bgSnap1 })] }) },
+      { start: 2, message: makeUser("u2", "2026-12-28T00:10:00.000Z") },
+      { start: 3, message: makeAssistant({ id: "m2", tools: [makeTool({ toolCallId: "sw2", toolName: "swarm", args: { action: "spawn" }, swarmSnapshot: bgSnap2 })] }) },
+    ];
+    const bgRes = resolveRowSwarms(bgRows, bgSnap2);
+    assert.equal(bgRes.get(1)?.snapshot.agents[0]?.status, "done");
+    assert.equal(bgRes.get(1)?.snapshot.activeCount, 0);
+    assert.equal(bgRes.get(1)?.defaultOpen, false);
+    assert.deepEqual(bgRes.get(3)?.snapshot.agents.map((a) => a.id), ["a3"]);
+
+    // 7. Post-compact new turn drops terminal pre-compact agents
+    const preCompact = agent({ id: "old-c", status: "done", updatedAt: "2026-12-28T00:00:05.000Z" });
+    const postCompactNew = agent({ id: "new-c", status: "running", processAlive: true, startedAt: "2026-12-28T01:00:01.000Z", updatedAt: "2026-12-28T01:00:02.000Z" });
+    const compactRows = [
+      {
+        start: 0,
+        message: {
+          id: "cmp1",
+          role: "compact" as const,
+          entryId: "cmp1",
+          timestamp: "2026-12-28T00:50:00.000Z",
+          summary: "compacted",
+          tokensBefore: 10000,
+          tokensAfter: 2000,
+          auto: false,
+        },
+      },
+      { start: 1, message: makeUser("u-new", "2026-12-28T01:00:00.000Z") },
+      {
+        start: 2,
+        message: makeAssistant({
+          id: "m-new",
+          tools: [makeTool({ toolCallId: "sw-new", toolName: "swarm", args: { action: "spawn" }, swarmSnapshot: snapOf(10, [preCompact, postCompactNew]) })],
+        }),
+      },
+    ];
+    const compactRes = resolveRowSwarms(compactRows, snapOf(10, [preCompact, postCompactNew]));
+    assert.deepEqual(compactRes.get(2)?.snapshot.agents.map((a) => a.id), ["new-c"]);
   });
 });

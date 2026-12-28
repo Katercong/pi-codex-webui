@@ -9,34 +9,29 @@ import { IconClose } from "../ui/Icons";
 import { FilesPreviewTab } from "./FilesPreviewTab";
 import { GitChangesTab } from "./GitChangesTab";
 import { PanelFrame } from "./PanelFrame";
-import { SwarmAgentTab } from "./SwarmAgentTab";
 
 /**
- * 右侧审查抽屉：顶部分段切换「变更审查 (N)」「文件与图片」以及按需显示的「扩展面板」「子代理」。
+ * 右侧审查抽屉：顶部分段切换「变更审查 (N)」「文件与图片」以及按需显示的「扩展面板」。
  */
 export function ReviewDrawer() {
-  const { drawerTab, setDrawerTab, setDrawerOpen, changes, panels, adHocPanel, sessionSwarm } = useApp();
+  const { drawerTab, setDrawerTab, setDrawerOpen, changes, panels, adHocPanel } = useApp();
   const hasPanels = panels.length > 0 || Boolean(adHocPanel);
-  const hasSwarm = Boolean(sessionSwarm && sessionSwarm.agents.length > 0);
 
-  const visibleTabs: Array<"changes" | "files" | "panel" | "swarm"> = ["changes", "files"];
+  const visibleTabs: Array<"changes" | "files" | "panel"> = ["changes", "files"];
   if (hasPanels) visibleTabs.push("panel");
-  if (hasSwarm) visibleTabs.push("swarm");
   const activeIndex = Math.max(0, visibleTabs.indexOf(drawerTab));
 
   useEffect(() => {
     if (drawerTab === "panel" && !hasPanels) {
       setDrawerTab("changes");
-    } else if (drawerTab === "swarm" && !hasSwarm) {
-      setDrawerTab("changes");
     }
-  }, [drawerTab, hasPanels, hasSwarm, setDrawerTab]);
+  }, [drawerTab, hasPanels, setDrawerTab]);
 
   return (
     <div className="drawer-shell">
       <header className="drawer-head">
         <div
-          className={`drawer-tabs${hasPanels ? " has-panel-tab" : ""}${hasSwarm ? " has-swarm-tab" : ""}`}
+          className={`drawer-tabs${hasPanels ? " has-panel-tab" : ""}`}
           role="tablist"
           aria-label="审查抽屉视图"
           data-active-tab={drawerTab}
@@ -78,17 +73,6 @@ export function ReviewDrawer() {
               <span>扩展面板</span>
             </button>
           )}
-          {hasSwarm && (
-            <button
-              type="button"
-              role="tab"
-              className="drawer-tab"
-              aria-selected={drawerTab === "swarm"}
-              onClick={() => setDrawerTab("swarm")}
-            >
-              <span>子代理</span>
-            </button>
-          )}
         </div>
 
         <button
@@ -107,10 +91,8 @@ export function ReviewDrawer() {
           <GitChangesTab />
         ) : drawerTab === "files" ? (
           <FilesPreviewTab />
-        ) : drawerTab === "panel" ? (
-          <PanelFrame />
         ) : (
-          <SwarmAgentTab />
+          <PanelFrame />
         )}
       </div>
     </div>

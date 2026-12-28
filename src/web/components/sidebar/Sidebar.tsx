@@ -6,7 +6,7 @@ import type { SessionSummary } from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
 
-import { IconFeedback, IconMoon, IconPlus, IconSettings, IconSidebarLeft, IconSun } from "../ui/Icons";
+import { IconMoon, IconPlus, IconSettings, IconSidebarLeft, IconSun } from "../ui/Icons";
 import { SidebarShortcuts, type SidebarModalKind } from "./SidebarShortcuts";
 import { WorkspaceGroup } from "./WorkspaceGroup";
 import { SystemCapsule } from "./SystemCapsule";
@@ -247,18 +247,16 @@ export function Sidebar({
         )}
       </div>
       <footer className="sidebar-foot">
-        <SystemCapsule onOpenWebSearch={onOpenWebSearch} onOpenSwarmSettings={onOpenSwarmSettings} />
+        <SystemCapsule
+          onOpenWebSearch={onOpenWebSearch}
+          onOpenSwarmSettings={onOpenSwarmSettings}
+          onOpenFeedback={onOpenFeedback}
+        />
         <div className="foot-actions">
           <button className="text-btn" type="button" title="切换浅色或深色外观" onClick={toggleTheme}>
             {theme === "dark" ? <IconSun /> : <IconMoon />}
             <span>{theme === "dark" ? "浅色外观" : "深色外观"}</span>
           </button>
-          {onOpenFeedback && (
-            <button className="text-btn" type="button" title="提交反馈" onClick={onOpenFeedback}>
-              <IconFeedback />
-              <span>反馈</span>
-            </button>
-          )}
           <button
             className="text-btn"
             type="button"
