@@ -573,7 +573,6 @@ export class PiRpcClient extends EventEmitter {
           resolve(false);
         }
       }, timeoutMs);
-      timer.unref();
 
       promise.then(
         () => {

@@ -1,4 +1,4 @@
-# v0.14.0 开发交接
+# v0.15.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,21 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **Swarm 子代理扩展白名单透传、安全加固与 `rpc-client` 关停定时器修复（v0.15.0）**：
+  - **共享契约（`src/shared/swarm.ts`）**：新增 `SwarmAgentExtensionSkip`、`SwarmDiscoveredExtension`；`SwarmGuardrailConfig` 新增 `allowedExtensions: string[]`；`SwarmAgentSummary` 新增可选 `loadedExtensions?: string[]`、`skippedExtensions?: SwarmAgentExtensionSkip[]` 并纳入快照往返校验。
+  - **白名单安全解析与透传（`src/server/swarm-extensions.ts`、`swarm-config.ts`、`swarm-service.ts`、`server.ts`）**：
+    - 子代理维持 `--no-mcp` 与 `--no-extensions` 隔离，仅将显式加入 `allowedExtensions` 的已启用扩展以 `-e <entryPath>` 精确挂载，并与内置 `imageBudgetExtensionPath` 按 `realpath` 去重。
+    - 兼容全局与已信任项目扩展（`settings.json` 的 `packages`/`extensions` 及 `extensions/` 目录）、包名、`git:`/`npm:` 源（含 pinned/unpinned）、`~` 展开（仅限全局）与显式作用域前缀（`global:`/`project:`）。
+    - 新增 `GET /api/system/swarm/extensions?cwd=...`（校验 `PathGuard`）；启动子代理补齐 `PI_WEBUI_AGENT_ID` 环境变量，并持久化 `loadedExtensions`/`skippedExtensions`（缺失/停用/未信任/越界项跳过并记录原因，不阻塞启动）。
+  - **Codex CLI 交叉互审加固（3 项 P1 + 2 项 P2 全清）**：
+    - 项目级 `git:`/`npm:` 与本地包最终 `realpath` 均强制校验位于 `allowRoot` 内，防止 `.pi/git` 等符号链接逃逸；尊重包对象 `extensions` 过滤与 `settings.extensions` 中 `!`/`-` 排除规则；显式绝对文件路径校验 `.js/.mjs/.cjs/.ts/.mts/.cts` 扩展名；
+    - 无作用域前缀的别名同时命中全局与项目时仅授权全局副本，同作用域多包同名冲突要求显式消歧，杜绝跨作用域误授权；
+    - `SwarmService.launch()` 每次复用空闲进程前重新校验有效扩展集合，白名单撤销或变更后立即回收重建子代理进程；
+    - 完整同步 `SPEC.md` §8 契约。
+  - **修复 `test/rpc-framing.test.ts` 偶发事件循环提前结束**：移除 `PiRpcClient.waitWithTimeout()` 中多余的 `timer.unref()`，避免 Node 22.24 下模拟关停与真实关停漏发升级信号。
+  - **前端 UI（`SwarmSettingsModal.tsx`、`SwarmCard.tsx`、`overlays.css`、`chat.css`）**：护栏弹窗新增扩展白名单勾选列表（展示全局/项目、已停用/未信任状态，支持 pinned/unpinned 联动匹配）与手动标签管理；内联子代理详情头部展示 `扩展：…` 与 `跳过 N 项扩展` 告警芯片（悬停显示原因）。
+  - **验证**：`pnpm typecheck`、`pnpm build`、**131/131** 单测（扩充 `test/swarm.test.ts` 覆盖全部安全边界与撤销重建）及隔离浏览器回归全部通过。
 
 - **WebUI 本体自更新、工作区体验全面升级、右侧抽屉默认收起与 GPU 平滑图片灯箱（v0.14.0）**：
   - **协作规范（`AGENTS.md` §1.1）**：新增「长任务与多模块需求先对齐边界再开工」规则，多模块改造或新交互设计先完成只读调研并发起精简结构化提问。

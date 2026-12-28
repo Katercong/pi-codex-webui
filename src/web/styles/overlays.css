@@ -952,6 +952,69 @@
   overflow-y: auto;
 }
 
+.swarm-ext-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.swarm-ext-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+  cursor: pointer;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+
+.swarm-ext-row:hover {
+  border-color: var(--line-strong);
+}
+
+.swarm-ext-row.is-muted {
+  opacity: 0.72;
+}
+
+.swarm-ext-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+
+.swarm-ext-name {
+  font-size: var(--text-ui);
+  font-weight: 500;
+  color: var(--ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-ext-meta {
+  font-size: var(--text-micro);
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-ext-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.swarm-tag.is-warn {
+  border-color: color-mix(in srgb, var(--status-warn) 40%, transparent);
+  color: var(--status-warn);
+}
+
 @media (max-width: 600px) {
   .swarm-role-add {
     flex-wrap: wrap;

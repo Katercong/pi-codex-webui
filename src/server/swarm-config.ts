@@ -10,6 +10,7 @@ import type {
 export const getSwarmConfigPath = (dir: string) => path.resolve(dir, "webui-swarm.json");
 const defaults: Config = {
   blockedModels: [],
+  allowedExtensions: [],
   roleModelPreferences: {},
   maxConcurrencyByTier: { low: 2, standard: 3, high: 4 },
   idleReapSec: 30,
@@ -27,12 +28,13 @@ function merge(base: Config, x: SwarmGuardrailUpdateRequest): Config {
     throw Error("协同配置无效，请检查配置文件");
   };
   if (!record(x) || Object.keys(x).some((k) => !Object.hasOwn(defaults, k))) return invalid();
-  const { blockedModels, roleModelPreferences, idleReapSec, allowWorktree } = { ...base, ...x };
+  const { blockedModels, allowedExtensions, roleModelPreferences, idleReapSec, allowWorktree } = { ...base, ...x };
   const tiers = { ...base.maxConcurrencyByTier, ...x.maxConcurrencyByTier };
   if (
     !Array.isArray(blockedModels) ||
+    !Array.isArray(allowedExtensions) ||
     !record(roleModelPreferences) ||
-    [...blockedModels, ...Object.values(roleModelPreferences)].some(
+    [...blockedModels, ...allowedExtensions, ...Object.values(roleModelPreferences)].some(
       (v) => typeof v !== "string" || !v.trim(),
     ) ||
     typeof allowWorktree !== "boolean" ||
@@ -44,8 +46,10 @@ function merge(base: Config, x: SwarmGuardrailUpdateRequest): Config {
     Object.values(tiers).some((n) => !Number.isSafeInteger(n) || n < 1)
   )
     return invalid();
+  const dedupedAllowed = [...new Set(allowedExtensions.map((v) => v.trim()))];
   return structuredClone({
     blockedModels,
+    allowedExtensions: dedupedAllowed,
     roleModelPreferences,
     idleReapSec,
     allowWorktree,

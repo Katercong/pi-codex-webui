@@ -114,6 +114,8 @@ function makeFullSnapshot(sessionId, rev = 5, worktreePath = null, revStatus = "
         currentActivity: isRunning ? "正在读取 src/server/ws.ts" : null,
         errorMessage: null,
         summary: isRunning ? null : "已按要求中止审查",
+        loadedExtensions: ["pi-gemini-purge"],
+        skippedExtensions: [{ entry: "missing-ext", reason: "未找到已安装的匹配扩展" }],
         processAlive: isRunning,
         startedAt: "2026-12-28T10:00:00.000Z",
         updatedAt: `2026-12-28T10:00:0${rev}.000Z`,
@@ -165,6 +167,33 @@ try {
     const workspaceDir = path.join(tempRoot, "workspace");
     await fs.mkdir(agentDir, { recursive: true });
     await fs.mkdir(workspaceDir, { recursive: true });
+    // Seed 1 enabled global extension and 1 disabled global extension for whitelist UI E2E
+    const purgeRoot = path.join(agentDir, "git", "github.com", "acme", "pi-gemini-purge");
+    await fs.mkdir(purgeRoot, { recursive: true });
+    await fs.writeFile(path.join(purgeRoot, "index.js"), "export default function () {}\n");
+    await fs.writeFile(
+      path.join(purgeRoot, "package.json"),
+      JSON.stringify({ name: "pi-gemini-purge", pi: { extensions: ["./index.js"] } }),
+    );
+    const offRoot = path.join(agentDir, "git", "github.com", "acme", "off-ext");
+    await fs.mkdir(offRoot, { recursive: true });
+    await fs.writeFile(path.join(offRoot, "index.js"), "export default function () {}\n");
+    await fs.writeFile(
+      path.join(offRoot, "package.json"),
+      JSON.stringify({ name: "off-ext", pi: { extensions: ["./index.js"] } }),
+    );
+    await fs.writeFile(
+      path.join(agentDir, "settings.json"),
+      JSON.stringify({
+        packages: [
+          "git:github.com/acme/pi-gemini-purge@0123456789abcdef0123456789abcdef01234567",
+          { source: "git:github.com/acme/off-ext@abcdef0123456789abcdef0123456789abcdef01", webuiDisabled: true },
+        ],
+        webuiPackageNames: {
+          "git:github.com/acme/pi-gemini-purge@0123456789abcdef0123456789abcdef01234567": "Gemini-Purge",
+        },
+      }),
+    );
     await fs.writeFile(
       path.join(agentDir, "models.json"),
       JSON.stringify({
@@ -463,12 +492,16 @@ try {
       await dialog.waitFor();
       assert.equal(await dialog.locator("select").count(), 0);
       await dialog.getByRole("button", { name: /mock\/heavy-1/ }).click();
+      // Extension whitelist UI: shows enabled Gemini-Purge and disabled off-ext
+      await dialog.locator(".swarm-ext-row", { hasText: "Gemini-Purge" }).locator("input[type=checkbox]").check();
+      assert.match(await dialog.locator(".swarm-ext-row", { hasText: "off-ext" }).innerText(), /已停用/);
       await dialog.getByLabel("标准并发上限").fill("2");
       await dialog.getByRole("button", { name: "保存" }).click();
       await page.waitForTimeout(300);
 
       const savedSwarmCfg = await (await fetch(`${server.url}/api/system/swarm`)).json();
       assert.ok(savedSwarmCfg.blockedModels.includes("mock/heavy-1"));
+      assert.deepEqual(savedSwarmCfg.allowedExtensions, ["pi-gemini-purge"]);
       assert.equal(savedSwarmCfg.maxConcurrencyByTier.standard, 2);
 
       // 4. Verify per-turn card isolation: Turn 1 collapsed, Turn 2 expanded with zero old agents
@@ -521,6 +554,8 @@ try {
       assert.match(await inlineDetail.innerText(), /只读审查后端变更是否存在边界问题/);
       assert.match(await inlineDetail.innerText(), /先检查 WebSocket 帧解码边界/);
       assert.match(await inlineDetail.innerText(), /src\/server\/ws\.ts/);
+      assert.match(await inlineDetail.innerText(), /扩展：pi-gemini-purge/);
+      assert.match(await inlineDetail.innerText(), /跳过 1 项扩展/);
 
       // Accordion switches cleanly to second agent
       await turn2Card.getByRole("button", { name: /查看子代理 文档整理/ }).click();

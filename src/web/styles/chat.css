@@ -1895,6 +1895,11 @@ button.live-activity-bar:hover {
   overflow-wrap: anywhere;
 }
 
+.swarm-detail-chip.is-warn {
+  border-color: color-mix(in srgb, var(--status-warn) 40%, transparent);
+  color: var(--status-warn);
+}
+
 .swarm-detail-section {
   display: flex;
   flex-direction: column;

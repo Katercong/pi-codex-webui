@@ -34,6 +34,7 @@ import type {
   ServerWsMessage,
   SessionMutationResponse,
   SwarmAgentDetailResponse,
+  SwarmDiscoveredExtension,
   SwarmGuardrailConfig,
   SwarmGuardrailUpdateRequest,
   SwarmSessionSnapshot,
@@ -235,6 +236,7 @@ export interface CodexTransport {
 
   getSwarmConfig(): Promise<SwarmGuardrailConfig>;
   setSwarmConfig(body: SwarmGuardrailUpdateRequest): Promise<SwarmGuardrailConfig>;
+  listSwarmExtensions?(cwd?: string): Promise<SwarmDiscoveredExtension[]>;
   getSessionSwarm(sessionId: string): Promise<SwarmSessionSnapshot | null>;
   getSwarmAgentDetail(sessionId: string, agentId: string): Promise<SwarmAgentDetailResponse>;
   abortSwarmAgent(sessionId: string, agentId: string): Promise<SwarmSessionSnapshot>;

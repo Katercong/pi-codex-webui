@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 
-import type { SwarmGuardrailConfig } from "@shared/index";
+import type { SwarmDiscoveredExtension, SwarmGuardrailConfig } from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
 import { IconClose } from "../ui/Icons";
@@ -15,17 +15,45 @@ export interface SwarmSettingsModalProps {
 
 const DEFAULT_CONFIG: SwarmGuardrailConfig = {
   blockedModels: [],
+  allowedExtensions: [],
   roleModelPreferences: {},
   maxConcurrencyByTier: { low: 2, standard: 3, high: 4 },
   idleReapSec: 30,
   allowWorktree: true,
 };
 
+function stripRefForMatch(raw: string): string {
+  const s = raw.trim().toLowerCase();
+  if (s.startsWith("git:")) {
+    const idx = s.lastIndexOf("@");
+    const slash = s.lastIndexOf("/");
+    return idx > slash ? s.slice(0, idx) : s;
+  }
+  if (s.startsWith("npm:")) {
+    const m = /^npm:((?:@[\w.-]+\/)?[\w.-]+)(?:@[^/\\]+)?$/.exec(s);
+    return m ? `npm:${m[1]}` : s;
+  }
+  return s;
+}
+
+function buildExtensionMatchSet(ext: SwarmDiscoveredExtension): Set<string> {
+  const out = new Set<string>();
+  for (const v of [ext.matchKey, ext.packageName, ext.name, ext.source, ext.entryPath]) {
+    if (typeof v !== "string" || !v.trim()) continue;
+    const norm = v.trim().toLowerCase();
+    out.add(norm);
+    out.add(stripRefForMatch(norm));
+  }
+  return out;
+}
+
 export function SwarmSettingsModal({ open, onClose }: SwarmSettingsModalProps) {
-  const { transport, providers, pushToast } = useApp();
+  const { transport, activeSession, providers, pushToast } = useApp();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [config, setConfig] = useState<SwarmGuardrailConfig>(DEFAULT_CONFIG);
+  const [discoveredExts, setDiscoveredExts] = useState<SwarmDiscoveredExtension[]>([]);
+  const [extInput, setExtInput] = useState("");
   const [patternInput, setPatternInput] = useState("");
   const [roleName, setRoleName] = useState("");
   const [roleModel, setRoleModel] = useState("");
@@ -48,10 +76,19 @@ export function SwarmSettingsModal({ open, onClose }: SwarmSettingsModalProps) {
     setLoading(true);
     setError(null);
     setRoleMenuOpen(false);
-    void transport
-      .getSwarmConfig()
-      .then((loaded) => {
-        if (active) setConfig(loaded);
+    const cwd = activeSession?.cwd;
+    void Promise.all([
+      transport.getSwarmConfig(),
+      transport.listSwarmExtensions ? transport.listSwarmExtensions(cwd).catch(() => []) : Promise.resolve([]),
+    ])
+      .then(([loaded, exts]) => {
+        if (!active) return;
+        setConfig({
+          ...DEFAULT_CONFIG,
+          ...loaded,
+          allowedExtensions: Array.isArray(loaded.allowedExtensions) ? loaded.allowedExtensions : [],
+        });
+        setDiscoveredExts(exts);
       })
       .catch((err) => {
         if (active) setError(err instanceof Error ? err.message : "加载护栏配置失败");
@@ -62,7 +99,44 @@ export function SwarmSettingsModal({ open, onClose }: SwarmSettingsModalProps) {
     return () => {
       active = false;
     };
-  }, [open, transport]);
+  }, [activeSession?.cwd, open, transport]);
+
+  const toggleAllowedExtension = useCallback((ext: SwarmDiscoveredExtension) => {
+    const candidates = buildExtensionMatchSet(ext);
+    setConfig((prev) => {
+      const hasAny = prev.allowedExtensions.some((item) => {
+        const norm = item.trim().toLowerCase();
+        return candidates.has(norm) || candidates.has(stripRefForMatch(norm));
+      });
+      return {
+        ...prev,
+        allowedExtensions: hasAny
+          ? prev.allowedExtensions.filter((item) => {
+              const norm = item.trim().toLowerCase();
+              return !candidates.has(norm) && !candidates.has(stripRefForMatch(norm));
+            })
+          : [...prev.allowedExtensions, ext.matchKey],
+      };
+    });
+  }, []);
+
+  const addCustomExtension = useCallback(() => {
+    const trimmed = extInput.trim();
+    if (!trimmed) return;
+    setConfig((prev) =>
+      prev.allowedExtensions.includes(trimmed)
+        ? prev
+        : { ...prev, allowedExtensions: [...prev.allowedExtensions, trimmed] },
+    );
+    setExtInput("");
+  }, [extInput]);
+
+  const removeAllowedExtension = useCallback((value: string) => {
+    setConfig((prev) => ({
+      ...prev,
+      allowedExtensions: prev.allowedExtensions.filter((item) => item !== value),
+    }));
+  }, []);
 
   const toggleBlockedModel = useCallback((ref: string) => {
     setConfig((prev) => {
@@ -207,6 +281,84 @@ export function SwarmSettingsModal({ open, onClose }: SwarmSettingsModalProps) {
                     className="swarm-tag-remove"
                     aria-label={`移除禁用规则 ${pattern}`}
                     onClick={() => toggleBlockedModel(pattern)}
+                  >
+                    <IconClose />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="ov-field">
+          <span className="ov-label">允许透传给子代理的扩展白名单</span>
+          <span className="ov-hint">
+            子代理默认不加载第三方扩展；仅勾选或加入白名单的已启用扩展会透传给子代理。
+          </span>
+          {discoveredExts.length > 0 && (
+            <div className="swarm-ext-list">
+              {discoveredExts.map((ext) => {
+                const candidates = buildExtensionMatchSet(ext);
+                const checked = config.allowedExtensions.some((item) => {
+                  const norm = item.trim().toLowerCase();
+                  return candidates.has(norm) || candidates.has(stripRefForMatch(norm));
+                });
+                const unavailable = !ext.enabled || (ext.scope === "project" && !ext.trusted);
+                return (
+                  <label
+                    key={ext.id}
+                    className={`swarm-ext-row${unavailable ? " is-muted" : ""}`}
+                    title={ext.entryPath}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleAllowedExtension(ext)}
+                    />
+                    <span className="swarm-ext-copy">
+                      <span className="swarm-ext-name">{ext.name}</span>
+                      <span className="swarm-ext-meta mono">{ext.matchKey}</span>
+                    </span>
+                    <span className="swarm-ext-badges">
+                      <span className="swarm-tag">{ext.scope === "global" ? "全局" : "项目"}</span>
+                      {!ext.enabled && <span className="swarm-tag is-warn">已停用</span>}
+                      {ext.scope === "project" && !ext.trusted && (
+                        <span className="swarm-tag is-warn">未信任</span>
+                      )}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          <div className="swarm-inline-add">
+            <input
+              type="text"
+              className="ov-input mono"
+              placeholder="手动添加扩展包名 / git: 源 / 入口绝对路径，如 pi-gemini-purge"
+              value={extInput}
+              onChange={(e) => setExtInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  addCustomExtension();
+                }
+              }}
+            />
+            <button type="button" className="text-btn bordered" onClick={addCustomExtension}>
+              添加
+            </button>
+          </div>
+          {config.allowedExtensions.length > 0 && (
+            <div className="swarm-tag-list">
+              {config.allowedExtensions.map((entry) => (
+                <span key={entry} className="swarm-removable-tag mono">
+                  <span>{entry}</span>
+                  <button
+                    type="button"
+                    className="swarm-tag-remove"
+                    aria-label={`移除扩展白名单 ${entry}`}
+                    onClick={() => removeAllowedExtension(entry)}
                   >
                     <IconClose />
                   </button>

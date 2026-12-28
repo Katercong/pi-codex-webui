@@ -194,6 +194,22 @@ function SwarmAgentInlineDetail({
             {formatStageDuration(effectiveAgent.durationMs)}
           </span>
         )}
+        {effectiveAgent.loadedExtensions && effectiveAgent.loadedExtensions.length > 0 && (
+          <span
+            className="swarm-detail-chip mono"
+            title={`已加载扩展：${effectiveAgent.loadedExtensions.join(", ")}`}
+          >
+            扩展：{effectiveAgent.loadedExtensions.join("、")}
+          </span>
+        )}
+        {effectiveAgent.skippedExtensions && effectiveAgent.skippedExtensions.length > 0 && (
+          <span
+            className="swarm-detail-chip is-warn"
+            title={effectiveAgent.skippedExtensions.map((s) => `${s.entry}: ${s.reason}`).join("\n")}
+          >
+            跳过 {effectiveAgent.skippedExtensions.length} 项扩展
+          </span>
+        )}
       </div>
 
       {effectiveAgent.errorMessage && (

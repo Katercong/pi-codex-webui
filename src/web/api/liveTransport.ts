@@ -54,6 +54,7 @@ import type {
   SessionMutationResponse,
   SessionSummary,
   SwarmAgentDetailResponse,
+  SwarmDiscoveredExtension,
   SwarmGuardrailConfig,
   SwarmGuardrailUpdateRequest,
   SwarmSessionSnapshot,
@@ -784,6 +785,10 @@ export class LiveTransport implements CodexTransport {
       method: "POST",
       body: JSON.stringify(body),
     });
+  }
+
+  listSwarmExtensions(cwd?: string): Promise<SwarmDiscoveredExtension[]> {
+    return this.request<SwarmDiscoveredExtension[]>("/api/system/swarm/extensions" + this.qs({ cwd }));
   }
 
   getSessionSwarm(sessionId: string): Promise<SwarmSessionSnapshot | null> {

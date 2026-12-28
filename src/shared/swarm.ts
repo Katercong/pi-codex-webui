@@ -19,6 +19,11 @@ export interface SwarmBoardTask {
   updatedAt: string;
 }
 
+export interface SwarmAgentExtensionSkip {
+  entry: string;
+  reason: string;
+}
+
 export interface SwarmAgentSummary {
   id: string;
   name: string;
@@ -30,6 +35,8 @@ export interface SwarmAgentSummary {
   permission: SwarmAgentPermission;
   workspaceMode: SwarmWorkspaceMode;
   worktreePath?: string | null;
+  loadedExtensions?: string[];
+  skippedExtensions?: SwarmAgentExtensionSkip[];
   status: SwarmAgentStatus;
   prompt: string;
   currentActivity: string | null;
@@ -64,6 +71,7 @@ export interface SwarmAgentDetailResponse {
 
 export interface SwarmGuardrailConfig {
   blockedModels: string[];
+  allowedExtensions: string[];
   roleModelPreferences: Record<string, string>;
   maxConcurrencyByTier: {
     low: number;
@@ -72,6 +80,18 @@ export interface SwarmGuardrailConfig {
   };
   idleReapSec: number;
   allowWorktree: boolean;
+}
+
+export interface SwarmDiscoveredExtension {
+  id: string;
+  name: string;
+  matchKey: string;
+  packageName?: string;
+  source?: string;
+  entryPath: string;
+  scope: "global" | "project";
+  enabled: boolean;
+  trusted: boolean;
 }
 
 export type SwarmGuardrailUpdateRequest = Partial<SwarmGuardrailConfig>;
@@ -155,6 +175,22 @@ function parseAgentSummary(raw: unknown): SwarmAgentSummary | null {
       ? Math.floor(raw.durationMs)
       : null;
 
+  const loadedExtensions = Array.isArray(raw.loadedExtensions)
+    ? raw.loadedExtensions
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .map((v) => v.trim())
+    : undefined;
+  const skippedExtensions = Array.isArray(raw.skippedExtensions)
+    ? raw.skippedExtensions
+        .map((item) => {
+          if (!isRecord(item)) return null;
+          const entry = asTrimmedString(item.entry);
+          const reason = asTrimmedString(item.reason);
+          return entry && reason ? { entry, reason } : null;
+        })
+        .filter((item): item is SwarmAgentExtensionSkip => item !== null)
+    : undefined;
+
   return {
     id,
     name,
@@ -166,6 +202,8 @@ function parseAgentSummary(raw: unknown): SwarmAgentSummary | null {
     permission,
     workspaceMode,
     worktreePath: asOptionalNullableString(raw.worktreePath),
+    ...(loadedExtensions && loadedExtensions.length > 0 ? { loadedExtensions } : {}),
+    ...(skippedExtensions && skippedExtensions.length > 0 ? { skippedExtensions } : {}),
     status: raw.status as SwarmAgentStatus,
     prompt,
     currentActivity: asOptionalNullableString(raw.currentActivity),

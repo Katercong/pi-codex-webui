@@ -18,6 +18,7 @@ import {
   listAvailableSwarmModels,
   isModelBlocked,
 } from "./swarm-config.js";
+import { resolveSwarmAllowedExtensions } from "./swarm-extensions.js";
 import { PiRpcClient } from "./rpc-client.js";
 import type { PiRpcClientLike } from "./worker-pool.js";
 import { readSessionHistory } from "./session-reader.js";
@@ -45,6 +46,7 @@ type Live = {
   s: State;
   a: Agent;
   client: PiRpcClientLike;
+  mountedExtKey: string;
   idle?: number;
   tools: Map<string, ToolExecutionItem>;
   text: string;
@@ -383,9 +385,26 @@ export class SwarmService extends EventEmitter {
     const id = s.sessionId,
       key = id + ":" + a.id;
     let l = this.live.get(key);
-    if (l && !l.client.isAlive()) {
+    const resolvedExt = resolveSwarmAllowedExtensions(
+      this.opts.agentDir,
+      this.config.allowedExtensions,
+      cwd,
+    );
+    const nextExtKey = JSON.stringify([...resolvedExt.entryPaths].sort());
+    if (l && (!l.client.isAlive() || l.mountedExtKey !== nextExtKey)) {
       await this.stop(l);
       l = undefined;
+    }
+    if (resolvedExt.loadedNames.length > 0) a.loadedExtensions = resolvedExt.loadedNames;
+    else delete a.loadedExtensions;
+    if (resolvedExt.skipped.length > 0) {
+      a.skippedExtensions = resolvedExt.skipped;
+      console.warn(
+        `[swarm] 跳过部分子代理扩展 (${a.id}):`,
+        resolvedExt.skipped.map((x) => `${x.entry} (${x.reason})`).join(", "),
+      );
+    } else {
+      delete a.skippedExtensions;
     }
     if (!l) {
       await this.room();
@@ -409,7 +428,20 @@ export class SwarmService extends EventEmitter {
         "--no-mcp",
         "--no-extensions",
       ];
-      if (this.opts.imageBudgetExtensionPath) extraArgs.push("-e", this.opts.imageBudgetExtensionPath);
+      let imageBudgetReal: string | null = null;
+      if (this.opts.imageBudgetExtensionPath) {
+        extraArgs.push("-e", this.opts.imageBudgetExtensionPath);
+        try {
+          imageBudgetReal = fs.realpathSync(this.opts.imageBudgetExtensionPath);
+        } catch {
+          imageBudgetReal = path.resolve(this.opts.imageBudgetExtensionPath);
+        }
+      }
+      for (const extPath of resolvedExt.entryPaths) {
+        const extResolved = path.resolve(extPath);
+        if (imageBudgetReal && extResolved === imageBudgetReal) continue;
+        extraArgs.push("-e", extPath);
+      }
       if (a.provider) extraArgs.push("--provider", a.provider);
       extraArgs.push("--model", a.modelId);
       if (a.thinkingLevel) extraArgs.push("--thinking", a.thinkingLevel);
@@ -423,6 +455,7 @@ export class SwarmService extends EventEmitter {
           PI_CODING_AGENT_DIR: this.opts.agentDir,
           PI_WEBUI_SUBAGENT: "1",
           PI_WEBUI_AGENT_DIR: this.opts.agentDir,
+          PI_WEBUI_AGENT_ID: a.id,
           PI_WEBUI_SESSION_ID: key,
           PI_WEBUI_INTERNAL_TOKEN: "",
           PI_WEBUI_INTERNAL_URL: "",
@@ -434,6 +467,7 @@ export class SwarmService extends EventEmitter {
         s,
         a,
         client,
+        mountedExtKey: nextExtKey,
         tools: new Map(),
         text: "",
         thinking: "",

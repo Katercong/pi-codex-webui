@@ -1,5 +1,6 @@
 import { SwarmService, dispatchSwarm, type SwarmRequest } from "./swarm-service.js";
 import { readSwarmConfig, writeSwarmConfig } from "./swarm-config.js";
+import { listSwarmAvailableExtensions } from "./swarm-extensions.js";
 /**
  * HTTP REST 与 WebSocket 主服务入口。
  * 提供统一鉴权、静态资源托管、Worker 池事件广播、REST 路由与优雅停机。
@@ -91,7 +92,7 @@ export function buildInteractiveWorkerArgs(extensionPaths?: string | string[]): 
   return args;
 }
 
-const DEFAULT_VERSION = "0.14.0";
+const DEFAULT_VERSION = "0.15.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -1133,6 +1134,12 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     if (pathname === "/api/system/swarm" && (method === "GET" || method === "POST")) {
       sendJson(res, 200, method === "GET" ? await readSwarmConfig(agentDir)
         : await writeSwarmConfig(agentDir, await readJsonBody(req)));
+      return;
+    }
+    if (pathname === "/api/system/swarm/extensions" && method === "GET") {
+      const rawCwd = url.searchParams.get("cwd")?.trim();
+      const cwd = rawCwd ? await pathGuard.assertAllowedWorkspace(rawCwd) : undefined;
+      sendJson(res, 200, listSwarmAvailableExtensions(agentDir, cwd));
       return;
     }
     const swarmRoute = /^\/api\/sessions\/([^/]+)\/swarm(?:\/agents\/([^/]+)(\/abort)?)?$/.exec(pathname);
