@@ -9,5 +9,6 @@ export { WorkerLimitModal, type WorkerLimitModalProps } from "./WorkerLimitModal
 export { FeedbackModal, type FeedbackModalProps } from "./FeedbackModal";
 export { WebSearchSettingsModal, type WebSearchSettingsModalProps } from "./WebSearchSettingsModal";
 export { SwarmSettingsModal, type SwarmSettingsModalProps } from "./SwarmSettingsModal";
+export { WebUiUpdateModal, type WebUiUpdateModalProps } from "./WebUiUpdateModal";
 export { ToastContainer } from "./ToastContainer";
 export { ReconnectBanner } from "./ReconnectBanner";

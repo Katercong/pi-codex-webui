@@ -25,6 +25,7 @@ import type {
   GitStatusResponse,
   HealthResponse,
   MaskedWebSearchConfig,
+  MkdirWorkspaceResponse,
   ProbeProviderRequest,
   ProbeProviderResponse,
   ProviderUpsertRequest,
@@ -39,6 +40,9 @@ import type {
   UploadedFileItem,
   WebSearchConfigUpdateRequest,
   WebSearchTestResponse,
+  WebUiUpdateApplyResponse,
+  WebUiUpdateConfigUpdateRequest,
+  WebUiUpdateStatus,
 } from "@shared/index";
 import type {
   ExtensionItem,
@@ -106,6 +110,8 @@ export interface CodexTransport {
 
   listWorkspaces(q?: string): Promise<WorkspaceSummary[]>;
   createWorkspace(body: CreateWorkspaceRequest): Promise<WorkspaceSummary>;
+  renameWorkspace(path: string, name: string): Promise<WorkspaceSummary>;
+  mkdirWorkspace(parentPath: string, name: string): Promise<MkdirWorkspaceResponse>;
 
   /* ------------------------------ 会话 ------------------------------ */
 
@@ -213,6 +219,12 @@ export interface CodexTransport {
   /** 图片上下文预算上限（2 / 4 / 8 MB）。 */
   getImageBudget(): Promise<ImageBudgetConfig>;
   setImageBudget(budgetMb: ImageBudgetMb): Promise<ImageBudgetConfig>;
+
+  /** WebUI 本体检查更新与自动更新。 */
+  getWebUiUpdateStatus(): Promise<WebUiUpdateStatus>;
+  setWebUiUpdateConfig(body: WebUiUpdateConfigUpdateRequest): Promise<WebUiUpdateStatus>;
+  checkWebUiUpdate(): Promise<WebUiUpdateStatus>;
+  applyWebUiUpdate(expectedVersion?: string): Promise<WebUiUpdateApplyResponse>;
 
   /** 联网搜索配置与连通测试。 */
   getWebSearchConfig(): Promise<MaskedWebSearchConfig>;

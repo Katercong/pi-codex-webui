@@ -225,7 +225,16 @@ try {
       assert.equal(await page.locator(".lb-filmstrip .lb-thumb").count(), 3);
       assert.equal(rawRequests.filter((url) => url.searchParams.get("rel") === "renders/missing.png").length, 0);
 
-      // Zoom up past 400% (max 800%)
+      // Simplified Lightbox top bar: only 复制路径 / 下载原图 / 关闭 (no split/curtain/checkerboard)
+      const lbActions = page.locator(".lb-actions");
+      assert.equal(await lbActions.getByRole("button", { name: "复制路径", exact: true }).count(), 1);
+      assert.equal(await lbActions.getByRole("link", { name: "下载原图", exact: true }).count(), 1);
+      assert.equal(await lbActions.getByRole("button", { name: "关闭预览", exact: true }).count(), 1);
+      assert.equal(await lbActions.getByRole("tab", { name: "并排对比" }).count(), 0);
+      assert.equal(await lbActions.getByRole("tab", { name: "卷帘对比" }).count(), 0);
+      assert.equal(await lbActions.getByRole("button", { name: "棋盘格" }).count(), 0);
+
+      // Zoom up past 400% (max 800%) via button + verify GPU transform updates
       await page.locator(".lightbox-backdrop").getByRole("button", { name: "1:1", exact: true }).click();
       for (let i = 0; i < 8; i += 1) {
         await page.locator(".lightbox-backdrop").getByRole("button", { name: "放大", exact: true }).click();
@@ -234,18 +243,28 @@ try {
       const zoomVal = Number(zoomPctText.replace("%", ""));
       assert.ok(zoomVal >= 400 && zoomVal <= 800, zoomPctText);
 
-      // Side-by-side split compare
-      await page.getByRole("tab", { name: "并排对比" }).click();
-      await page.locator(".lb-split-grid .lb-split-pane").nth(1).waitFor();
-      assert.equal(await page.locator(".lb-split-grid .lb-split-pane").count(), 2);
-
-      // Curtain slider compare
-      await page.getByRole("tab", { name: "卷帘对比" }).click();
-      const slider = page.getByRole("slider", { name: "卷帘对比分割位置" });
-      await slider.waitFor();
-      await slider.focus();
-      await page.keyboard.press("ArrowLeft");
-      assert.equal(await slider.getAttribute("aria-valuenow"), "45");
+      // Fit button & non-passive wheel/pinch (ctrlKey: true) zoom
+      await page.locator(".lightbox-backdrop").getByRole("button", { name: "适应", exact: true }).click();
+      const beforeWheel = await page.locator(".lb-zoom-pct").textContent();
+      const prevented = await page.evaluate(() => {
+        const stage = document.querySelector(".lb-stage");
+        if (!stage) return false;
+        const rect = stage.getBoundingClientRect();
+        const ev = new WheelEvent("wheel", {
+          deltaY: -120,
+          ctrlKey: true,
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
+          bubbles: true,
+          cancelable: true,
+        });
+        stage.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      });
+      assert.equal(prevented, true, "Wheel/pinch event must be intercepted (defaultPrevented)");
+      await page.waitForTimeout(80);
+      const afterWheel = await page.locator(".lb-zoom-pct").textContent();
+      assert.notEqual(afterWheel, beforeWheel, "Wheel zoom must update zoom percentage");
 
       // Verify no native <select> in lightbox and close
       assert.equal(await page.locator(".lightbox-backdrop select").count(), 0);

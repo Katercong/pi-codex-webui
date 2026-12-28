@@ -416,6 +416,16 @@ try {
       assert.match(await page.locator(".slash-popover").innerText(), /\/swarm/);
       await textarea.fill("");
 
+      // 1b. Desktop 1440px default-closed right drawer (A3), opens on clicking "变更"
+      if (width === 1440) {
+        assert.equal(await page.locator("#app").getAttribute("data-drawer-open"), "false", "Right drawer must default closed on desktop");
+        await page.locator(".drawer-toggle-btn").click();
+        await page.waitForTimeout(220);
+        assert.equal(await page.locator("#app").getAttribute("data-drawer-open"), "true");
+        await page.locator(".drawer-toggle-btn").click();
+        await page.waitForTimeout(220);
+      }
+
       // 2. Sidebar footer .foot-actions holds exactly 2 buttons without clipping overflow
       if (width === 390 && (await btn("展开侧栏").isVisible())) await btn("展开侧栏").click();
       await page.waitForTimeout(220);
@@ -433,9 +443,21 @@ try {
       assert.equal(footerCheck.count, 2, "Sidebar footer should have exactly 2 buttons");
       assert.equal(footerCheck.clipped, false, "Sidebar footer buttons must not clip");
 
-      // 3. SystemCapsule -> SwarmSettingsModal guardrails config (and verify Feedback entry lives inside popover)
+      // 3. SystemCapsule -> WebUiUpdateModal check + SwarmSettingsModal guardrails config (and verify Feedback entry lives inside popover)
       await page.locator(".vps-capsule").click();
       assert.equal(await page.getByRole("button", { name: "反馈", exact: true }).count(), 1);
+      await page.getByRole("button", { name: "检查更新", exact: true }).click();
+      const updateDialog = page.getByRole("dialog", { name: "WebUI 更新" });
+      await updateDialog.waitFor();
+      assert.equal(await updateDialog.locator("select").count(), 0);
+      await updateDialog.getByRole("tab", { name: "6 小时", exact: true }).click();
+      await page.waitForTimeout(200);
+      const savedUpdateCfg = await (await fetch(`${server.url}/api/system/webui-update`)).json();
+      assert.equal(savedUpdateCfg.intervalHours, 6);
+      await updateDialog.getByRole("button", { name: "关闭", exact: true }).click();
+      await page.waitForTimeout(180);
+
+      await page.locator(".vps-capsule").click();
       await page.getByRole("button", { name: "护栏配置" }).click();
       const dialog = page.getByRole("dialog", { name: "多代理协同护栏" });
       await dialog.waitFor();

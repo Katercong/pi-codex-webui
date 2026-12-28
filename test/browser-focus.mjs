@@ -23,6 +23,9 @@ try {
       await p.goto(base.origin);
       const opener = p.getByRole("button", { name: label }).first();
       await opener.click();
+      if (label === "新建会话") {
+        await p.getByRole("button", { name: "手动输入路径", exact: true }).click();
+      }
       if (label === "模型管理") {
         await p.locator('.ov-provider-actions [title="编辑"]').first().click();
         await p.locator('[aria-label^="编辑模型"]').first().click();

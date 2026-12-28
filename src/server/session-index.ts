@@ -484,13 +484,25 @@ export class SessionIndex {
     this.db
       .prepare(
         `
-        INSERT INTO workspaces (path, name, last_updated_at, created_at)
+        INSERT OR IGNORE INTO workspaces (path, name, last_updated_at, created_at)
         VALUES (?, ?, NULL, ?)
-        ON CONFLICT(path) DO UPDATE SET name = excluded.name
       `,
       )
       .run(normalized, name, nowIso);
+    return this.workspaceSummary(normalized, name);
+  }
 
+  renameWorkspace(dirPath: string, name: string): WorkspaceSummary | null {
+    const normalized = normalizeWorkspacePath(dirPath);
+    const alias = Array.from(name.replace(/[\x00-\x1f\x7f]/g, "").trim()).slice(0, 80).join("") ||
+      deriveWorkspaceName(normalized);
+    const result = this.db.prepare(
+      "UPDATE workspaces SET name = ? WHERE path = ? AND path NOT IN (SELECT path FROM hidden_workspaces)",
+    ).run(alias, normalized);
+    return result.changes ? this.workspaceSummary(normalized, alias) : null;
+  }
+
+  private workspaceSummary(normalized: string, name: string): WorkspaceSummary {
     const row = this.db
       .prepare(
         `

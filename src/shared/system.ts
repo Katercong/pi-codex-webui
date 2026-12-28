@@ -73,3 +73,47 @@ export interface ImageBudgetConfig {
 
 /** WebSocket / SSH 隧道连接状态。 */
 export type ConnectionState = "connected" | "reconnecting" | "disconnected";
+
+/** WebUI 本体更新状态。 */
+export type WebUiUpdateState =
+  | "idle"
+  | "checking"
+  | "upToDate"
+  | "updateAvailable"
+  | "updating"
+  | "restartRequired"
+  | "error";
+
+/** WebUI 自动检查间隔（小时）。 */
+export type WebUiUpdateIntervalHours = 6 | 12 | 24;
+
+/** WebUI 本体更新配置。 */
+export interface WebUiUpdateConfig {
+  checkEnabled: boolean;
+  autoApply: boolean;
+  intervalHours: WebUiUpdateIntervalHours;
+}
+
+/** WebUI 本体更新状态（GET /api/system/webui-update）。 */
+export interface WebUiUpdateStatus extends WebUiUpdateConfig {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+  assetName: string | null;
+  assetSha256: string | null;
+  publishedAt: string | null;
+  state: WebUiUpdateState;
+  canSelfUpdate: boolean;
+  selfUpdateMode: "systemd-release" | "manual";
+  lastCheckedAt: string | null;
+  lastUpdatedAt: string | null;
+  lastError: string | null;
+}
+
+/** WebUI 本体应用更新结果（POST /api/system/webui-update/apply）。 */
+export interface WebUiUpdateApplyResponse {
+  ok: boolean;
+  status: WebUiUpdateStatus;
+  message: string;
+}

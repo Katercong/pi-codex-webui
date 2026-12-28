@@ -6,7 +6,7 @@
 import type { ContextUsage, ImageAttachment, SessionSummary, ThinkingLevel } from "./session.js";
 import type { TaskPlanSnapshot } from "./plan.js";
 import type { SwarmSessionSnapshot } from "./swarm.js";
-import type { ApiError, ConnectionState, SystemMetrics, WorkerStatus } from "./system.js";
+import type { ApiError, ConnectionState, SystemMetrics, WebUiUpdateConfig, WorkerStatus } from "./system.js";
 
 /* -------------------------------------------------------------------------- */
 /* 客户端 -> 服务端（SPEC §8.4）                                                */
@@ -392,6 +392,28 @@ export interface CreateWorkspaceRequest {
   create?: boolean;
   path: string;
 }
+
+/** `POST /api/workspaces/rename` 请求体。 */
+export interface RenameWorkspaceRequest {
+  path: string;
+  name: string;
+}
+
+/** `POST /api/workspaces/mkdir` 请求体。 */
+export interface MkdirWorkspaceRequest {
+  parentPath: string;
+  name: string;
+}
+
+/** `POST /api/workspaces/mkdir` 返回。 */
+export interface MkdirWorkspaceResponse {
+  path: string;
+  parent: string;
+  name: string;
+}
+
+/** `POST /api/system/webui-update` 请求体。 */
+export type WebUiUpdateConfigUpdateRequest = Partial<WebUiUpdateConfig>;
 
 /** `POST /api/sessions` 请求体（登记草稿，懒启动）。 */
 export interface CreateSessionRequest {

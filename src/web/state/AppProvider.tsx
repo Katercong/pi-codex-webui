@@ -232,6 +232,7 @@ export interface AppState {
   deleteSession: (sessionId: string) => Promise<void>;
   removeWorkspace: (path: string) => Promise<void>;
   addWorkspace: (path: string) => Promise<string>;
+  renameWorkspace: (path: string, name: string) => Promise<boolean>;
 
   /* 消息与流式状态 */
   messages: ChatMessage[];
@@ -516,9 +517,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window === "undefined" ? true : window.innerWidth > 960,
   );
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(() =>
-    typeof window === "undefined" ? true : window.innerWidth > 1180,
-  );
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [drawerWidth, setDrawerWidthState] = useState(488);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("changes");
   const [diffMode, setDiffMode] = useState<DiffMode>("unified");
@@ -1881,6 +1880,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [transport, sessions, activeSessionId, pushToast],
   );
 
+  const renameWorkspace = useCallback(
+    async (path: string, name: string) => {
+      if (!transport) return false;
+      try {
+        const updated = await transport.renameWorkspace(path, name);
+        setWorkspaces((prev) => prev.map((ws) => (ws.path === updated.path ? updated : ws)));
+        pushToast(name.trim() ? "已重命名工作区" : "已恢复默认名称");
+        return true;
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "重命名工作区失败", "err");
+        return false;
+      }
+    },
+    [transport, pushToast],
+  );
+
   const removeWorkspace = useCallback(
     async (path: string) => {
       if (!transport?.manage) throw Error("未连接");
@@ -2565,6 +2580,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deleteSession,
       addWorkspace,
       removeWorkspace,
+      renameWorkspace,
 
       isLiveReveal,
       messages: previousId.current === activeSessionId ? messages : [],
@@ -2677,6 +2693,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deleteSession,
       addWorkspace,
       removeWorkspace,
+      renameWorkspace,
       messages,
       setMessages,
       patchStreamingMessage,

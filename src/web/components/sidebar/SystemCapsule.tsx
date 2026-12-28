@@ -2,7 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { ImageBudgetMb, MemoryTier, WebSearchProvider, WorkerSummary, WorkerStatus } from "@shared/index";
+import type {
+  ImageBudgetMb,
+  MemoryTier,
+  WebSearchProvider,
+  WebUiUpdateStatus,
+  WorkerSummary,
+  WorkerStatus,
+} from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
 import { IconClose } from "../ui/Icons";
@@ -61,18 +68,35 @@ export interface SystemCapsuleProps {
   onOpenWebSearch?: () => void;
   onOpenSwarmSettings?: () => void;
   onOpenFeedback?: () => void;
+  onOpenWebUiUpdate?: () => void;
 }
 
 export function SystemCapsule({
   onOpenWebSearch,
   onOpenSwarmSettings,
   onOpenFeedback,
+  onOpenWebUiUpdate,
 }: SystemCapsuleProps = {}) {
-  const { metrics, setTier, transport, pushToast, activeSessionId, selectSession } = useApp();
+  const { metrics, health, setTier, transport, pushToast, activeSessionId, selectSession } = useApp();
   const [open, setOpen] = useState(false);
   const [imageBudgetMb, setImageBudgetMb] = useState<ImageBudgetMb>(4);
   const [searchProvider, setSearchProvider] = useState<WebSearchProvider>("auto");
+  const [updateStatus, setUpdateStatus] = useState<WebUiUpdateStatus | null>(null);
   const anchorRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!transport) return;
+    let active = true;
+    void transport
+      .getWebUiUpdateStatus()
+      .then((next) => {
+        if (active) setUpdateStatus(next);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [transport]);
 
   useEffect(() => {
     if (!open || !transport) return;
@@ -87,6 +111,12 @@ export function SystemCapsule({
       .getWebSearchConfig()
       .then((cfg) => {
         if (active) setSearchProvider(cfg.provider);
+      })
+      .catch(() => {});
+    void transport
+      .getWebUiUpdateStatus()
+      .then((next) => {
+        if (active) setUpdateStatus(next);
       })
       .catch(() => {});
     return () => {
@@ -160,6 +190,9 @@ export function SystemCapsule({
             内存 {formatMemory(usedBytes)} / {formatMemory(totalBytes)}
           </span>
           <span className="vps-capsule-sub tnum">
+            {updateStatus?.updateAvailable && (
+              <span className="vps-update-dot" aria-label="有新版本可用" />
+            )}
             {activeCount}/{maxWorkers} 进程
           </span>
         </span>
@@ -247,6 +280,31 @@ export function SystemCapsule({
                 }}
               >
                 护栏配置
+              </button>
+            </div>
+          )}
+          {onOpenWebUiUpdate && (
+            <div className="kv-row">
+              <span>
+                WebUI{" "}
+                <span className="mono tnum">
+                  v{updateStatus?.currentVersion ?? health?.version ?? "0.14.0"}
+                </span>
+                {updateStatus?.updateAvailable && (
+                  <span className="ov-badge warn" style={{ marginLeft: 6 }}>
+                    有新版
+                  </span>
+                )}
+              </span>
+              <button
+                className="text-btn"
+                type="button"
+                onClick={() => {
+                  close();
+                  onOpenWebUiUpdate();
+                }}
+              >
+                检查更新
               </button>
             </div>
           )}

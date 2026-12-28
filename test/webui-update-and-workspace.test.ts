@@ -1,0 +1,205 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import { test, type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { WorkerPool } from "../src/server/worker-pool.js";
+import { SessionIndex } from "../src/server/session-index.js";
+import { createWebUiServer } from "../src/server/server.js";
+import { compareSemver, WebUiUpdateService } from "../src/server/webui-update-service.js";
+
+async function fixture(t: TestContext) {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "webui-update-")));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+const currentVersion = "0.13.1";
+const download = "https://github.com/example/update.tgz";
+const published = "2026-12-28T00:00:00Z";
+function mockFetch(bytes = Buffer.from("archive"), digest = createHash("sha256").update(bytes).digest("hex")): typeof fetch {
+  return async (input, init) => {
+    if (String(input) === download) {
+      assert.equal(init?.redirect, "manual");
+      return new Response(new Uint8Array(bytes));
+    }
+    assert.equal(String(input), "https://api.github.com/repos/Katercong/pi-codex-webui/releases/latest");
+    assert.equal(new Headers(init?.headers).get("User-Agent"), "pi-codex-webui/" + currentVersion);
+    return Response.json({ tag_name: "v0.14.0", html_url: "https://github.com/example", published_at: published,
+      assets: [{ name: "other.zip" }, { name: "update.tgz", browser_download_url: download, digest: "sha256:" + digest }] });
+  };
+}
+
+test("workspace aliases survive registration and session drafts", async t => {
+  const cwd = await fixture(t);
+  const index = new SessionIndex(cwd);
+  try {
+    index.registerWorkspace(cwd);
+    assert.equal(index.renameWorkspace(cwd, "  项\x00目\x7f ")?.name, "项目");
+    assert.equal(index.registerWorkspace(cwd).name, "项目");
+    await index.createSessionDraft({ cwd });
+    assert.equal(index.listWorkspaces()[0].name, "项目");
+    const reset = index.renameWorkspace(cwd, "  ");
+    assert.equal(reset?.name, path.basename(cwd));
+    assert.equal(reset?.sessionCount, 1);
+    index.hideWorkspace(cwd);
+    assert.equal(index.renameWorkspace(cwd, "隐藏"), null);
+  } finally {
+    index.close();
+  }
+});
+
+test("strict numeric versions and prereleases", () => {
+  for (const [a, b] of [["v1.10.0", "1.9.99"], ["1.0.0", "1.0.0-rc.1"], ["1.0.0-rc.10", "1.0.0-rc.2"],
+    ["9007199254740993.0.0", "9007199254740992.0.0"]]) {
+    assert.equal(compareSemver(a, b), 1);
+    assert.equal(compareSemver(b, a), -1);
+  }
+  for (const invalid of ["v9", "01.0.0", "9.0.0/evil", "9.0.0-01"]) assert.equal(compareSemver(invalid, "1.0.0"), 0);
+});
+
+test("release metadata, manual mode and corrupt config protection", async t => {
+  const agentDir = await fixture(t);
+  const service = new WebUiUpdateService({ agentDir, currentVersion, fetchImpl: mockFetch() });
+  const checking = service.checkForUpdates();
+  assert.equal((await service.getStatus()).state, "checking");
+  const result = await checking;
+  assert.equal(result.latestVersion, "0.14.0");
+  assert.equal(result.assetName, "update.tgz");
+  assert.equal(result.publishedAt, published);
+  assert.equal(result.state, "updateAvailable");
+  assert.equal(result.releaseUrl, "https://github.com/example");
+  assert.match(result.assetSha256!, /^[a-f0-9]{64}$/);
+  await assert.rejects(service.applyUpdate(), { statusCode: 400 });
+  const file = path.join(agentDir, "webui-self-update.json");
+  assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  await fs.writeFile(file, "{");
+  await assert.rejects(service.updateConfig({ autoApply: true }));
+  await assert.rejects(service.checkForUpdates());
+  assert.equal(await fs.readFile(file, "utf8"), "{");
+});
+
+test("workspace and update HTTP routes enforce validation, confirmation and busy checks", async t => {
+  const agentDir = await fixture(t);
+  let busy = true, applied = 0;
+  const workerPool = new WorkerPool();
+  const metrics = workerPool.getSystemMetrics.bind(workerPool);
+  workerPool.getSystemMetrics = () => ({
+    ...metrics(),
+    workers: busy ? [{ sessionId: "busy", cwd: agentDir, title: "test", status: "running",
+      lastActiveAt: new Date().toISOString(), idleSec: 0, rssBytes: null, pendingUiCount: 0 }] : [],
+  });
+  const server = await createWebUiServer({ agentDir, workerPool, port: 0, version: currentVersion,
+    webUiUpdateOptions: { fetchImpl: mockFetch(), applyImpl: () => { applied++; } } });
+  t.after(() => server.close());
+  const post = (route: string, body: object, confirm = false) => fetch(new URL("/api/" + route, server.url), {
+    method: "POST", body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json", ...(confirm ? { "X-Webui-Action": "confirm" } : {}) },
+  });
+  const mkdir = (name: string) => post("workspaces/mkdir", { parentPath: agentDir, name });
+  for (const name of ["../a", "a/b", ".", "", "a:b", "..", "a\\b", "x\n", "a".repeat(121)]) {
+    assert.equal((await mkdir(name)).status, 400, name);
+  }
+  const made = await mkdir(" demo ");
+  assert.equal(made.status, 201);
+  const dir = path.join(agentDir, "demo");
+  assert.deepEqual(await made.json(), { path: dir, parent: agentDir, name: "demo" });
+  assert.equal((await mkdir("demo")).status, 409);
+  await fs.symlink(dir, path.join(agentDir, "link"));
+  assert.equal((await mkdir("link")).status, 403);
+  const rename = () => post("workspaces/rename", { path: dir, name: "别名" });
+  assert.equal((await rename()).status, 404);
+  assert.equal((await post("workspaces", { path: dir })).status, 201);
+  const renamed = await rename();
+  assert.equal(renamed.status, 200);
+  assert.equal((await renamed.json() as { name: string }).name, "别名");
+  const base = "system/webui-update";
+  assert.equal((await fetch(new URL("/api/" + base, server.url))).status, 200);
+  assert.equal((await post(base, { autoApply: true })).status, 400);
+  assert.equal((await post(base, { autoApply: true }, true)).status, 200);
+  assert.equal((await post(base + "/check", {})).status, 200);
+  assert.equal((await post(base + "/apply", {})).status, 400);
+  assert.equal((await post(base + "/apply", {}, true)).status, 409);
+  busy = false;
+  assert.equal((await post(base + "/apply", {}, true)).status, 200);
+  assert.equal(applied, 1);
+});
+
+test("managed installation validates digest, backs up unit and defers a busy restart", async t => {
+  const agentDir = await fixture(t);
+  const releasesRootDir = path.join(agentDir, "releases");
+  const rollbackRootDir = path.join(agentDir, "rollback");
+  const dropInPath = path.join(agentDir, "90-release.conf");
+  const script = "bin/pi-codex-webui.mjs";
+  const entryScriptPath = path.join(releasesRootDir, "old", script);
+  const unit = "[Service]\nUMask=0077\nExecStart=/usr/bin/node " + entryScriptPath + " --host localhost --port 5174 --no-open\n";
+  await fs.writeFile(dropInPath, unit);
+  await fs.mkdir(path.join(agentDir, "package/bin"), { recursive: true });
+  await fs.mkdir(path.join(agentDir, "package/dist/src/server"), { recursive: true });
+  await fs.mkdir(path.join(agentDir, "package/dist/web"), { recursive: true });
+  await fs.writeFile(path.join(agentDir, "package", script), "// fixture");
+  await fs.writeFile(path.join(agentDir, "package/dist/index.js"), "// fixture");
+  await fs.writeFile(path.join(agentDir, "package/dist/src/server/server.js"), "// fixture");
+  await fs.writeFile(path.join(agentDir, "package/dist/web/index.html"), "<!doctype html>");
+  await fs.writeFile(path.join(agentDir, "package/package.json"), JSON.stringify({ version: "0.14.0" }));
+  const bytes = execFileSync("tar", ["-czf", "-", "-C", agentDir, "package"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  let busy = false, restarted = false;
+  const options = { agentDir, currentVersion, releasesRootDir, rollbackRootDir, entryScriptPath, dropInPath,
+    canApplyNow: () => !busy, restartImpl: () => { restarted = true; } };
+  const redirected = new WebUiUpdateService({ ...options, fetchImpl: async (url, init) =>
+    String(url) === download ? Response.redirect("https://github.com.invalid/archive", 302) : mockFetch()(url, init) });
+  await assert.rejects(redirected.applyUpdate(), /不受信任/);
+  const bad = new WebUiUpdateService({ ...options, fetchImpl: mockFetch(bytes, "0".repeat(64)) });
+  await bad.checkForUpdates();
+  await assert.rejects(bad.applyUpdate(), /SHA256/);
+  assert.equal(await fs.readFile(dropInPath, "utf8"), unit);
+  const service = new WebUiUpdateService({ ...options, fetchImpl: mockFetch(bytes) });
+  await service.checkForUpdates();
+  const applying = service.applyUpdate();
+  await assert.rejects(service.applyUpdate(), { statusCode: 409 });
+  const result = await applying;
+  busy = true;
+  assert.equal(result.status.state, "restartRequired");
+  assert.ok(result.status.lastUpdatedAt);
+  assert.equal(await fs.readFile(dropInPath, "utf8"), unit.replace("/old/", "/v0.14.0/"));
+  const [backup] = await fs.readdir(rollbackRootDir);
+  assert.equal(await fs.readFile(path.join(rollbackRootDir, backup, "90-release.conf"), "utf8"), unit);
+  await delay(480);
+  assert.equal(restarted, false);
+  // Once workers become idle, subsequent tick retries the deferred restart
+  busy = false;
+  await service.tick();
+  assert.equal(restarted, true);
+  // Reject expectedVersion mismatch
+  const mismatchSvc = new WebUiUpdateService({ ...options, fetchImpl: mockFetch(bytes) });
+  await mismatchSvc.checkForUpdates();
+  await assert.rejects(mismatchSvc.applyUpdate("9.9.9"), { statusCode: 409 });
+});
+
+test("periodic checks honor settings, elapsed interval and automatic installation", async t => {
+  const agentDir = await fixture(t);
+  let checked = 0, applied = 0;
+  const service = new WebUiUpdateService({ agentDir, currentVersion,
+    fetchImpl: async (...args) => { checked++; return mockFetch()(...args); },
+    applyImpl: () => { applied++; },
+  });
+  t.after(() => service.close());
+  await service.updateConfig({ checkEnabled: false, autoApply: true });
+  await service.tick();
+  assert.equal(checked, 0);
+  await service.updateConfig({ checkEnabled: true, autoApply: false });
+  await service.tick();
+  await service.tick();
+  assert.equal(checked, 1);
+  assert.equal(applied, 0);
+  await service.updateConfig({ autoApply: true });
+  const file = path.join(agentDir, "webui-self-update.json");
+  const previous = JSON.parse(await fs.readFile(file, "utf8"));
+  await fs.writeFile(file, JSON.stringify({ ...previous, lastCheckedAt: new Date(0).toISOString() }));
+  await service.tick();
+  assert.equal(checked, 2);
+  assert.equal(applied, 1);
+});

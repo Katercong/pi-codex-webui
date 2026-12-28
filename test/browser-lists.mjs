@@ -135,11 +135,42 @@ try {
     assert.equal(await p.getByText("Extra", { exact: true }).count(), 0);
     assert.ok(extraRemoved);
     assert.equal(await p.locator(".attachment-thumb").count(), 1);
-    await btn("浏览目录").click();
-    await btn(cwd.split("/").at(-1)).click();
-    await btn("选择此目录").click();
-    assert.equal(await p.getByLabel("自定义工作区目录").inputValue(), cwd);
+    // Explorer is embedded directly inside NewSessionModal; test mkdir inline and manual toggle
+    await p.locator(".ov-explorer").waitFor();
+    await btn("新建文件夹").click();
+    await p.getByLabel("新文件夹名称").fill("qa-sub-dir");
+    await p.getByLabel("新文件夹名称").press("Enter");
+    await p.waitForTimeout(250);
+    await p.getByText("手动输入路径", { exact: true }).click();
+    await p.getByLabel("自定义工作区目录").waitFor();
     await p.keyboard.press("Escape");
+    if (width === 1440) {
+      // Verify workspace rename alias & >3 recent session cap
+      const firstWs = p.locator(".ws-group").first();
+      const origName = (await firstWs.locator(".ws-name").innerText()).trim();
+      await firstWs.getByRole("button", { name: "重命名工作区" }).click();
+      const renameInput = firstWs.getByLabel("重命名工作区输入");
+      await renameInput.fill("别名项目");
+      await renameInput.press("Enter");
+      await p.waitForTimeout(250);
+      assert.equal((await firstWs.locator(".ws-name").innerText()).trim(), "别名项目");
+      // Reset back to default folder name
+      await firstWs.getByRole("button", { name: "重命名工作区" }).click();
+      await firstWs.getByLabel("重命名工作区输入").fill("");
+      await firstWs.getByLabel("重命名工作区输入").press("Enter");
+      await p.waitForTimeout(250);
+      assert.equal((await firstWs.locator(".ws-name").innerText()).trim(), origName);
+
+      // Verify cap at 3 recent sessions + expand/collapse
+      const visibleBefore = await firstWs.locator(".thread-row").count();
+      const expandBtn = firstWs.locator(".ws-more-btn", { hasText: /展开全部/ });
+      if ((await expandBtn.count()) > 0) {
+        assert.ok(visibleBefore <= 4, `expected <= 4 (3 recent + active), got ${visibleBefore}`);
+        await expandBtn.click();
+        await firstWs.getByRole("button", { name: "收起至最近 3 条" }).waitFor();
+        await firstWs.getByRole("button", { name: "收起至最近 3 条" }).click();
+      }
+    }
     if (width === 1440) {
       await p.keyboard.press("Control+k");
       const field = p.getByLabel("搜索会话", { exact: true }).filter({ visible: true }).last();

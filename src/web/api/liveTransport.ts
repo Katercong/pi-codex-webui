@@ -32,8 +32,12 @@ import type {
   ImageBudgetConfig,
   ImageBudgetMb,
   MaskedWebSearchConfig,
+  MkdirWorkspaceResponse,
   WebSearchConfigUpdateRequest,
   WebSearchTestResponse,
+  WebUiUpdateApplyResponse,
+  WebUiUpdateConfigUpdateRequest,
+  WebUiUpdateStatus,
   PanelDescriptor,
   PanelMcpResourceResponse,
   PanelMcpToolCallRequest,
@@ -342,6 +346,20 @@ export class LiveTransport implements CodexTransport {
     return this.request<WorkspaceSummary>("/api/workspaces", {
       method: "POST",
       body: JSON.stringify(body),
+    });
+  }
+
+  renameWorkspace(path: string, name: string): Promise<WorkspaceSummary> {
+    return this.request<WorkspaceSummary>("/api/workspaces/rename", {
+      method: "POST",
+      body: JSON.stringify({ path, name }),
+    });
+  }
+
+  mkdirWorkspace(parentPath: string, name: string): Promise<MkdirWorkspaceResponse> {
+    return this.request<MkdirWorkspaceResponse>("/api/workspaces/mkdir", {
+      method: "POST",
+      body: JSON.stringify({ parentPath, name }),
     });
   }
 
@@ -785,6 +803,34 @@ export class LiveTransport implements CodexTransport {
       `/api/sessions/${encodeURIComponent(sessionId)}/swarm/agents/${encodeURIComponent(agentId)}/abort`,
       { method: "POST" },
     );
+  }
+
+  /* ------------------------------ WebUI 本体更新 ------------------------------ */
+
+  getWebUiUpdateStatus(): Promise<WebUiUpdateStatus> {
+    return this.request<WebUiUpdateStatus>("/api/system/webui-update");
+  }
+
+  setWebUiUpdateConfig(body: WebUiUpdateConfigUpdateRequest): Promise<WebUiUpdateStatus> {
+    return this.request<WebUiUpdateStatus>("/api/system/webui-update", {
+      method: "POST",
+      headers: body.autoApply === true ? { "X-Webui-Action": "confirm" } : undefined,
+      body: JSON.stringify(body),
+    });
+  }
+
+  checkWebUiUpdate(): Promise<WebUiUpdateStatus> {
+    return this.request<WebUiUpdateStatus>("/api/system/webui-update/check", {
+      method: "POST",
+    });
+  }
+
+  applyWebUiUpdate(expectedVersion?: string): Promise<WebUiUpdateApplyResponse> {
+    return this.request<WebUiUpdateApplyResponse>("/api/system/webui-update/apply", {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify(expectedVersion ? { expectedVersion } : {}),
+    });
   }
 }
 

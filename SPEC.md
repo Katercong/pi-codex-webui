@@ -720,3 +720,28 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - `resolveRowSwarms` 按对话轮次拆分并隔离 `SwarmSessionSnapshot`（基于工具结果快照差集、显式 `agentId`/`agentIds` 与时间戳过滤，后端 `state.json` 仍保留全量记录以支持跨轮 `send` 与 worktree 合并）；仅渲染本轮新建/唤醒的子代理与本轮新增/变更的任务板项。
   - 每轮渲染独立内联 `SwarmCard`（不吸顶、无额外 `[role="timer"]`），已完成的历史轮次卡片默认折叠（`defaultOpen: false`），当前最新轮或仍含运行中代理的轮次默认展开；点击子代理行在卡片内原地手风琴展开完整详情（任务简报、思考过程、可折叠工具调用、汇报与隔离区变更），不再提供右侧抽屉「子代理」标签页。
   - `refreshActiveHistory` 合并 `swarm` 快照时始终按更高 `revision` 选新，避免延迟回包覆盖实时快照或遗漏 `wait: false` 后台完成状态。
+
+### WebUI 本体自更新、工作区管理升级与灯箱交互（v0.14.0）
+
+- **共享契约（`src/shared/system.ts`、`src/shared/protocol.ts`）**：
+  - `WebUiUpdateState`: `"idle" | "checking" | "upToDate" | "updateAvailable" | "updating" | "restartRequired" | "error"`；`WebUiUpdateIntervalHours`: `6 | 12 | 24`。
+  - `WebUiUpdateConfig`: `{ checkEnabled, autoApply, intervalHours }`；`WebUiUpdateConfigUpdateRequest = Partial<WebUiUpdateConfig>`。
+  - `WebUiUpdateStatus`: 扩展 `WebUiUpdateConfig`，含 `currentVersion`、`latestVersion`、`updateAvailable`、`releaseUrl`、`assetName`、`assetSha256`、`publishedAt`、`state`、`canSelfUpdate`、`selfUpdateMode: "systemd-release" | "manual"`、`lastCheckedAt`、`lastUpdatedAt`、`lastError`。
+  - `WebUiUpdateApplyResponse`: `{ ok, status, message }`。
+  - `RenameWorkspaceRequest`: `{ path, name }`；`MkdirWorkspaceRequest`: `{ parentPath, name }`；`MkdirWorkspaceResponse`: `{ path, parent, name }`。
+- **WebUI 本体更新服务与路由（`src/server/webui-update-service.ts`、`src/server/server.ts`）**：
+  - 配置文件 `<agentDir>/webui-self-update.json`（原子写 `0o600`，损坏 JSON 拒写，默认 `{ checkEnabled: true, autoApply: false, intervalHours: 12 }`）。
+  - `GET /api/system/webui-update`：返回 `WebUiUpdateStatus`。
+  - `POST /api/system/webui-update`：更新检查/自动更新设置（开启 `autoApply: true` 须携带 `X-Webui-Action: confirm`）。
+  - `POST /api/system/webui-update/check`：请求 GitHub Releases 最新版（`10s` 超时）并返回最新状态。
+  - `POST /api/system/webui-update/apply`：须携带 `X-Webui-Action: confirm`，支持 `{ expectedVersion? }`（版本漂移返回 `409`）；仅在托管 `systemd --user` 独立版本目录布局（`canSelfUpdate: true`）且所有 Worker 均 `idle` 无 `pendingUiCount` 时执行（否则返回 `400` / `409`）。
+  - 安全约束：下载仅限 HTTPS 白名单域名（逐跳重定向校验）、`20 MB` 流式上限、强制存在且匹配 SHA256 digest、拒绝路径穿越与链接/特殊文件、切换前校验 `bin/pi-codex-webui.mjs` / `dist/index.js` / `dist/src/server/server.js` / `dist/web/index.html` / `package.json` 及版本号一致并拦截已存在目标目录、原子备份并更新 `90-release.conf`、延迟重启前二次复核空闲并在忙碌时由周期 `tick()` 自动重试。后台更新定时器尊重 `enableAutoUpdateTimer`。
+- **工作区扩展接口（`src/server/session-index.ts`、`src/server/server.ts`）**：
+  - `registerWorkspace` 采用 `INSERT OR IGNORE`，不覆写用户已自定义的显示别名。
+  - `POST /api/workspaces/rename`：仅更新 SQLite 显示别名（上限 `80` 字符，留空恢复原目录名，不改动磁盘路径与既有会话）；不存在或已隐藏返回 `404`。
+  - `POST /api/workspaces/mkdir`：校验单段安全目录名（禁 `/`、`\`、`..`、`.`、控制字符及 `<>:"|?*`，长度 `<= 120`）、`realpath` 父目录校验、拒绝符号链接（`403`）、重名返回 `409`，成功返回 `201`。
+- **前端体验行为**：
+  - 桌面端右侧抽屉默认收起（`drawerOpen = false`），按需通过顶栏「变更 (N)」或文件/面板入口展开。
+  - 工作区分组支持行内显示别名重命名，并默认仅显示最近 `3` 条会话（支持「展开全部 (N)」/「收起至最近 3 条」，搜索态全显并保留当前激活会话）。
+  - 新建会话弹窗内嵌类资源管理器面板（面包屑 + 行内「新建文件夹」回车创建并进入 + 一步「在此目录新建会话」），手动输入收进折叠项。
+  - 图片灯箱顶栏精简为「复制路径」「下载原图」「关闭」，缩放平移基于 GPU `transform`、非被动 `wheel` 与 Safari `gesture*` 接管（不触发原生浏览器缩放）、光标/双指中点缩放及预览升原图零跳变。

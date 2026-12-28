@@ -17,6 +17,7 @@ import {
   SwarmSettingsModal,
   ToastContainer,
   WebSearchSettingsModal,
+  WebUiUpdateModal,
   WorkerLimitModal,
 } from "./components/overlays";
 
@@ -43,6 +44,7 @@ function Workbench() {
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [webSearchOpen, setWebSearchOpen] = useState(false);
   const [swarmSettingsOpen, setSwarmSettingsOpen] = useState(false);
+  const [webUiUpdateOpen, setWebUiUpdateOpen] = useState(false);
   const [workerLimitOpen, setWorkerLimitOpen] = useState(false);
   useEffect(() => {
     const show = () => setWorkerLimitOpen(true);
@@ -113,6 +115,10 @@ function Workbench() {
         setSwarmSettingsOpen(false);
         return;
       }
+      if (webUiUpdateOpen) {
+        setWebUiUpdateOpen(false);
+        return;
+      }
       if (feedbackOpen) {
         setFeedbackOpen(false);
         return;
@@ -159,6 +165,7 @@ function Workbench() {
     setSidebarOpen,
     sidebarOpen,
     swarmSettingsOpen,
+    webUiUpdateOpen,
     webSearchOpen,
     workerLimitOpen,
   ]);
@@ -178,6 +185,7 @@ function Workbench() {
             onOpenFeedback={() => setFeedbackOpen(true)}
             onOpenWebSearch={() => setWebSearchOpen(true)}
             onOpenSwarmSettings={() => setSwarmSettingsOpen(true)}
+            onOpenWebUiUpdate={() => setWebUiUpdateOpen(true)}
           />
         }
         drawer={<ReviewDrawer />}
@@ -208,6 +216,7 @@ function Workbench() {
       <FeedbackModal open={feedbackOpen} onClose={() => setFeedbackOpen(false)} />
       <WebSearchSettingsModal open={webSearchOpen} onClose={() => setWebSearchOpen(false)} />
       <SwarmSettingsModal open={swarmSettingsOpen} onClose={() => setSwarmSettingsOpen(false)} />
+      <WebUiUpdateModal open={webUiUpdateOpen} onClose={() => setWebUiUpdateOpen(false)} />
       <ExtensionUiModal open={extUiOpen} request={activeExtUiRequest} onClose={closeExtUi} />
       <WorkerLimitModal open={workerLimitOpen} onClose={() => setWorkerLimitOpen(false)} />
       <Lightbox />

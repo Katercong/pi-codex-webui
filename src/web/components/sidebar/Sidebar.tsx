@@ -21,6 +21,7 @@ export interface SidebarProps {
   onOpenFeedback?: () => void;
   onOpenWebSearch?: () => void;
   onOpenSwarmSettings?: () => void;
+  onOpenWebUiUpdate?: () => void;
 }
 
 /**
@@ -36,6 +37,7 @@ export function Sidebar({
   onOpenFeedback,
   onOpenWebSearch,
   onOpenSwarmSettings,
+  onOpenWebUiUpdate,
 }: SidebarProps = {}) {
   const {
     sidebarOpen,
@@ -227,6 +229,7 @@ export function Sidebar({
                 lastUpdatedAt: null,
               }}
               sessions={group.sessions}
+              isSearching={Boolean(query)}
               collapsed={Boolean(collapsedMap[group.path]) && !query}
               onSelected={
                 searchOpen
@@ -251,6 +254,7 @@ export function Sidebar({
           onOpenWebSearch={onOpenWebSearch}
           onOpenSwarmSettings={onOpenSwarmSettings}
           onOpenFeedback={onOpenFeedback}
+          onOpenWebUiUpdate={onOpenWebUiUpdate}
         />
         <div className="foot-actions">
           <button className="text-btn" type="button" title="切换浅色或深色外观" onClick={toggleTheme}>

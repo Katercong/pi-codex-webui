@@ -1,4 +1,4 @@
-# v0.13.1 开发交接
+# v0.14.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -10,9 +10,24 @@
 
 ## 发布验收
 
-运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览与灯箱 A/B 对比、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
+运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **WebUI 本体自更新、工作区体验全面升级、右侧抽屉默认收起与 GPU 平滑图片灯箱（v0.14.0）**：
+  - **协作规范（`AGENTS.md` §1.1）**：新增「长任务与多模块需求先对齐边界再开工」规则，多模块改造或新交互设计先完成只读调研并发起精简结构化提问。
+  - **WebUI 本体检查更新与自动更新**（后端由 Codex CLI 实现并交叉互审）：
+    - 共享契约（`src/shared/system.ts`、`protocol.ts`）：新增 `WebUiUpdateState`、`WebUiUpdateIntervalHours`、`WebUiUpdateConfig`、`WebUiUpdateStatus`、`WebUiUpdateApplyResponse`、`WebUiUpdateConfigUpdateRequest`。
+    - 服务与路由（`src/server/webui-update-service.ts`、`server.ts`）：查询 GitHub Releases 最新版（`0o600` 原子配置 `<agentDir>/webui-self-update.json`，损坏拒写）；探测 `systemd --user` 独立版本目录布局（`canSelfUpdate` / `selfUpdateMode`）；提供 `GET/POST /api/system/webui-update`、`POST /api/system/webui-update/check`、`POST /api/system/webui-update/apply`（需 `X-Webui-Action: confirm` 并绑定 `expectedVersion`）；强制 HTTPS 白名单域名（逐跳重定向校验）、`20 MB` 流式上限、强制 SHA256 digest 校验、拒绝路径穿越与链接、完整发布包文件与版本号校验、回滚备份及空闲延迟自动重启重试。周期定时器尊重 `enableAutoUpdateTimer`。
+    - 前端弹窗（`WebUiUpdateModal.tsx`、`SystemCapsule.tsx`、`Sidebar.tsx`、`App.tsx`）：系统胶囊浮层展示当前版本与新版提醒点，点击「检查更新」打开弹窗支持手动检查、立即更新、查看发布页与自动更新设置（零原生 `<select>`）。
+  - **工作区别名重命名、最近 3 条会话折叠与内嵌资源管理器**：
+    - `SessionIndex.registerWorkspace` 改为 `INSERT OR IGNORE` 不覆写已自定义的显示别名；新增 `renameWorkspace`、`POST /api/workspaces/rename`、`POST /api/workspaces/mkdir`（单段安全目录名校验，防符号链接/穿越/重名）。
+    - `WorkspaceGroup.tsx` 支持行内重命名工作区别名（留空恢复默认目录名）及同项目默认展示最近 3 条对话（提供「展开全部 (N)」与「收起至最近 3 条」，搜索态全显并始终保留当前激活会话）。
+    - `NewSessionModal.tsx` 重构为内嵌类资源管理器面板（面包屑 + 行内「新建文件夹」回车即创建进入 + 一步「在此目录新建会话」），手动路径输入收进次级折叠项。
+  - **右侧抽屉默认收起**：`AppProvider.tsx` 将 `drawerOpen` 初始值改为 `false`，桌面端不再常驻展开，点击顶栏「变更 (N)」或文件/面板入口时按需展开。
+  - **图片灯箱精简与 GPU 平滑缩放重写（`Lightbox.tsx`、`drawer.css`）**：顶栏精简为「复制路径」「下载原图」「关闭」（移除对比模式与棋盘格）；废除 `width/height` CSS 过渡，改用 GPU `transform`、非被动 `wheel` 与 Safari `gesture*` 接管（彻底拦截触控板捏合与 `Ctrl+滚轮`）、光标/双指中点定点缩放、双击定点放大/复位、边界柔限平移，以及预览图升级原图时按自然尺寸比例无感换算零跳变。
+  - **Codex CLI 交叉互审闭环（2 项 P1 + 3 项 P2）**：强制无 SHA256 digest 拒绝安装；切换前校验完整发布包文件及版本号匹配并拦截目标目录已存在；延迟重启在 Worker 转为空闲后由周期 `tick()` 自动重试（防重入）；更新定时器复用 `shouldEnablePluginTimer`；手动更新请求绑定 `expectedVersion` 防竞态替换版本。
+  - **验证**：`pnpm typecheck`、`pnpm build`、**129/129** 单测（含新增 `test/webui-update-and-workspace.test.ts`）与全部 **12 组**隔离浏览器端到端回归（`swarm`、`plugins`、`plan`、`ask-web`、`panels`、`images`、`uploads`、`lists`、`focus`、`markdown`、`stream`、`mobile`）全部通过。
 
 - **Swarm 按轮次隔离、内联手风琴详情、移除右侧子代理栏与底栏整理（v0.13.1）**：
   - `src/web/components/chat/swarmModel.ts`：新增 `RowSwarmMount`、`swarmMountEqual` 与 `resolveRowSwarms`，强化 `swarmEqual` 逐项比较。前端基于各轮工具结果快照差集、显式 `agentId`/`agentIds` 引用及时间戳自动拆分归属，防止新一轮对话残留上一轮子代理或旧失败项；支持压缩后过滤、`wait: false` 后台终态回刷与 `swarm(action="models")` 去重；已完成的历史轮次卡片默认折叠（`defaultOpen: false`），当前最新轮或仍含运行中代理的轮次默认展开。

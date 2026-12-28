@@ -1567,6 +1567,51 @@
   flex-shrink: 0;
 }
 
+.ws-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.ws-rename-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 6px;
+}
+
+.ws-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-surface);
+  color: var(--ink-1);
+  font-family: inherit;
+  font-size: var(--text-ui);
+  outline: none;
+}
+
+.ws-rename-input:focus {
+  border-color: var(--status-running);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.ws-rename-btn {
+  opacity: 0.72;
+}
+
+.ws-header:hover .ws-rename-btn,
+.ws-rename-btn:focus-visible {
+  opacity: 1;
+}
+
 .ws-add {
   width: 24px;
   height: 24px;
@@ -1576,6 +1621,59 @@
   color: var(--ink-3);
   flex-shrink: 0;
   transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.ws-more-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ws-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  font-size: var(--text-num);
+  color: var(--ink-3);
+  text-align: left;
+  transition: background-color 130ms var(--ease-out), color 130ms var(--ease-out);
+}
+
+.ws-more-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--ink-1);
+}
+
+.ws-more-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.vps-update-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 99px;
+  background: var(--status-warn);
+  vertical-align: middle;
+}
+
+@media (pointer: coarse) {
+  .ws-add,
+  .ws-more-btn {
+    min-height: 36px;
+  }
+  .ws-add {
+    width: 32px;
+    height: 32px;
+  }
+  .ws-rename-btn {
+    opacity: 1;
+  }
 }
 
 .ws-add:hover {

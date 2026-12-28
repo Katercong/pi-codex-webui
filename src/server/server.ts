@@ -11,6 +11,8 @@ import { McpClientPool } from "./mcp-client.js";
 import { PanelsService } from "./panels-service.js";
 import { gzip } from "node:zlib";
 import crypto from "node:crypto";
+import { WebUiUpdateService, type WebUiUpdateOptions } from "./webui-update-service.js";
+import type { RenameWorkspaceRequest, MkdirWorkspaceRequest, MkdirWorkspaceResponse, WebUiUpdateConfigUpdateRequest } from "../shared/protocol.js";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import http from "node:http";
@@ -89,7 +91,7 @@ export function buildInteractiveWorkerArgs(extensionPaths?: string | string[]): 
   return args;
 }
 
-const DEFAULT_VERSION = "0.13.1";
+const DEFAULT_VERSION = "0.14.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -131,6 +133,7 @@ export interface WebUiServerOptions {
   piBin?: string;
   workerPool?: WorkerPool;
   version?: string;
+  webUiUpdateOptions?: Omit<WebUiUpdateOptions, "agentDir" | "currentVersion">;
   enableAutoUpdateTimer?: boolean;
   resourcesOptions?: ResourcesOptions;
 }
@@ -500,6 +503,11 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   const mcpPool = new McpClientPool({
     agentDir,
     getMemoryTier: () => workerPool.getSystemMetrics().memoryTier,
+  });
+  const updater = new WebUiUpdateService({
+    ...options.webUiUpdateOptions, agentDir, currentVersion: version,
+    canApplyNow: () => workerPool.getSystemMetrics().workers.every((w) => w.status === "idle" && !w.pendingUiCount) &&
+      (options.webUiUpdateOptions?.canApplyNow?.() ?? true),
   });
   const panelsService = new PanelsService(agentDir, pathGuard, resources, mcpPool);
   const wsHub = new WsHub();
@@ -1260,6 +1268,31 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
 
     /* ------------------------------ 工作区 ------------------------------ */
 
+    if (pathname === "/api/system/webui-update" && (method === "GET" || method === "POST")) {
+      if (method === "GET") {
+        sendJson(res, 200, await updater.getStatus());
+        return;
+      }
+      const body = await readJsonBody<WebUiUpdateConfigUpdateRequest>(req);
+      if (body.autoApply === true && req.headers["x-webui-action"] !== "confirm") {
+        throw new ServerApiError("BAD_REQUEST", "启用自动更新需要确认", 400);
+      }
+      sendJson(res, 200, await updater.updateConfig(body));
+      return;
+    }
+    if (method === "POST" && pathname === "/api/system/webui-update/check") {
+      sendJson(res, 200, await updater.checkForUpdates());
+      return;
+    }
+    if (method === "POST" && pathname === "/api/system/webui-update/apply") {
+      if (req.headers["x-webui-action"] !== "confirm") {
+        throw new ServerApiError("BAD_REQUEST", "缺少确认", 400);
+      }
+      const body = await readJsonBody<{ expectedVersion?: string }>(req).catch(() => ({} as { expectedVersion?: string }));
+      sendJson(res, 200, await updater.applyUpdate(typeof body.expectedVersion === "string" ? body.expectedVersion : undefined));
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/workspaces") {
       const q = url.searchParams.get("q") ?? undefined;
       sendJson(res, 200, sessionIndex.listWorkspaces(q));
@@ -1268,6 +1301,39 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
 
     const expand = (input: string) =>
       input === "~" ? os.homedir() : input.startsWith("~/") ? path.join(os.homedir(), input.slice(2)) : input;
+    if (method === "POST" && pathname === "/api/workspaces/rename") {
+      const body = await readJsonBody<RenameWorkspaceRequest & Record<string, unknown>>(req);
+      if (typeof body.path !== "string" || !body.path.trim() || typeof body.name !== "string") {
+        throw new ServerApiError("BAD_REQUEST", "工作区路径或名称无效", 400);
+      }
+      const workspace = sessionIndex.renameWorkspace(body.path, body.name);
+      if (!workspace) throw new ServerApiError("NOT_FOUND", "工作区不存在", 404);
+      sendJson(res, 200, workspace);
+      return;
+    }
+    if (method === "POST" && pathname === "/api/workspaces/mkdir") {
+      const body = await readJsonBody<MkdirWorkspaceRequest & Record<string, unknown>>(req);
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if (typeof body.parentPath !== "string" || !body.parentPath.trim() || body.parentPath.includes("\0") ||
+          !name || name.length > 120 || name === "." || name === ".." || /[\/\\\x00-\x1f\x7f<>:"|?*]/.test(body.name)) {
+        throw new ServerApiError("BAD_REQUEST", "父目录或文件夹名无效", 400);
+      }
+      const parent = await fs.realpath(expand(body.parentPath));
+      if (!(await fs.stat(parent)).isDirectory()) throw new ServerApiError("BAD_REQUEST", "父目录无效", 400);
+      const target = path.join(parent, name);
+      const existing = fsSync.lstatSync(target, { throwIfNoEntry: false });
+      if (existing?.isSymbolicLink()) throw new ServerApiError("FORBIDDEN_PATH", "禁止使用符号链接", 403);
+      const conflict = new ServerApiError("CONFLICT", "文件夹已存在", 409);
+      if (existing) throw conflict;
+      try {
+        await fs.mkdir(target, { mode: 0o700 });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "EEXIST") throw conflict;
+        throw err;
+      }
+      sendJson(res, 201, { path: target, parent, name } satisfies MkdirWorkspaceResponse);
+      return;
+    }
     if (method === "POST" && pathname === "/api/workspaces/browse") {
       const body = await readJsonBody<{ path: string }>(req);
       const root = await fs.realpath(expand(body.path || "~"));
@@ -2056,6 +2122,13 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       .catch(() => reschedulePluginAutoUpdate(12));
   }
 
+  const updateTimer = shouldEnablePluginTimer
+    ? setInterval(() => {
+        void updater.tick().catch(() => { /* 检查失败保留上次错误，等待下一周期 */ });
+      }, options.webUiUpdateOptions?.intervalCheckMs ?? 15 * 60_000)
+    : null;
+  updateTimer?.unref();
+
   const addr = httpServer.address();
   const actualPort = typeof addr === "object" && addr !== null ? addr.port : requestedPort;
 
@@ -2067,6 +2140,8 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     authRequired,
     async close(): Promise<void> {
       if (closingPromise) return closingPromise;
+      if (updateTimer) clearInterval(updateTimer);
+      updater.close();
       clearInterval(dispatch);
       if (pluginUpdateTimer) {
         clearInterval(pluginUpdateTimer);
