@@ -117,3 +117,32 @@ export interface WebUiUpdateApplyResponse {
   status: WebUiUpdateStatus;
   message: string;
 }
+
+/** 原生 pi settings.json 中的 compaction 配置。 */
+export interface CompactionSettings {
+  enabled: boolean;
+  reserveTokens: number;
+  keepRecentTokens: number;
+}
+
+/** GET /api/system/compaction 返回。 */
+export interface CompactionConfigResponse extends CompactionSettings {
+  defaults: CompactionSettings;
+}
+
+/** POST /api/system/compaction 请求。 */
+export type CompactionConfigUpdateRequest = Partial<CompactionSettings>;
+
+/** 全局分级权限模式。 */
+export type AgentPermissionMode = "read_only" | "workspace_only" | "guardrail" | "unrestricted";
+
+/** GET /api/system/permissions 返回。 */
+export interface AgentPermissionStatus {
+  mode: AgentPermissionMode;
+  updatedAt: string | null;
+}
+
+/** POST /api/system/permissions 请求。 */
+export interface AgentPermissionUpdateRequest {
+  mode: AgentPermissionMode;
+}

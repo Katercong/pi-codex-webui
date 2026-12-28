@@ -5,7 +5,11 @@
  */
 
 import type {
+  AgentPermissionMode,
+  AgentPermissionStatus,
   ClientWsMessage,
+  CompactionConfigResponse,
+  CompactionConfigUpdateRequest,
   CreateSessionRequest,
   CreateWorkspaceRequest,
   DiscoverModelsRequest,
@@ -835,6 +839,31 @@ export class LiveTransport implements CodexTransport {
       method: "POST",
       headers: { "X-Webui-Action": "confirm" },
       body: JSON.stringify(expectedVersion ? { expectedVersion } : {}),
+    });
+  }
+
+  /* ------------------------------ 上下文压缩与分级权限 ------------------------------ */
+
+  getCompactionConfig(): Promise<CompactionConfigResponse> {
+    return this.request<CompactionConfigResponse>("/api/system/compaction");
+  }
+
+  setCompactionConfig(body: CompactionConfigUpdateRequest): Promise<CompactionConfigResponse> {
+    return this.request<CompactionConfigResponse>("/api/system/compaction", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  getPermissionConfig(): Promise<AgentPermissionStatus> {
+    return this.request<AgentPermissionStatus>("/api/system/permissions");
+  }
+
+  setPermissionConfig(mode: AgentPermissionMode): Promise<AgentPermissionStatus> {
+    return this.request<AgentPermissionStatus>("/api/system/permissions", {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify({ mode }),
     });
   }
 }

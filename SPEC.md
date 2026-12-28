@@ -750,3 +750,23 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - 工作区分组支持行内显示别名重命名，并默认仅显示最近 `3` 条会话（支持「展开全部 (N)」/「收起至最近 3 条」，搜索态全显并保留当前激活会话）。
   - 新建会话弹窗内嵌类资源管理器面板（面包屑 + 行内「新建文件夹」回车创建并进入 + 一步「在此目录新建会话」），手动输入收进折叠项。
   - 图片灯箱顶栏精简为「复制路径」「下载原图」「关闭」，缩放平移基于 GPU `transform`、非被动 `wheel` 与 Safari `gesture*` 接管（不触发原生浏览器缩放）、光标/双指中点缩放及预览升原图零跳变。
+
+### 上下文用量修复、原生压缩配置与全局分级权限（v0.16.0）
+
+- **共享契约（`src/shared/session.ts`、`src/shared/system.ts`）**：
+  - `ContextUsage` 新增可选 `estimated?: boolean`（标识压缩后基于摘要与保留消息估算的剩余上下文）。
+  - `CompactionSettings`: `{ enabled: boolean; reserveTokens: number; keepRecentTokens: number }`；`CompactionConfigResponse`: `CompactionSettings & { defaults: CompactionSettings }`；`CompactionConfigUpdateRequest`: `Partial<CompactionSettings>`。
+  - `AgentPermissionMode`: `"read_only" | "workspace_only" | "guardrail" | "unrestricted"`（默认 `"unrestricted"`）；`AgentPermissionStatus`: `{ mode, updatedAt }`；`AgentPermissionUpdateRequest`: `{ mode }`。
+- **原生压缩配置与用量统计修复（`src/server/compaction-config.ts`、`session-reader.ts`、`worker-pool.ts`、`server.ts`）**：
+  - `GET /api/system/compaction` 与 `POST /api/system/compaction`：直接读写原生 `<agentDir>/settings.json` 中的 `compaction` 字段（默认 `{ enabled: true, reserveTokens: 16384, keepRecentTokens: 20000 }`，`reserveTokens`/`keepRecentTokens` 范围 `0..2_000_000`）；合并更新时严格保留 `defaultProvider`、`defaultModel`、`packages`、`webuiPackageNames`、`compaction.modelOverrides` 等所有其余字段，损坏 JSON 拒绝覆写。
+  - 变更 `enabled` 同步在线 Worker `set_auto_compaction`；变更 `reserveTokens`/`keepRecentTokens` 立即回收空闲 Worker，繁忙 Worker 标记 `recycleOnIdle` 在转空闲时自动回收以加载新阈值。
+  - `session-reader.ts` 与 `worker-pool.ts` 忽略 `stopReason === "error" | "aborted"` 与 `totalTokens <= 0` 的消息覆写；压缩条目缺失 `tokensAfter` 时按摘要与 `firstKeptEntryId` 起保留消息（`chars/4` + 图片 `1200`）估算并标 `estimated: true`；`set_model` / `model_changed` 时保留有效 `tokens` 并按新模型 `contextWindow` 重算 `percent`，`set_model` 回包透传最新 `contextUsage`。
+- **全局四档分级权限与 Swarm 联动（`src/server/permission-guard.ts`、`permission-guard-extension.ts`、`webui-tools-extension.ts`、`swarm-service.ts`）**：
+  - 持久化于 `<agentDir>/webui-permissions.json`（原子写 `0o600`，`ino+mtimeMs+size+ctimeMs` 缓存；损坏文件拒绝覆写，运行态护栏读取保守 fail-closed 为 `"guardrail"`）。
+  - `GET /api/system/permissions`：返回 `AgentPermissionStatus`。
+  - `POST /api/system/permissions`：须携带 `X-Webui-Action: confirm`，校验枚举后持久化新档位。
+  - 主对话通过 `webui-tools-extension.ts` 的 `tool_call` 钩子热读配置（覆盖 `codemode` 嵌套调用）；敏感路径（`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.kube`、`~/.npmrc`、`~/.netrc`、`<agentDir>/auth.json`、`models.json`、`webui-*.json`、`/etc/shadow`、`/etc/sudoers` 及非示例 `.env*`）经逐段 `realpath` 校验防符号链接绕过；`guardrail` / `workspace_only` 同时校验 shell 重定向与常见写命令目标路径是否越出工作区；`read_only` 对只读白名单命令同步拦截写参数（如 `sort -o`、`uniq` 双文件、`find -exec/-delete`、`git -c/--output`、`sed -i`、`awk` 重定向等）。
+  - Swarm 联动：`read_only` 模式下拒绝派发或唤醒 `workspace_write` 子代理；所有子代理（含可写与只读）常驻轻量 `permission-guard-extension.js`（仅监听 `tool_call`，`unrestricted` 下零开销放行，收紧权限对运行中子代理即时生效且约束只读子代理敏感文件读取，无弹窗阻塞，与 `pi-gemini-purge` 兼容）。
+- **前端入口（`CompactPopover.tsx`、`PermissionPopover.tsx`、`Composer.tsx`）**：
+  - 上下文圆环点击打开 `CompactPopover`（取代原生 `window.confirm`），展示当前用量（含估算标签）、上次压缩对比、本次压缩侧重点输入与原生自动压缩设置。
+  - 圆环旁新增精简权限胶囊打开 `PermissionPopover`，一键切换 4 档权限（零原生 `<select>`，移动 390px 零溢出）。

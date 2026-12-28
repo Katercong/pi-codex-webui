@@ -50,6 +50,8 @@ import { ImagePreviewService, isRasterImage, snapPreviewWidth } from "./image-pr
 import { checkFsFilesExist, listFsTree, readFsFile, searchFs, writeRawFileResponse } from "./fs-service.js";
 import { GitService } from "./git-service.js";
 import { ModelsService } from "./models-service.js";
+import { readCompactionConfig, writeCompactionConfig } from "./compaction-config.js";
+import { readPermissionConfig, writePermissionConfig } from "./permission-guard.js";
 import { getMimeType, PathGuard, ServerApiError, toApiError } from "./path-guard.js";
 import { checkPiAvailability } from "./rpc-client.js";
 import { UploadsService } from "./uploads-service.js";
@@ -92,7 +94,7 @@ export function buildInteractiveWorkerArgs(extensionPaths?: string | string[]): 
   return args;
 }
 
-const DEFAULT_VERSION = "0.15.1";
+const DEFAULT_VERSION = "0.16.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -708,6 +710,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     return timingSafeMatch(token, candidate);
   };
 
+  const permissionGuardExtensionPath = path.join(currentFileDir, "permission-guard-extension.js");
   const imageBudgetExtensionPath = path.resolve(currentFileDir, "image-budget-extension.js");
   const internalBridgeToken = crypto.randomBytes(32).toString("hex");
   let internalBridgeServer: http.Server | null = null;
@@ -766,6 +769,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   };
   const swarmService = new SwarmService({
     agentDir, getMemoryTier: () => workerPool.getSystemMetrics().memoryTier, piBin: options.piBin,
+    permissionGuardExtensionPath: fsSync.existsSync(permissionGuardExtensionPath) ? permissionGuardExtensionPath : undefined,
     imageBudgetExtensionPath: fsSync.existsSync(imageBudgetExtensionPath) ? imageBudgetExtensionPath : undefined,
   });
   swarmService.on("swarmUpdated", ({ sessionId, snapshot }) =>
@@ -823,6 +827,9 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       if (res.success) {
         if (command === "set_thinking_level" || command === "set_model") {
           const state = await workerPool.sendCommand(sessionId, "get_state");
+          if (command === "set_model") {
+            res.data = { ...(res.data as object), contextUsage: workerPool.getSnapshot(sessionId)?.contextUsage ?? undefined };
+          }
           const level = (state.data as { thinkingLevel?: string } | undefined)?.thinkingLevel;
           if (state.success && typeof level === "string") {
             res.data = { ...(res.data as object), thinkingLevel: level };
@@ -1135,6 +1142,21 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       sendJson(res, 200, method === "GET" ? await readSwarmConfig(agentDir)
         : await writeSwarmConfig(agentDir, await readJsonBody(req)));
       return;
+    }
+    if (pathname === "/api/system/compaction" && (method === "GET" || method === "POST")) {
+      if (method === "GET") return sendJson(res, 200, readCompactionConfig(agentDir));
+      const body = await readJsonBody(req);
+      const next = writeCompactionConfig(agentDir, body);
+      if (body.enabled !== undefined) await workerPool.syncAutoCompaction(next.enabled);
+      if (body.reserveTokens !== undefined || body.keepRecentTokens !== undefined) await workerPool.recycleIdleWorkers();
+      return sendJson(res, 200, next);
+    }
+    if (pathname === "/api/system/permissions" && (method === "GET" || method === "POST")) {
+      if (method === "GET") return sendJson(res, 200, readPermissionConfig(agentDir));
+      if (req.headers["x-webui-action"] !== "confirm")
+        throw new ServerApiError("BAD_REQUEST", "请确认权限模式变更", 400);
+      const body = await readJsonBody(req);
+      return sendJson(res, 200, writePermissionConfig(agentDir, body.mode));
     }
     if (pathname === "/api/system/swarm/extensions" && method === "GET") {
       const rawCwd = url.searchParams.get("cwd")?.trim();

@@ -1,3 +1,4 @@
+import { evaluateToolCallPermission, readPermissionConfigCached } from "./permission-guard.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { SwarmRequest, SwarmService } from "./swarm-service.js";
@@ -24,6 +25,7 @@ import { webFetch, webSearch } from "./web-tools-core.js";
 import type { AskQuestionAnswer } from "../shared/index.js";
 
 interface PiUiContext {
+  confirm?: (title: string, message: string, opts?: { signal?: AbortSignal; timeout?: number }) => Promise<boolean>;
   input?: (title: string, placeholder?: string, opts?: { signal?: AbortSignal }) => Promise<string | undefined>;
   select?: (title: string, options: string[], opts?: { signal?: AbortSignal }) => Promise<string | undefined>;
   notify?: (message: string, type?: "info" | "warning" | "error") => void;
@@ -43,7 +45,14 @@ interface PiToolResult {
   isError?: boolean;
 }
 
+type ContextHandler = (event: { messages: Array<{ role?: string; content?: unknown }> }) =>
+  { messages: Array<{ role?: string; content?: unknown }> } | undefined;
+type ToolCallHandler = (event: { toolName: string; input?: Record<string, unknown> }, ctx: PiToolContext) =>
+  Promise<{ block: boolean; reason: string } | undefined>;
+
 interface PiExtensionApi {
+  on(name: "tool_call", handler: ToolCallHandler): void;
+  on(name: "context", handler: ContextHandler): void;
   appendEntry?: (customType: string, data?: unknown) => void;
   registerTool(tool: {
     name: string;
@@ -66,11 +75,6 @@ interface PiExtensionApi {
       description: string;
       handler(args: string, ctx: PiToolContext): Promise<void>;
     },
-  ): void;
-  on(
-    name: "context",
-    handler: (event: { messages: Array<{ role?: string; content?: unknown }> }) =>
-      { messages: Array<{ role?: string; content?: unknown }> } | undefined,
   ): void;
   sendUserMessage(
     content: string,
@@ -227,7 +231,25 @@ async function runAskQuestionCliFallback(
   return { cancelled: false, answers };
 }
 
-export default function registerWebUiTools(pi: PiExtensionApi): void {
+type ContextApi = Omit<PiExtensionApi, "on"> & { on(name: "context", handler: ContextHandler): void };
+
+export default function registerWebUiTools(pi: ContextApi): void;
+export default function registerWebUiTools(pi: PiExtensionApi): void;
+export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): void {
+  (pi as PiExtensionApi).on("tool_call", async (event, ctx) => {
+    const agentDir = process.env.PI_WEBUI_AGENT_DIR || join(homedir(), ".pi", "agent");
+    const mode = readPermissionConfigCached(agentDir).mode;
+    if (mode === "unrestricted") return;
+    const res = evaluateToolCallPermission({
+      mode, cwd: ctx.cwd || process.cwd(), toolName: event.toolName,
+      args: event.input ?? {}, agentDir, interactive: Boolean(ctx.ui?.confirm),
+    });
+    if (res.decision === "block") return { block: true, reason: res.reason || "当前权限模式禁止此操作" };
+    if (res.decision === "confirm") {
+      const ok = await ctx.ui!.confirm!(res.title || "需要确认高风险操作", res.detail || res.reason || "是否继续？");
+      if (!ok) return { block: true, reason: "用户已拒绝执行该操作" };
+    }
+  });
   pi.on("context", (event) => {
     const res = expandGrillMeUserMessages(event.messages);
     const expanded = expandPlanUserMessages(res.messages);

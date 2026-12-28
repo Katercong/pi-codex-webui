@@ -24,8 +24,12 @@ import {
 } from "react";
 
 import type {
+  AgentPermissionMode,
   ChatMessage,
+  CompactionConfigResponse,
+  CompactionConfigUpdateRequest,
   ConnectionState,
+  ContextUsage,
   ExtensionItem,
   ExtensionUiRequest,
   FsFilePreviewResponse,
@@ -248,6 +252,9 @@ export interface AppState {
   retryState: RetryNotice | null;
   preparingToolName: string | null;
   compactionReason: "manual" | "threshold" | "overflow" | null;
+  sessionContextUsage: ContextUsage | null;
+  compactionConfig: CompactionConfigResponse | null;
+  permissionMode: AgentPermissionMode;
   recentError: string | null;
   activeThinkingLevel: string | null;
   activeModelId: string | null;
@@ -278,7 +285,9 @@ export interface AppState {
   ) => Promise<void>;
   stopGeneration: () => Promise<void>;
   clearQueue: () => Promise<void>;
-  compactContext: () => Promise<void>;
+  compactContext: (customInstructions?: string) => Promise<void>;
+  updateCompactionConfig: (patch: CompactionConfigUpdateRequest) => Promise<CompactionConfigResponse>;
+  updatePermissionMode: (mode: AgentPermissionMode) => Promise<void>;
   setModel: (providerId: string, modelId: string) => Promise<void>;
   setThinkingLevel: (level: ThinkingLevel) => Promise<void>;
 
@@ -557,6 +566,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [retryState, setRetryState] = useState<RetryNotice | null>(null);
   const [preparingToolName, setPreparingToolName] = useState<string | null>(null);
   const [compactionReason, setCompactionReason] = useState<"manual" | "threshold" | "overflow" | null>(null);
+  const [sessionContextUsage, setSessionContextUsage] = useState<ContextUsage | null>(null);
+  const [compactionConfig, setCompactionConfig] = useState<CompactionConfigResponse | null>(null);
+  const [permissionMode, setPermissionMode] = useState<AgentPermissionMode>("unrestricted");
   const [recentError, setRecentError] = useState<string | null>(null);
   const [activeThinkingLevel, setActiveThinkingLevel] = useState<string | null>("medium");
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
@@ -722,6 +734,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }).catch(() => { if (!cancelled) pushToast("模型列表加载失败", "err"); });
         void instance.listExtensions().then((items) => { if (!cancelled) setExtensions(items); }).catch(() => {});
         void instance.listSchedules().then((items) => { if (!cancelled) setScheduleItems(items); }).catch(() => {});
+        void instance.getCompactionConfig().then((cfg) => { if (!cancelled) setCompactionConfig(cfg); }).catch(() => {});
+        void instance.getPermissionConfig().then((st) => { if (!cancelled) setPermissionMode(st.mode); }).catch(() => {});
         const [nextSessions, nextWorkspaces] = await Promise.all([sessions, workspaces]);
         if (cancelled) return;
         const last = recall("active");
@@ -855,6 +869,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
         if (h.thinkingLevel && !latestLevel.current.has(id)) setActiveThinkingLevel(h.thinkingLevel);
         if (h.model) setActiveModelId(h.model);
+        setSessionContextUsage((prev) => {
+          const next = h.contextUsage ?? null;
+          if (next && typeof next.tokens === "number" && Number.isFinite(next.tokens) && next.tokens > 0) {
+            return next;
+          }
+          if (prev && typeof prev.tokens === "number" && prev.tokens > 0 && previousId.current === id) {
+            return next && next.contextWindow > 0 ? { ...prev, contextWindow: next.contextWindow } : prev;
+          }
+          return next;
+        });
         const historyPlan = parseTaskPlanSnapshot(h.latestPlan) ?? null;
         setSessionLatestPlan((prev) => {
           if (livePlanEpochRef.current !== planEpochAtStart) {
@@ -926,6 +950,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setComposerAttachments(draft?.files ?? []);
     setActiveThinkingLevel(activeSessionRef.current?.lastThinkingLevel ?? "medium");
     setActiveModelId(activeSessionRef.current?.lastModel ?? null);
+    setSessionContextUsage(null);
     setStreamingStatus(activeSessionRef.current?.workerStatus ?? null);
     if (activeSessionId) {
       const savedStage = runStageBySessionRef.current.get(activeSessionId) ?? null;
@@ -1101,6 +1126,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
             setActiveModelId(change.model);
             pushToast("已切换模型");
           }
+          const respUsage = (message.data as { contextUsage?: ContextUsage | null } | undefined)?.contextUsage;
+          if (respUsage && typeof respUsage.tokens === "number" && Number.isFinite(respUsage.tokens) && respUsage.tokens > 0) {
+            setSessionContextUsage(respUsage);
+          } else if (respUsage && respUsage.contextWindow > 0) {
+            setSessionContextUsage((prev) =>
+              prev && typeof prev.tokens === "number" && prev.tokens > 0
+                ? {
+                    ...prev,
+                    contextWindow: respUsage.contextWindow,
+                    percent: Math.min(100, Math.round((prev.tokens / respUsage.contextWindow) * 1000) / 10),
+                  }
+                : prev,
+            );
+          }
           const actual = (message.data as { thinkingLevel?: string } | undefined)?.thinkingLevel;
           if (actual && !latestLevel.current.has(message.sessionId)) {
             setActiveThinkingLevel(actual);
@@ -1263,6 +1302,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         if (message.model && typeof message.model === "object" && "id" in message.model)
           setActiveModelId(String(message.model.id));
+        if (message.contextUsage) {
+          const snapUsage = message.contextUsage;
+          setSessionContextUsage((prev) => {
+            if (typeof snapUsage.tokens === "number" && Number.isFinite(snapUsage.tokens) && snapUsage.tokens > 0) {
+              return snapUsage;
+            }
+            if (prev && typeof prev.tokens === "number" && prev.tokens > 0) {
+              return snapUsage.contextWindow > 0
+                ? { ...prev, contextWindow: snapUsage.contextWindow }
+                : prev;
+            }
+            return prev;
+          });
+        }
         // The connection effect already hydrates history for both snapshot and replay.
         setQueue(mergeQueueState(message.queue.steering, message.queue.followUp));
         if (message.isStreaming) setStreamingStatus("running");
@@ -1397,15 +1450,53 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return;
         }
         if (event.type === "message_end" && (event.message as { role?: string })?.role === "assistant") {
-          const stopReason = (event.message as { stopReason?: string }).stopReason;
+          const rawMsg = event.message as {
+            stopReason?: string;
+            usage?: { totalTokens?: number; input?: number; output?: number; cacheRead?: number; cacheWrite?: number };
+          };
+          const stopReason = rawMsg.stopReason;
           const toolTurn = stopReason === "toolUse";
           const abortedTurn = stopReason === "aborted";
+          const errorTurn = stopReason === "error";
+          let validTokens: number | null = null;
+          if (!abortedTurn && !errorTurn && rawMsg.usage && typeof rawMsg.usage === "object") {
+            const u = rawMsg.usage;
+            const total =
+              typeof u.totalTokens === "number" && Number.isFinite(u.totalTokens)
+                ? u.totalTokens
+                : [u.input, u.output, u.cacheRead, u.cacheWrite]
+                    .filter((v): v is number => typeof v === "number" && Number.isFinite(v))
+                    .reduce((acc, n) => acc + n, 0);
+            if (total > 0) validTokens = total;
+          }
+          if (validTokens !== null) {
+            const tokensNow = validTokens;
+            setSessionContextUsage((prev) => {
+              const cw = prev?.contextWindow ?? 0;
+              return {
+                tokens: tokensNow,
+                contextWindow: cw,
+                percent: cw > 0 ? Math.min(100, Math.round((tokensNow / cw) * 1000) / 10) : null,
+                estimated: false,
+              };
+            });
+          }
           setMessagesState((ms) =>
             ms.map((m, i) =>
               m.role === "assistant" && m.isStreaming
                 ? toolTurn && i === ms.length - 1
-                  ? { ...m, phase: "tools" }
-                  : { ...m, phase: abortedTurn ? "aborted" : "done", isStreaming: false }
+                  ? {
+                      ...m,
+                      phase: "tools",
+                      ...(validTokens !== null ? { usageTokens: validTokens } : {}),
+                    }
+                  : {
+                      ...m,
+                      phase: abortedTurn ? "aborted" : "done",
+                      failed: errorTurn || m.failed,
+                      isStreaming: false,
+                      ...(validTokens !== null ? { usageTokens: validTokens } : {}),
+                    }
                 : m,
             ),
           );
@@ -2109,12 +2200,51 @@ export function AppProvider({ children }: { children: ReactNode }) {
     pushToast("已清空队列");
   }, [transport, activeSession, pushToast]);
 
-  const compactContext = useCallback(async () => {
-    if (!transport || !activeSession) return;
-    const sessionId = activeSession.id;
-    setSessionRun(sessionId, "compacting", true);
-    transport.send({ type: "compact", requestId: nextRequestId(), sessionId });
-  }, [transport, activeSession, setSessionRun]);
+  const compactContext = useCallback(
+    async (customInstructions?: string) => {
+      if (!transport || !activeSession) return;
+      const sessionId = activeSession.id;
+      setSessionRun(sessionId, "compacting", true);
+      transport.send({
+        type: "compact",
+        requestId: nextRequestId(),
+        sessionId,
+        ...(customInstructions ? { customInstructions } : {}),
+      });
+    },
+    [transport, activeSession, setSessionRun],
+  );
+
+  const updateCompactionConfig = useCallback(
+    async (patch: CompactionConfigUpdateRequest) => {
+      if (!transport) throw new Error("连接未就绪");
+      const next = await transport.setCompactionConfig(patch);
+      setCompactionConfig(next);
+      pushToast("已保存压缩设置", "ok");
+      return next;
+    },
+    [transport, pushToast],
+  );
+
+  const updatePermissionMode = useCallback(
+    async (mode: AgentPermissionMode) => {
+      if (!transport) return;
+      const labels: Record<AgentPermissionMode, string> = {
+        unrestricted: "完全自由",
+        guardrail: "护栏审批",
+        workspace_only: "仅工作区",
+        read_only: "只读模式",
+      };
+      try {
+        const next = await transport.setPermissionConfig(mode);
+        setPermissionMode(next.mode);
+        pushToast(`已切换为${labels[next.mode]}`, "ok");
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "切换权限模式失败", "err");
+      }
+    },
+    [transport, pushToast],
+  );
 
   const setModel = useCallback(
     async (providerId: string, modelId: string) => {
@@ -2595,6 +2725,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       retryState,
       preparingToolName,
       compactionReason,
+      sessionContextUsage,
+      compactionConfig,
+      permissionMode,
       recentError,
       activeThinkingLevel,
       activeModelId,
@@ -2616,6 +2749,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       stopGeneration,
       clearQueue,
       compactContext,
+      updateCompactionConfig,
+      updatePermissionMode,
       setModel,
       setThinkingLevel,
 
@@ -2706,6 +2841,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       retryState,
       preparingToolName,
       compactionReason,
+      sessionContextUsage,
+      compactionConfig,
+      permissionMode,
       recentError,
       activeThinkingLevel,
       activeModelId,
@@ -2724,6 +2862,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       stopGeneration,
       clearQueue,
       compactContext,
+      updateCompactionConfig,
+      updatePermissionMode,
       setModel,
       setThinkingLevel,
       changes,

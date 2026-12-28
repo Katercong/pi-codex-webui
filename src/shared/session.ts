@@ -43,6 +43,7 @@ export interface ContextUsage {
   tokens: number | null;
   contextWindow: number;
   percent: number | null;
+  estimated?: boolean;
 }
 
 /** 思考强度档位。 */

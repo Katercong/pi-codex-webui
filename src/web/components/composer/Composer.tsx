@@ -26,8 +26,10 @@ import "../../styles/composer.css";
 import { IconChevronDown, IconPlus, IconSend, IconStop } from "../ui/Icons";
 import { ProgressRing } from "../ui/ProgressRing";
 import { AttachmentStrip } from "./AttachmentStrip";
+import { CompactPopover } from "./CompactPopover";
 import { MentionPopover } from "./MentionPopover";
 import { ModelThinkingPopover } from "./ModelThinkingPopover";
+import { getPermissionOption, PermissionPopover } from "./PermissionPopover";
 import { PlusMenu } from "./PlusMenu";
 import { QueueStrip } from "./QueueStrip";
 import { SlashCommandPopover } from "./SlashCommandPopover";
@@ -132,6 +134,11 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     stopGeneration,
     clearQueue,
     compactContext,
+    sessionContextUsage,
+    compactionConfig,
+    updateCompactionConfig,
+    permissionMode,
+    updatePermissionMode,
     providers,
     activeModelId,
     selectedModelId,
@@ -167,6 +174,8 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   }, []);
   const [plusOpen, setPlusOpen] = useState(false);
   const [mtOpen, setMtOpen] = useState(false);
+  const [compactOpen, setCompactOpen] = useState(false);
+  const [permOpen, setPermOpen] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [caretPos, setCaretPos] = useState(0);
@@ -205,6 +214,8 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     setMode("steer");
     setPlusOpen(false);
     setMtOpen(false);
+    setCompactOpen(false);
+    setPermOpen(false);
     setCaretPos(-1);
   }, [activeSession?.id]);
   useEffect(() => {
@@ -236,7 +247,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     };
   }, [composerText, mobile, expanded]);
   useEffect(() => {
-    if (!plusOpen && !mtOpen) return;
+    if (!plusOpen && !mtOpen && !compactOpen && !permOpen) return;
     function escape(e: globalThis.KeyboardEvent) {
       if (e.key !== "Escape" || e.isComposing || document.querySelector(".modal-backdrop.open")) return;
       e.stopPropagation();
@@ -249,15 +260,24 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
       }
       setPlusOpen(false);
       setMtOpen(false);
-      el?.querySelector<HTMLButtonElement>(mtOpen ? ".mt-pill" : ".plus-btn")?.focus({ preventScroll: true });
+      setCompactOpen(false);
+      setPermOpen(false);
+      const focusTarget = mtOpen
+        ? ".mt-pill"
+        : compactOpen
+          ? ".composer-ctx-trigger"
+          : permOpen
+            ? ".composer-perm-trigger"
+            : ".plus-btn";
+      el?.querySelector<HTMLButtonElement>(focusTarget)?.focus({ preventScroll: true });
     }
     window.addEventListener("keydown", escape, true);
     return () => window.removeEventListener("keydown", escape, true);
-  }, [plusOpen, mtOpen]);
+  }, [plusOpen, mtOpen, compactOpen, permOpen]);
 
-  /* 点击外部关闭 PlusMenu 与 ModelThinkingPopover */
+  /* 点击外部关闭 PlusMenu、CompactPopover、PermissionPopover 与 ModelThinkingPopover */
   useEffect(() => {
-    if (!plusOpen && !mtOpen) return;
+    if (!plusOpen && !mtOpen && !compactOpen && !permOpen) return;
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (
@@ -267,43 +287,98 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
       ) {
         setPlusOpen(false);
         setMtOpen(false);
+        setCompactOpen(false);
+        setPermOpen(false);
       }
     };
     window.addEventListener("pointerdown", handlePointerDown);
     return () => window.removeEventListener("pointerdown", handlePointerDown);
-  }, [plusOpen, mtOpen]);
+  }, [plusOpen, mtOpen, compactOpen, permOpen]);
 
-  /* 计算当前会话上下文 Token 与费用 */
-  const { usedTokens, contextWindow, percent, totalCostUsd } = useMemo(() => {
+  /* 计算当前会话上下文 Token 与费用（忽略 error/aborted/0-token 覆写，切模型按新窗口重算百分比） */
+  const { usedTokens, contextWindow, percent, totalCostUsd, isEstimated, lastCompact } = useMemo(() => {
     let lastCompactIndex = -1;
     let tokensAfterCompact = 0;
+    let compactInfo: { tokensBefore: number | null; tokensAfter: number | null; auto: boolean } | null = null;
     let cost = 0;
     for (let i = 0; i < messages.length; i += 1) {
       const msg = messages[i];
       if (msg.role === "compact") {
         lastCompactIndex = i;
-        tokensAfterCompact = msg.tokensAfter ?? 0;
-      } else if (msg.role === "assistant" && msg.costUsd != null) {
+        compactInfo = {
+          tokensBefore: msg.tokensBefore,
+          tokensAfter: msg.tokensAfter,
+          auto: msg.auto,
+        };
+        if (msg.tokensAfter !== null && Number.isFinite(msg.tokensAfter) && msg.tokensAfter > 0) {
+          tokensAfterCompact = msg.tokensAfter;
+        } else {
+          tokensAfterCompact = 0;
+        }
+      } else if (msg.role === "assistant" && msg.costUsd != null && Number.isFinite(msg.costUsd)) {
         cost += msg.costUsd;
       }
     }
-    let tokens = tokensAfterCompact;
+    let tokens = 0;
+    let hasPostCompactUsage = false;
     for (let i = lastCompactIndex + 1; i < messages.length; i += 1) {
       const msg = messages[i];
-      if (msg.role === "assistant" && msg.usageTokens != null) {
+      if (
+        msg.role === "assistant" &&
+        !msg.failed &&
+        msg.phase !== "aborted" &&
+        msg.usageTokens != null &&
+        Number.isFinite(msg.usageTokens) &&
+        msg.usageTokens > 0
+      ) {
         tokens = msg.usageTokens;
+        hasPostCompactUsage = true;
       }
     }
-    const win = activeModel?.contextWindow ?? 200_000;
+    let estimated = false;
+    if (!hasPostCompactUsage) {
+      if (tokensAfterCompact > 0) {
+        tokens = tokensAfterCompact;
+        estimated = true;
+      } else if (
+        sessionContextUsage?.tokens != null &&
+        Number.isFinite(sessionContextUsage.tokens) &&
+        sessionContextUsage.tokens > 0
+      ) {
+        tokens = sessionContextUsage.tokens;
+        estimated = Boolean(sessionContextUsage.estimated);
+      }
+    } else if (
+      sessionContextUsage?.tokens != null &&
+      Number.isFinite(sessionContextUsage.tokens) &&
+      sessionContextUsage.tokens > tokens
+    ) {
+      tokens = sessionContextUsage.tokens;
+      estimated = Boolean(sessionContextUsage.estimated);
+    }
+    const win =
+      activeModel?.contextWindow ??
+      (sessionContextUsage?.contextWindow && sessionContextUsage.contextWindow > 0
+        ? sessionContextUsage.contextWindow
+        : 200_000);
     const pct = win > 0 ? Math.min(100, (tokens / win) * 100) : 0;
-    return { usedTokens: tokens, contextWindow: win, percent: pct, totalCostUsd: cost };
-  }, [messages, activeModel]);
+    return {
+      usedTokens: tokens,
+      contextWindow: win,
+      percent: pct,
+      totalCostUsd: cost,
+      isEstimated: estimated,
+      lastCompact: compactInfo,
+    };
+  }, [messages, activeModel, sessionContextUsage]);
 
   const contextTooltip = useMemo(() => {
-    const base = `上下文 ${formatTokenCount(usedTokens)} / ${formatTokenCount(contextWindow)} (${Math.round(percent)}%)`;
+    const estSuffix = isEstimated && usedTokens > 0 ? "（估算）" : "";
+    const base = `上下文 ${formatTokenCount(usedTokens)} / ${formatTokenCount(contextWindow)} (${Math.round(percent)}%)${estSuffix}`;
     const costPart = totalCostUsd > 0 ? ` · 费用 $${totalCostUsd.toFixed(4)}` : "";
-    return `${base}${costPart} · 点击压缩上下文`;
-  }, [usedTokens, contextWindow, percent, totalCostUsd]);
+    return `${base}${costPart} · 点击查看或压缩上下文`;
+  }, [usedTokens, contextWindow, percent, totalCostUsd, isEstimated]);
+  const permOption = useMemo(() => getPermissionOption(permissionMode), [permissionMode]);
 
   const startFileUpload = useCallback(
     async (attId: string, sessionId: string, file: File, isImage = false) => {
@@ -770,6 +845,8 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
                   setExpanded(false);
                   setPlusOpen((prev) => !prev);
                   setMtOpen(false);
+                  setCompactOpen(false);
+                  setPermOpen(false);
                 }}
               >
                 <IconPlus width={16} height={16} />
@@ -795,20 +872,75 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
               )}
             </div>
 
-            <button
-              type="button"
-              className="composer-ctx-trigger"
-              title={contextTooltip}
-              aria-label={contextTooltip}
-              disabled={isStreaming}
-              onClick={() => {
-                if (isStreaming) return;
-                if (!window.confirm("压缩当前上下文？")) return;
-                void compactContext();
-              }}
-            >
-              <ProgressRing percent={percent} size={18} showLabel />
-            </button>
+            <div className="composer-anchor">
+              <button
+                type="button"
+                className="composer-ctx-trigger"
+                data-open={compactOpen ? "true" : "false"}
+                aria-expanded={compactOpen}
+                aria-haspopup="dialog"
+                title={contextTooltip}
+                aria-label={contextTooltip}
+                onClick={() => {
+                  setExpanded(false);
+                  setCompactOpen((prev) => !prev);
+                  setPlusOpen(false);
+                  setMtOpen(false);
+                  setPermOpen(false);
+                }}
+              >
+                <ProgressRing percent={percent} size={18} showLabel />
+              </button>
+
+              {compactOpen && (
+                <CompactPopover
+                  usedTokens={usedTokens}
+                  contextWindow={contextWindow}
+                  percent={percent}
+                  isEstimated={isEstimated}
+                  totalCostUsd={totalCostUsd}
+                  lastCompact={lastCompact}
+                  busy={isStreaming}
+                  config={compactionConfig}
+                  onCompactNow={compactContext}
+                  onSaveConfig={async (patch) => {
+                    await updateCompactionConfig(patch);
+                  }}
+                  onClose={() => setCompactOpen(false)}
+                />
+              )}
+            </div>
+
+            <div className="composer-anchor">
+              <button
+                type="button"
+                className="composer-perm-trigger"
+                data-mode={permissionMode}
+                data-open={permOpen ? "true" : "false"}
+                aria-expanded={permOpen}
+                aria-haspopup="dialog"
+                title={`权限模式：${permOption.label}`}
+                aria-label={`权限模式：${permOption.label}`}
+                onClick={() => {
+                  setExpanded(false);
+                  setPermOpen((prev) => !prev);
+                  setPlusOpen(false);
+                  setMtOpen(false);
+                  setCompactOpen(false);
+                }}
+              >
+                <span className="perm-trigger-dot" aria-hidden="true" />
+                <span>{permOption.shortLabel}</span>
+              </button>
+
+              {permOpen && (
+                <PermissionPopover
+                  mode={permissionMode}
+                  onSelect={updatePermissionMode}
+                  onClose={() => setPermOpen(false)}
+                />
+              )}
+            </div>
           </div>
 
           <div className="composer-bar-right">
@@ -873,6 +1005,8 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
                   setExpanded(false);
                   setMtOpen((prev) => !prev);
                   setPlusOpen(false);
+                  setCompactOpen(false);
+                  setPermOpen(false);
                 }}
               >
                 <span className="mt-pill-model">{activeModel?.name ?? effectiveModelId ?? "Model"}</span>

@@ -1,4 +1,4 @@
-# v0.15.1 开发交接
+# v0.16.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,12 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **上下文归零修复、原生压缩浮层与全局四档分级权限（v0.16.0）**：
+  - **上下文用量与模型切换修复（`session-reader.ts`、`worker-pool.ts`、`AppProvider.tsx`、`Composer.tsx`）**：忽略 `error`/`aborted`/`0 Token` 回合覆写；压缩记录缺 `tokensAfter` 时按摘要与保留消息估算剩余 Token 并标 `estimated: true`；切模型保留有效用量并按新模型 `contextWindow` 即时重算百分比，实时同步 `contextUsage`。
+  - **原生压缩配置与浮层（`compaction-config.ts`、`CompactPopover.tsx`）**：新增 `GET/POST /api/system/compaction` 直接合并读写 `settings.json` 的 `compaction`（保留全部未知键与 `modelOverrides`，损坏拒写）；`enabled` 同步在线 Worker，阈值变更立即回收空闲 Worker 并对繁忙 Worker 标记 `recycleOnIdle`；上下文圆环升级为自定义 `CompactPopover`（支持 `customInstructions`、上次压缩对比与等效触发点提示）。
+  - **全局四档分级权限（`permission-guard.ts`、`permission-guard-extension.ts`、`webui-tools-extension.ts`、`swarm-service.ts`、`PermissionPopover.tsx`）**：默认 `unrestricted`，支持 `read_only` / `workspace_only` / `guardrail` / `unrestricted`（`GET/POST /api/system/permissions`，写操作要求 `X-Webui-Action: confirm`，损坏文件运行态 fail-closed 为 `guardrail`）；经 Codex CLI 互审加固 4 项 P1 + 1 项 P2（shell 重定向与写命令目标路径越界校验、只读命令写参数拦截、所有可写/只读子代理常驻轻量护栏扩展支持热切换与敏感文件拦截、繁忙 Worker 延迟回收、`SPEC.md` 契约同步）。
+  - **验证**：`pnpm typecheck`、`pnpm build`、**141/141** 单测及 5 套浏览器回归（`compact-permissions`、`swarm`、`plan`、`plugins`、`stream`）全部通过。
 
 - **自适应工作状态栏、任务清单/Swarm 顺延与协作规范升级（v0.15.1）**：
   - **自适应底部工作状态栏（`ChatPane.tsx`、`stageModel.ts`、`ProcessPanel.tsx`、`MarkdownRenderer.tsx`、`SwarmCard.tsx`）**：

@@ -1,7 +1,11 @@
 /** 实时服务接口 */
 
 import type {
+  AgentPermissionMode,
+  AgentPermissionStatus,
   ClientWsMessage,
+  CompactionConfigResponse,
+  CompactionConfigUpdateRequest,
   CreateSessionRequest,
   CreateWorkspaceRequest,
   DiscoverModelsRequest,
@@ -231,6 +235,14 @@ export interface CodexTransport {
   getWebSearchConfig(): Promise<MaskedWebSearchConfig>;
   setWebSearchConfig(body: WebSearchConfigUpdateRequest): Promise<MaskedWebSearchConfig>;
   testWebSearchConfig(body?: WebSearchConfigUpdateRequest & { query?: string }): Promise<WebSearchTestResponse>;
+
+  /** 上下文压缩配置（原生 settings.json compaction）。 */
+  getCompactionConfig(): Promise<CompactionConfigResponse>;
+  setCompactionConfig(body: CompactionConfigUpdateRequest): Promise<CompactionConfigResponse>;
+
+  /** 全局 Agent 分级权限模式。 */
+  getPermissionConfig(): Promise<AgentPermissionStatus>;
+  setPermissionConfig(mode: AgentPermissionMode): Promise<AgentPermissionStatus>;
 
   /* ------------------------------ Swarm 多代理协同 ------------------------------ */
 

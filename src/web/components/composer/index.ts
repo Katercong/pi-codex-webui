@@ -9,3 +9,10 @@ export {
 export { ModelThinkingPopover, type ModelThinkingPopoverProps } from "./ModelThinkingPopover";
 export { QueueStrip, type QueueStripProps } from "./QueueStrip";
 export { AttachmentStrip, type AttachmentStripProps } from "./AttachmentStrip";
+export { CompactPopover, type CompactPopoverProps } from "./CompactPopover";
+export {
+  PermissionPopover,
+  PERMISSION_OPTIONS,
+  getPermissionOption,
+  type PermissionPopoverProps,
+} from "./PermissionPopover";

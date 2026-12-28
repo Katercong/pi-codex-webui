@@ -1,3 +1,4 @@
+import { readPermissionConfigCached } from "./permission-guard.js";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -27,6 +28,7 @@ export interface SwarmServiceOptions {
   agentDir: string;
   getMemoryTier: () => MemoryTier;
   piBin?: string;
+  permissionGuardExtensionPath?: string;
   imageBudgetExtensionPath?: string;
   clientFactory?: (opts: {
     sessionId: string;
@@ -390,7 +392,13 @@ export class SwarmService extends EventEmitter {
       this.config.allowedExtensions,
       cwd,
     );
-    const nextExtKey = JSON.stringify([...resolvedExt.entryPaths].sort());
+    const mode = readPermissionConfigCached(this.opts.agentDir).mode;
+    const writable = a.permission === "workspace_write";
+    if (writable && mode === "read_only") throw Error("当前处于只读权限模式，禁止派发可写子代理");
+    // Always mount the lightweight permission guard on subagents (both writable and read-only) so
+    // live permission changes apply immediately and read-only subagents also block sensitive paths.
+    const guard = this.opts.permissionGuardExtensionPath;
+    const nextExtKey = JSON.stringify([guard ?? null, ...[...resolvedExt.entryPaths].sort()]);
     if (l && (!l.client.isAlive() || l.mountedExtKey !== nextExtKey)) {
       await this.stop(l);
       l = undefined;
@@ -428,18 +436,17 @@ export class SwarmService extends EventEmitter {
         "--no-mcp",
         "--no-extensions",
       ];
-      let imageBudgetReal: string | null = null;
-      if (this.opts.imageBudgetExtensionPath) {
-        extraArgs.push("-e", this.opts.imageBudgetExtensionPath);
+      const mounted = new Set<string>();
+      for (const extPath of [this.opts.imageBudgetExtensionPath, guard, ...resolvedExt.entryPaths]) {
+        if (!extPath) continue;
+        let resolved: string;
         try {
-          imageBudgetReal = fs.realpathSync(this.opts.imageBudgetExtensionPath);
+          resolved = fs.realpathSync(extPath);
         } catch {
-          imageBudgetReal = path.resolve(this.opts.imageBudgetExtensionPath);
+          resolved = path.resolve(extPath);
         }
-      }
-      for (const extPath of resolvedExt.entryPaths) {
-        const extResolved = path.resolve(extPath);
-        if (imageBudgetReal && extResolved === imageBudgetReal) continue;
+        if (mounted.has(resolved)) continue;
+        mounted.add(resolved);
         extraArgs.push("-e", extPath);
       }
       if (a.provider) extraArgs.push("--provider", a.provider);
@@ -523,6 +530,9 @@ export class SwarmService extends EventEmitter {
     options: { wait?: boolean } = {},
   ) {
     safe(id);
+    if (readPermissionConfigCached(this.opts.agentDir).mode === "read_only" &&
+        (Array.isArray(specs) ? specs : [specs]).some((spec) => spec.permission === "workspace_write"))
+      throw Error("当前处于只读权限模式，禁止派发可写子代理");
     const agents = await Promise.all(
       (Array.isArray(specs) ? specs : [specs]).map((x) => this.prepare(id, x, parent)),
     );
@@ -559,6 +569,8 @@ export class SwarmService extends EventEmitter {
     const turn = await this.serial(async () => {
       const { s, a } = this.agent(id, aid);
       if (this.closed || busy(a)) throw Error("服务已关闭或代理正在运行");
+      if (a.permission === "workspace_write" && readPermissionConfigCached(this.opts.agentDir).mode === "read_only")
+        throw Error("当前处于只读权限模式，禁止唤醒可写子代理");
       await this.prepare(id, { ...a, prompt });
       const prior = a.prompt;
       a.prompt = prompt;

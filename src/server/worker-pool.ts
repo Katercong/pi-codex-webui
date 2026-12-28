@@ -201,6 +201,7 @@ interface WorkerRecord {
   totalEventBytes: number;
   lastActiveAt: number;
   stopping: boolean;
+  recycleOnIdle?: boolean;
 }
 
 /**
@@ -288,18 +289,33 @@ function extractContextWindow(model: unknown): number | null {
   return typeof cw === "number" && Number.isFinite(cw) && cw > 0 ? cw : null;
 }
 
+function estimateTokensFromSummary(summary: unknown): number {
+  return typeof summary === "string" ? Math.ceil(summary.length / 4) : 0;
+}
+
+function recomputeContextUsageForModel(worker: WorkerRecord): void {
+  const contextWindow = extractContextWindow(worker.model);
+  if (!contextWindow || !worker.contextUsage) return;
+  const { tokens } = worker.contextUsage;
+  worker.contextUsage = {
+    ...worker.contextUsage, contextWindow,
+    ...(tokens && tokens > 0 ? { percent: Math.min(100, Math.round((tokens / contextWindow) * 1000) / 10) } : {}),
+  };
+}
+
 function updateContextUsageFromUsage(worker: WorkerRecord, usage: unknown): void {
   if (!usage || typeof usage !== "object") return;
   const rec = usage as Record<string, unknown>;
   const totalTokens =
     typeof rec.totalTokens === "number" && Number.isFinite(rec.totalTokens) ? rec.totalTokens : null;
-  if (totalTokens === null) return;
+  if (totalTokens === null || totalTokens <= 0) return;
 
   const contextWindow = worker.contextUsage?.contextWindow ?? extractContextWindow(worker.model) ?? 0;
   const percent =
     contextWindow > 0 ? Math.min(100, Math.round((totalTokens / contextWindow) * 1000) / 10) : null;
   worker.contextUsage = {
     tokens: totalTokens,
+    estimated: false,
     contextWindow,
     percent,
   };
@@ -578,6 +594,27 @@ export class WorkerPool extends EventEmitter {
     }
 
     return { steering, followUp };
+  }
+
+  async syncAutoCompaction(enabled: boolean): Promise<void> {
+    await Promise.allSettled([...this.workers.values()].map(async (worker) => {
+      if (!worker.stopping && worker.client.isAlive())
+        await worker.client.sendCommand("set_auto_compaction", { enabled });
+    }));
+  }
+
+  async recycleIdleWorkers(): Promise<number> {
+    const idle: WorkerRecord[] = [];
+    for (const worker of this.workers.values()) {
+      if (worker.stopping) continue;
+      if (worker.status === "idle" && !worker.isStreaming && !worker.isCompacting && !worker.pendingUiRequests.length) {
+        idle.push(worker);
+      } else {
+        worker.recycleOnIdle = true;
+      }
+    }
+    const stopped = await Promise.all(idle.map((worker) => this.stopWorker(worker.sessionId, "compaction_config")));
+    return stopped.filter(Boolean).length;
   }
 
   async stopWorker(sessionId: string, reason = "manual"): Promise<boolean> {
@@ -862,7 +899,7 @@ export class WorkerPool extends EventEmitter {
         if (msg && typeof msg === "object" && (msg as Record<string, unknown>).role === "assistant") {
           const rec = msg as Record<string, unknown>;
           worker.partialAssistant = rec;
-          if (rec.usage) {
+          if (rec.usage && rec.stopReason !== "error" && rec.stopReason !== "aborted") {
             updateContextUsageFromUsage(worker, rec.usage);
           }
         }
@@ -952,14 +989,12 @@ export class WorkerPool extends EventEmitter {
         }
         const result = event.result;
         if (result && typeof result === "object") {
-          const tokensAfter = (result as Record<string, unknown>).estimatedTokensAfter;
-          if (typeof tokensAfter === "number" && Number.isFinite(tokensAfter) && worker.contextUsage) {
-            const cw = worker.contextUsage.contextWindow;
-            worker.contextUsage = {
-              tokens: tokensAfter,
-              contextWindow: cw,
-              percent: cw > 0 ? Math.min(100, Math.round((tokensAfter / cw) * 1000) / 10) : null,
-            };
+          const { estimatedTokensAfter, summary } = result as Record<string, unknown>;
+          const reported = typeof estimatedTokensAfter === "number" && Number.isFinite(estimatedTokensAfter) && estimatedTokensAfter > 0;
+          const totalTokens = reported ? estimatedTokensAfter : estimateTokensFromSummary(summary);
+          if (totalTokens > 0) {
+            updateContextUsageFromUsage(worker, { totalTokens });
+            if (worker.contextUsage) worker.contextUsage.estimated = !reported;
           }
         }
         this.updateWorkerStatus(worker);
@@ -980,6 +1015,7 @@ export class WorkerPool extends EventEmitter {
             id: event.modelId,
           };
         }
+        recomputeContextUsageForModel(worker);
         if (typeof event.thinkingLevel === "string") {
           worker.thinkingLevel = event.thinkingLevel;
         }
@@ -1186,6 +1222,7 @@ export class WorkerPool extends EventEmitter {
 
     if (command === "set_model" && data !== undefined) {
       worker.model = data;
+      recomputeContextUsageForModel(worker);
       return;
     }
 
@@ -1221,6 +1258,12 @@ export class WorkerPool extends EventEmitter {
 
   private applyStateData(worker: WorkerRecord, data: Record<string, unknown>): void {
     if (data.model !== undefined) worker.model = data.model;
+    const usage = data.contextUsage as Partial<ContextUsage> | undefined;
+    if (typeof usage?.tokens === "number" && Number.isFinite(usage.tokens) && usage.tokens > 0) {
+      updateContextUsageFromUsage(worker, { totalTokens: usage.tokens });
+      if (worker.contextUsage) worker.contextUsage.estimated = usage.estimated === true;
+    }
+    recomputeContextUsageForModel(worker);
     if (typeof data.thinkingLevel === "string") worker.thinkingLevel = data.thinkingLevel;
     if (typeof data.isStreaming === "boolean") worker.isStreaming = data.isStreaming;
     if (typeof data.isCompacting === "boolean") worker.isCompacting = data.isCompacting;
@@ -1242,6 +1285,17 @@ export class WorkerPool extends EventEmitter {
     if (next !== worker.status) {
       worker.status = next;
       this.emit("workerStateChanged", { sessionId: worker.sessionId, status: next });
+    }
+    if (
+      next === "idle" &&
+      worker.recycleOnIdle &&
+      !worker.stopping &&
+      !worker.isStreaming &&
+      !worker.isCompacting &&
+      !worker.pendingUiRequests.length
+    ) {
+      worker.recycleOnIdle = false;
+      void this.stopWorker(worker.sessionId, "compaction_config");
     }
   }
 

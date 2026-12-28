@@ -65,6 +65,18 @@ interface RawRecord {
   [key: string]: unknown;
 }
 
+function estimateTextAndImageTokensFromContent(content: unknown): number {
+  let chars = typeof content === "string" ? content.length : 0;
+  let images = 0;
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      if (block?.type === "image") images++;
+      else if (typeof block?.text === "string") chars += block.text.length;
+    }
+  }
+  return Math.ceil(chars / 4) + images * 1200;
+}
+
 const DEFAULT_TITLE = "新会话";
 const MAX_SNIPPET_LEN = 48;
 
@@ -760,6 +772,7 @@ function projectHistory(
   let thinkingLevel: string | null = null;
   let totalTokens = 0;
   let totalCostUsd = 0;
+  let latestUsageEstimated = false;
   let latestUsageTokens: number | null = null;
   let leafEntryId: string | null = null;
 
@@ -819,6 +832,20 @@ function projectHistory(
         tokensAfter: typeof entry.tokensAfter === "number" ? entry.tokensAfter : null,
         auto: Boolean(entry.fromHook ?? entry.auto ?? false),
       };
+      latestUsageEstimated = !compactMsg.tokensAfter || !Number.isFinite(compactMsg.tokensAfter) || compactMsg.tokensAfter < 0;
+      if (latestUsageEstimated) {
+        let estimate = estimateTextAndImageTokensFromContent(compactMsg.summary);
+        const kept = asNonEmptyString(entry.firstKeptEntryId);
+        const start = kept ? branch.findIndex((item) => item.id === kept) : -1;
+        for (let j = start; j >= 0 && j < i; j++) {
+          const item = branch[j]!;
+          const msg = item.message as Record<string, unknown> | undefined;
+          if (item.type === "message" && msg && ["user", "assistant", "toolResult"].includes(String(msg.role)))
+            estimate += estimateTextAndImageTokensFromContent(msg.content);
+        }
+        compactMsg.tokensAfter = estimate;
+      }
+      latestUsageTokens = compactMsg.tokensAfter ?? null;
       messages.push(compactMsg);
       continue;
     }
@@ -942,7 +969,10 @@ function projectHistory(
         const { tokens, costUsd } = parseUsageMetrics(msg.usage);
         if (tokens !== null) {
           totalTokens += tokens;
-          latestUsageTokens = tokens;
+          if (tokens > 0 && msg.stopReason !== "error" && msg.stopReason !== "aborted") {
+            latestUsageTokens = tokens;
+            latestUsageEstimated = false;
+          }
         }
         if (costUsd !== null) {
           totalCostUsd += costUsd;
@@ -1029,6 +1059,7 @@ function projectHistory(
     latestUsageTokens !== null
       ? {
           tokens: latestUsageTokens,
+          ...(latestUsageEstimated ? { estimated: true } : {}),
           contextWindow: 0,
           percent: null,
         }
