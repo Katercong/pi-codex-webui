@@ -7,4 +7,5 @@ export { CodeCard, MarkdownRenderer, type CodeCardProps, type MarkdownRendererPr
 export { MessageBubble, type MessageBubbleProps } from "./MessageBubble";
 export { ProcessPanel, type ProcessPanelProps } from "./ProcessPanel";
 export { RunStatusRow, ElapsedTimer, formatElapsed, getRunStageLabel } from "./RunStatusRow";
+export { TaskPlanCard, type TaskPlanCardProps } from "./TaskPlanCard";
 export { TimelineMarker, type TimelineMarkerProps } from "./TimelineMarker";

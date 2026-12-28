@@ -2,7 +2,14 @@
 
 import { memo, useRef, useCallback, useMemo, useState, type ReactNode } from "react";
 
-import type { AssistantMessage, ChatMessage, GeneratedImageAsset, ImageAttachment, UserMessage } from "@shared/index";
+import type {
+  AssistantMessage,
+  ChatMessage,
+  GeneratedImageAsset,
+  ImageAttachment,
+  TaskPlanSnapshot,
+  UserMessage,
+} from "@shared/index";
 
 import { stepsEqual } from "../../state/messageReconcile";
 import { type RunStage, useChatActions, type LightboxImage } from "../../state/AppProvider";
@@ -17,6 +24,8 @@ import { extractLocalImageAssets, imageSources, withImagePreviewWidth } from "./
 import { isReadToolName } from "./stageModel";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ProcessPanel } from "./ProcessPanel";
+import { TaskPlanCard } from "./TaskPlanCard";
+import { plansEqual } from "./taskPlan";
 import { TimelineMarker } from "./TimelineMarker";
 
 export interface MessageBubbleProps {
@@ -29,6 +38,7 @@ export interface MessageBubbleProps {
   runStage?: RunStage | null;
   runStartedAt?: number | null;
   turn?: number;
+  plans?: TaskPlanSnapshot[];
   onOpenDiff?: (path: string) => void;
 }
 
@@ -314,6 +324,7 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
 function bubbleEqual(a: MessageBubbleProps, b: MessageBubbleProps) {
   return (
     stepsEqual(a.steps, b.steps) &&
+    plansEqual(a.plans, b.plans) &&
     a.message === b.message &&
     a.turn === b.turn &&
     a.sessionId === b.sessionId &&
@@ -336,6 +347,7 @@ const AssistantBubble = memo(function AssistantBubble({
   failedPrompt,
   runStage,
   runStartedAt,
+  plans,
 }: MessageBubbleProps & { message: AssistantMessage }) {
   const { activeCwd, transport, markImageFailed, forkSessionAt, isLiveReveal, sendPrompt, isBusy } = useChatActions();
   const stepsRef = useRef(incoming);
@@ -516,6 +528,14 @@ const AssistantBubble = memo(function AssistantBubble({
   return (
     <article data-message-id={message.entryId ?? message.id} className="msg-row is-assistant">
       <div className="assistant-col">
+        {plans && plans.length > 0 && (
+          <div className="plan-card-list">
+            {plans.map((plan) => (
+              <TaskPlanCard key={plan.planId} plan={plan} isStreaming={message.isStreaming} />
+            ))}
+          </div>
+        )}
+
         <ProcessPanel
           isOpen={processOpen}
           userToggled={processUserToggled}
@@ -593,10 +613,26 @@ export const MessageBubble = memo(function MessageBubble({
   runStage,
   runStartedAt,
   turn,
+  plans,
   onOpenDiff,
 }: MessageBubbleProps) {
   if (message.role === "compact" || message.role === "branchSummary") {
-    return <TimelineMarker message={message} />;
+    return (
+      <>
+        <TimelineMarker message={message} />
+        {plans && plans.length > 0 && (
+          <div className="msg-row is-assistant">
+            <div className="assistant-col">
+              <div className="plan-card-list">
+                {plans.map((plan) => (
+                  <TaskPlanCard key={plan.planId} plan={plan} />
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </>
+    );
   }
   if (message.role === "user") {
     return <UserBubble message={message} />;
@@ -610,6 +646,7 @@ export const MessageBubble = memo(function MessageBubble({
       runStartedAt={runStartedAt}
       steps={steps}
       turn={turn}
+      plans={plans}
       sessionId={sessionId}
       message={message}
       onOpenDiff={onOpenDiff}

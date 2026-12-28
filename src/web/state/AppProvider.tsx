@@ -5,6 +5,7 @@ import { recall, remember } from "./tabMemory";
 import { resolveImageSrc } from "../components/chat/AgentImageCard";
 import { imageSources, extractLiveToolImages, extractLocalImageAssets } from "../components/chat/imagePaths";
 import { parseUploadedFilesFromMessage } from "../components/composer/uploadedFiles";
+import { extractPlanSnapshotFromToolResult, parseTaskPlanSnapshot } from "@shared/index";
 import type { WidgetPayload } from "@shared/index";
 import {
   createContext,
@@ -33,6 +34,7 @@ import type {
   ServerWsMessage,
   SessionSummary,
   SystemMetrics,
+  TaskPlanSnapshot,
   ThinkingLevel,
   ToolExecutionItem,
   ToolUiResourceRef,
@@ -242,6 +244,7 @@ export interface AppState {
   recentError: string | null;
   activeThinkingLevel: string | null;
   activeModelId: string | null;
+  sessionLatestPlan: TaskPlanSnapshot | null;
 
   widgets: Record<string, WidgetPayload>;
   statusItems: Record<string, string>;
@@ -549,6 +552,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [recentError, setRecentError] = useState<string | null>(null);
   const [activeThinkingLevel, setActiveThinkingLevel] = useState<string | null>("medium");
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
+  const [sessionLatestPlan, setSessionLatestPlan] = useState<TaskPlanSnapshot | null>(null);
+  const livePlanEpochRef = useRef(0);
 
   const runStageBySessionRef = useRef(new Map<string, RunStage>());
   const runStartBySessionRef = useRef(new Map<string, number>());
@@ -771,6 +776,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (id: string) => {
       if (!transport) return;
       const version = ++revision.current;
+      const planEpochAtStart = livePlanEpochRef.current;
       try {
         const h = await transport.getSessionHistory(id);
         if (revision.current !== version || activeSessionRef.current?.id !== id) return;
@@ -838,6 +844,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
         if (h.thinkingLevel && !latestLevel.current.has(id)) setActiveThinkingLevel(h.thinkingLevel);
         if (h.model) setActiveModelId(h.model);
+        const historyPlan = parseTaskPlanSnapshot(h.latestPlan) ?? null;
+        setSessionLatestPlan((prev) => {
+          if (livePlanEpochRef.current !== planEpochAtStart) {
+            if (!historyPlan) return prev;
+            if (prev && prev.planId === historyPlan.planId && historyPlan.revision < prev.revision) return prev;
+            return prev ?? historyPlan;
+          }
+          if (prev && historyPlan && prev.planId === historyPlan.planId && historyPlan.revision < prev.revision) {
+            return prev;
+          }
+          return historyPlan;
+        });
         setPendingUi(normalizeClientUiRequests((h as typeof h & { pendingUiRequests?: unknown }).pendingUiRequests));
       } catch {
         if (activeSessionRef.current?.id === id) pushToast("历史加载失败，可重新连接", "err");
@@ -878,6 +896,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setPendingUi([]);
     setWidgets({});
     setStatusItems({});
+    livePlanEpochRef.current = 0;
+    setSessionLatestPlan(null);
     if (activeSessionId) remember("active", activeSessionId);
     previousId.current = activeSessionId;
     const draft = activeSessionId ? drafts.current.get(activeSessionId) : null;
@@ -1123,14 +1143,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setPendingUi(normalizeClientUiRequests(message.pendingUiRequests));
         setSessionRetry(message.sessionId, message.retryState ?? null);
         setSessionCompactionReason(message.sessionId, message.compactionReason ?? null);
+        if (message.latestPlan !== undefined) {
+          const parsedSnapPlan = parseTaskPlanSnapshot(message.latestPlan);
+          if (parsedSnapPlan) {
+            livePlanEpochRef.current += 1;
+            setSessionLatestPlan((prev) =>
+              prev && prev.planId === parsedSnapPlan.planId && parsedSnapPlan.revision < prev.revision
+                ? prev
+                : parsedSnapPlan,
+            );
+          }
+        }
         const hasPendingPrompt = Array.from(pending.current.values()).some(
           (item) => item.sessionId === message.sessionId && item.bubble.delivery === "pending",
         );
         if (message.isStreaming) {
-          const tools = Object.values(message.activeTools).filter(
-            (v): v is ReturnType<typeof emptyReply>["tools"][number] =>
-              !!v && typeof v === "object" && "toolCallId" in v,
-          );
+          const tools = Object.values(message.activeTools)
+            .filter(
+              (v): v is ReturnType<typeof emptyReply>["tools"][number] =>
+                !!v && typeof v === "object" && "toolCallId" in v,
+            )
+            .map((tool) => {
+              const rawTool = tool as unknown as Record<string, unknown>;
+              const normalizedPlan =
+                parseTaskPlanSnapshot(tool.planSnapshot) ??
+                extractPlanSnapshotFromToolResult(rawTool.result);
+              return normalizedPlan ? { ...tool, planSnapshot: normalizedPlan } : tool;
+            });
           const hasRunningTool = tools.some((t) => t.status === "running");
           if (message.partialAssistant) {
             const partial = message.partialAssistant as {
@@ -1532,6 +1571,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
                   : undefined;
               extractedUi = { uri: rawUiUri, ...(serverName ? { serverName } : {}), ...(title ? { title } : {}) };
             }
+            const livePlan = extractPlanSnapshotFromToolResult(event.result);
             nextTools[toolIdx] = {
               ...nextTools[toolIdx],
               output: resultText(event.result) || nextTools[toolIdx].output,
@@ -1540,6 +1580,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               durationMs,
               finishedAt: new Date().toISOString(),
               ...(extractedUi ? { uiResource: extractedUi } : {}),
+              ...(livePlan ? { planSnapshot: livePlan } : {}),
             };
             const liveImages = extractLiveToolImages(
               event.result,
@@ -1559,6 +1600,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
             copy[idx] = { ...current, tools: nextTools, images: nextImages };
             return copy;
           });
+          const livePlan = extractPlanSnapshotFromToolResult(event.result);
+          if (livePlan) {
+            livePlanEpochRef.current += 1;
+            setSessionLatestPlan((prev) =>
+              prev && prev.planId === livePlan.planId && livePlan.revision < prev.revision
+                ? prev
+                : livePlan,
+            );
+          }
           const latest = messagesRef.current;
           const owner = assistantIndex(latest, null, toolCallId);
           const current = latest[owner];
@@ -2461,6 +2511,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       recentError,
       activeThinkingLevel,
       activeModelId,
+      sessionLatestPlan,
 
       widgets,
       statusItems,
@@ -2568,6 +2619,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       recentError,
       activeThinkingLevel,
       activeModelId,
+      sessionLatestPlan,
       widgets,
       statusItems,
       composerText,

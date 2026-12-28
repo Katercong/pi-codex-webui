@@ -1,3 +1,5 @@
+import { latestSnapshot } from "./task-plan-core.js";
+import { extractPlanSnapshotFromToolResult, type TaskPlanSnapshot } from "../shared/plan.js";
 /**
  * 内存自适应 Worker 池：严格懒启动、LRU 空闲回收、防 OOM 限流、有界事件环形缓冲与状态快照重建。
  */
@@ -186,6 +188,7 @@ interface WorkerRecord {
   availableThinkingLevels: string[];
   contextUsage: ContextUsage | null;
   partialAssistant: PartialAssistantState | Record<string, unknown> | null;
+  latestPlan: TaskPlanSnapshot | null;
   activeTools: Record<string, unknown>;
   queue: QueueState;
   pendingUiRequests: ExtensionUiRequest[];
@@ -392,6 +395,7 @@ export class WorkerPool extends EventEmitter {
         availableThinkingLevels: [],
         contextUsage: null,
         partialAssistant: null,
+        latestPlan: null,
         activeTools: {},
         queue: { steering: [], followUp: [] },
         pendingUiRequests: [],
@@ -894,6 +898,8 @@ export class WorkerPool extends EventEmitter {
         break;
       }
       case "tool_execution_end": {
+        const planSnapshot = extractPlanSnapshotFromToolResult(event.result);
+        worker.latestPlan = latestSnapshot(worker.latestPlan, planSnapshot);
         const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : "";
         if (toolCallId) {
           const existing = (worker.activeTools[toolCallId] as Record<string, unknown> | undefined) ?? {
@@ -905,6 +911,7 @@ export class WorkerPool extends EventEmitter {
           const isError = Boolean(event.isError);
           worker.activeTools[toolCallId] = {
             ...existing,
+            ...(planSnapshot ? { planSnapshot } : {}),
             status: isError ? "error" : "done",
             isError,
             durationMs: typeof event.durationMs === "number" ? event.durationMs : null,
@@ -1251,6 +1258,7 @@ export class WorkerPool extends EventEmitter {
       availableThinkingLevels: [...worker.availableThinkingLevels],
       contextUsage: worker.contextUsage ? { ...worker.contextUsage } : null,
       partialAssistant: worker.partialAssistant ? structuredClone(worker.partialAssistant) : null,
+      latestPlan: worker.latestPlan ? structuredClone(worker.latestPlan) : null,
       activeTools: { ...worker.activeTools },
       queue: {
         steering: [...worker.queue.steering],

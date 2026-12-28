@@ -666,3 +666,25 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - `GET /api/system/web-search`：返回脱敏后的 `MaskedWebSearchConfig`（`{ provider, hasTavilyKey, maskedTavilyKey, hasBraveKey, maskedBraveKey, searxngUrl }`，永不返回明文密钥）。
   - `POST /api/system/web-search`：接收 `WebSearchConfigUpdateRequest`（留空保留旧密钥，仅 `clearTavilyKey: true` / `clearBraveKey: true` 清空，校验密钥格式与 `http(s)` 地址，文件损坏拒绝覆写），原子写入 `<agentDir>/webui-web-search.json`（`0o600`），实时生效无需重启 Worker。
   - `POST /api/system/web-search/test`：基于当前配置与可选草稿补丁执行轻量连通测试（支持可选 `query`），返回 `WebSearchTestResponse`（`{ ok, provider, latencyMs, resultCount, error? }`）。
+
+### 自主多阶段规划 `plan_set` / `plan_update` 与 `/plan`（v0.12.0）
+
+- **共享契约（`src/shared/plan.ts`、`src/shared/session.ts`、`src/shared/protocol.ts`）**：
+  - `PlanStepStatus`: `"pending" | "in_progress" | "done" | "skipped" | "failed"`（`done` 与 `skipped` 均视为终态并计入完成百分比）。
+  - `PlanStep`: `{ id: string; title: string; status: PlanStepStatus; note?: string }`。
+  - `PlanPhase`: `{ id: string; title: string; summary?: string; steps: PlanStep[] }`。
+  - `TaskPlanSnapshot`: `{ version: 1; planId: string; title: string; summary?: string; phases: PlanPhase[]; updatedAt: string; revision: number }`（上限 `8` 个阶段、每阶段 `12` 步、全局 `40` 步，标题 `<= 120`、摘要 `<= 400`、步骤标题 `<= 160`、备注 `<= 240`）。
+  - `PlanProgressSummary`: `{ total, done, inProgress, pending, skipped, failed, percent, state: "pending" | "in_progress" | "done" | "failed" }`。
+  - `parseTaskPlanSnapshot` / `extractPlanSnapshotFromToolResult` / `summarizePlanProgress` 由前后端共用（基于 `Set` 检查 ID 唯一性以防止 `Object.prototype` 原型键污染）。
+  - `ToolExecutionItem` 新增可选 `planSnapshot?: TaskPlanSnapshot | null`。
+  - `SessionHistoryResponse` 新增可选 `latestPlan?: TaskPlanSnapshot | null`。
+  - `ThreadSnapshot` 新增可选 `latestPlan?: TaskPlanSnapshot | null`。
+- **内置工具与命令（`src/server/task-plan-core.ts`、`src/server/webui-tools-extension.ts`）**：
+  - `plan_set`：制定新计划或按显式 `planId` 更新同名计划。支持多阶段 `phases` 及平铺 `steps` 兜底（自动包装为单阶段「执行步骤」），自动生成并去重 `phaseId` 与全局唯一 `stepId`。若显式传入当前分支已出现过的 `planId`，基于分支内该 `planId` 的历史最高 `revision` 递增而不重置为 `1`。
+  - `plan_update`：支持 `planId` 校验、标题/摘要更新、`updates` 批量更新、顶层单步简写 `stepId`、`addSteps`（单次上限 `10` 条）与 `addPhases`；`note: ""` 或 `null` 清空备注；无实际变更时不递增 `revision`。
+  - **持久化与恢复语义**：每次有效变更同步调用 `pi.appendEntry("webui-plan", plan)` 并返回 `details: { kind: "taskPlan", action, plan }`；`session-reader.ts` 在投影活跃分支时同时识别 `custom`（`customType === "webui-plan"`）与 `toolResult.details` 并保持同 `planId` 不降级 `revision`（`readSessionIndexEntry` 跳过 `custom` 条目不污染计数与搜索）；`WorkerPool` 在 `tool_execution_end` 写入 `activeTools[toolCallId].planSnapshot` 与 `ThreadSnapshot.latestPlan`；分支切换或分叉按各自活跃分支隔离恢复。
+  - **`/plan` 斜杠命令**：前端 `SlashCommandPopover` 内建预置并去重。用户消息仅保留简洁的 `/plan` 或 `/plan <任务目标>`，内部自主执行指令通过无状态 `context` 钩子在发往模型前于内存副本中展开，不写入磁盘 JSONL、不出现在前端对话栏中。
+- **前端内联实时计划卡片（`TaskPlanCard`、`taskPlan.ts`）**：
+  - 仅在对话流内联渲染（不叠加输入框上方吸顶条，不包含 `[role="timer"]`）。按 `planId` 去重并挂接到最后一次更新它的消息行；同一计划更新原地刷新，新 `planId` 新增卡片；若历史或运行态快照中的 `latestPlan` 未出现在工具结果中且未全部终态，则兜底挂接到最后一条 assistant 或 compact 行。
+  - 历史请求回包受实时计划版本计数与 `revision` 双重保护，延迟返回的历史响应不会覆盖或清空已收到的较新实时计划快照。
+  - 多阶段默认展开策略：单阶段默认展开；多阶段默认展开含 `in_progress` 或 `failed` 的阶段（否则展开首个含 `pending` 的阶段），已完成与后续待办阶段默认折叠并保留用户手动切换状态。

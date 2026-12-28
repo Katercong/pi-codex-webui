@@ -182,6 +182,27 @@ export function IconCheck(props: IconProps) {
   );
 }
 
+export function IconListChecks(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="m3 7 1.8 1.8L8 5.5" />
+      <path d="M12 7h9" />
+      <path d="m3 14 1.8 1.8L8 12.5" />
+      <path d="M12 14h9" />
+      <path d="M12 20h9" />
+      <circle cx="5.5" cy="20" r="1.2" />
+    </Svg>
+  );
+}
+
+export function IconMinus(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M6 12h12" />
+    </Svg>
+  );
+}
+
 export function IconAborted(props: IconProps) {
   return (
     <Svg {...props}>

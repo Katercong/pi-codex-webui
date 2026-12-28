@@ -1319,3 +1319,377 @@ button.live-activity-bar:hover {
     min-height: 40px;
   }
 }
+
+/* ============================== 内联实时任务计划卡片 ============================== */
+
+.plan-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plan-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  transition: border-color 160ms var(--ease-out);
+}
+
+.plan-card[data-state="in_progress"] {
+  border-color: color-mix(in srgb, var(--status-running) 34%, var(--line));
+}
+
+.plan-card[data-state="failed"] {
+  border-color: color-mix(in srgb, var(--status-err) 36%, var(--line));
+}
+
+.plan-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  text-align: left;
+  color: var(--ink-1);
+  transition: background-color 140ms var(--ease-out);
+}
+
+.plan-card-head:hover {
+  background: var(--bg-hover);
+}
+
+.plan-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.plan-card[data-state="in_progress"] .plan-card-icon {
+  color: var(--status-running);
+}
+
+.plan-card[data-state="done"] .plan-card-icon {
+  color: var(--status-ok);
+}
+
+.plan-card[data-state="failed"] .plan-card-icon {
+  color: var(--status-err);
+}
+
+.plan-card-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.plan-card-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-ui);
+  font-weight: 600;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-state-badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: var(--text-micro);
+  font-weight: 500;
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+}
+
+.plan-state-badge[data-state="in_progress"] {
+  border-color: color-mix(in srgb, var(--status-running) 30%, transparent);
+  background: var(--status-running-soft);
+  color: var(--status-running);
+}
+
+.plan-state-badge[data-state="done"] {
+  border-color: color-mix(in srgb, var(--status-ok) 30%, transparent);
+  background: var(--status-ok-soft);
+  color: var(--status-ok);
+}
+
+.plan-state-badge[data-state="failed"] {
+  border-color: color-mix(in srgb, var(--status-err) 30%, transparent);
+  background: var(--status-err-soft);
+  color: var(--status-err);
+}
+
+.plan-card-count {
+  flex-shrink: 0;
+  font-size: var(--text-num);
+  color: var(--ink-2);
+}
+
+.plan-card-chev,
+.plan-phase-chev {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--ink-3);
+  transition: transform 180ms var(--ease-out);
+}
+
+.plan-card[data-open="true"] .plan-card-chev,
+.plan-phase[data-open="true"] .plan-phase-chev {
+  transform: rotate(90deg);
+}
+
+.plan-progress-track {
+  height: 3px;
+  width: 100%;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.plan-progress-fill {
+  height: 100%;
+  background: var(--ink-3);
+  transition: width 240ms var(--ease-out), background-color 200ms var(--ease-out);
+}
+
+.plan-progress-fill[data-state="in_progress"] {
+  background: var(--status-running);
+}
+
+.plan-progress-fill[data-state="done"] {
+  background: var(--status-ok);
+}
+
+.plan-progress-fill[data-state="failed"] {
+  background: var(--status-err);
+}
+
+.plan-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 10px;
+}
+
+.plan-card-summary {
+  margin: 0;
+  font-size: var(--text-num);
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.plan-phases {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plan-phase {
+  border-radius: var(--radius-sm);
+}
+
+.plan-phase-trigger {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 30px;
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-1);
+  font-size: var(--text-num);
+  text-align: left;
+  transition: background-color 140ms var(--ease-out);
+}
+
+.plan-phase-trigger:hover {
+  background: var(--bg-hover);
+}
+
+.plan-phase-icon,
+.plan-step-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.plan-phase-icon svg,
+.plan-step-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.plan-icon-done {
+  color: var(--status-ok);
+}
+
+.plan-icon-failed {
+  color: var(--status-err);
+}
+
+.plan-icon-skipped {
+  color: var(--ink-3);
+}
+
+.plan-dot-pending {
+  width: 8px;
+  height: 8px;
+  border-radius: 99px;
+  border: 1.5px solid var(--ink-3);
+}
+
+.plan-phase-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-phase[data-status="done"] .plan-phase-title {
+  color: var(--ink-2);
+}
+
+.plan-phase-count {
+  flex-shrink: 0;
+  font-size: var(--text-micro);
+  color: var(--ink-3);
+}
+
+.plan-phase-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 0 4px 20px;
+}
+
+.plan-phase[data-open="true"] .plan-phase-body {
+  padding-top: 4px;
+}
+
+.plan-phases > .plan-phase:only-child > .plan-phase-body {
+  padding-left: 2px;
+}
+
+.plan-phase-summary {
+  margin: 0 0 2px;
+  font-size: var(--text-micro);
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+
+.plan-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plan-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-ui);
+  line-height: 1.45;
+}
+
+.plan-step .plan-step-icon {
+  margin-top: 3px;
+}
+
+.plan-step-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.plan-step-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plan-step-title {
+  color: var(--ink-1);
+  overflow-wrap: anywhere;
+}
+
+.plan-step[data-status="done"] .plan-step-title {
+  color: var(--ink-2);
+}
+
+.plan-step[data-status="skipped"] .plan-step-title {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+
+.plan-step[data-status="failed"] .plan-step-title {
+  color: var(--status-err);
+}
+
+.plan-step-badge {
+  flex-shrink: 0;
+  font-size: var(--text-micro);
+  font-weight: 500;
+  color: var(--ink-3);
+}
+
+.plan-step-badge[data-status="in_progress"] {
+  color: var(--status-running);
+}
+
+.plan-step-badge[data-status="failed"] {
+  color: var(--status-err);
+}
+
+.plan-step-note {
+  margin-top: 1px;
+  font-size: var(--text-num);
+  line-height: 1.4;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+  .plan-card-head {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+  .plan-card-body {
+    padding: 8px 10px 10px;
+  }
+  .plan-phase-body {
+    padding-left: 12px;
+  }
+}
+
+@media (pointer: coarse) {
+  .plan-card-head,
+  .plan-phase-trigger {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plan-progress-fill,
+  .plan-card-chev,
+  .plan-phase-chev {
+    transition: none;
+  }
+}

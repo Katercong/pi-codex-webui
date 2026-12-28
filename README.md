@@ -52,6 +52,10 @@ brew install poppler unzip
   - **结构化问答卡（`ask_question`）**：交互式 Worker 自动挂载内置工具扩展。Agent 发起选择题时，WebUI 在输入框正上方内联渲染问答卡片（不遮挡上下文与代码），支持推荐徽标、单/多选、「其他」自定义输入、多题进度与非编辑态数字快捷键；断线重连与多标签页通过可重放的 `extension_ui_resolved` 事件同步关闭已回答请求；纯终端 CLI 自动回退原生 `select` / `input`。
   - **`/grill-me` 深度访谈**：冷启动即可在 `/` 命令菜单选择 `/grill-me`，驱动 Agent 先只读查阅代码，再逐分支通过问答卡对齐方案并给出推荐项；对话栏仅保留简洁命令文本，内部访谈指令在发往模型前无感展开（`v0.11.1`）。
   - **轻量联网工具（`web_fetch` & `web_search`）**：`web_fetch` 内置 SSRF 防护、逐跳重定向校验、`2 MB` 体积上限与 HTML 转干净 Markdown 截断；`web_search` 默认开箱支持免 Key DuckDuckGo 搜索，也可在左下角系统状态浮层的「联网搜索」设置中可选配置 Tavily / Brave / 自建 SearXNG（密钥全程脱敏落盘，支持在线测试连通）。
+- 自主多阶段规划与内联实时计划卡片（v0.12.0）：
+  - **规划工具与 `/plan` 命令（`plan_set` / `plan_update`）**：面对复杂多阶段任务时，Agent 可自主调用 `plan_set` 拆分阶段与步骤并直接按步执行，过程中通过 `plan_update` 实时推进状态与备注（随时可通过插话引导或停止干预）；冷启动 `/` 命令菜单预置 `/plan`，对话栏仅保留简洁命令文本，内部引导指令在发往模型前无感展开。
+  - **JSONL 持久化与分支隔离**：计划快照随 `toolResult.details` 与 `webui-plan` 自定义条目落盘会话 JSONL，刷新页面、切换会话、重启 Worker 或分叉后自动按活跃分支恢复且不污染会话索引。
+  - **对话流内联实时计划卡片**：在对话流中以单张卡片原地刷新进度条、阶段折叠状态与步骤备注（不叠加输入框上方吸顶条，不增加额外计时器），支持明暗双主题与 390px 移动端零横向溢出。
 
 详见 [接口规范](SPEC.md)、[升级与验收](HANDOFF.md)。
 
@@ -76,6 +80,7 @@ node test/browser-plugins.mjs
 node test/browser-panels.mjs
 node test/browser-images.mjs
 node test/browser-uploads.mjs
+node test/browser-plan.mjs
 ```
 
 `test/browser-images.mjs` 自建临时隔离服务（无需预设 `WEBUI_TEST_URL`），在桌面（1440px）与移动端（390px）视口验证双通道图片上传（原图落盘与移除清理）、系统浮层 `2/4/8 MB` 图片上下文上限切换持久化、历史图片 URL 懒加载、工作区路径自动预览卡（缺失路径静默隐藏）、灯箱胶片条、`800%` 缩放以及并排 / 卷帘 A/B 对比。

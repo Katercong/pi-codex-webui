@@ -11,6 +11,7 @@ import { ChatHeader } from "./ChatHeader";
 import { EmptyState } from "./EmptyState";
 import { MessageBubble } from "./MessageBubble";
 import { LiveActivityBar } from "./RunStatusRow";
+import { resolveRowPlans } from "./taskPlan";
 
 export interface ChatPaneProps {
   onOpenModelManager: () => void;
@@ -61,6 +62,7 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
     runStartedAt,
     retryState,
     connectionState,
+    sessionLatestPlan,
     processUi,
     setSelectedChangePath,
     setDrawerTab,
@@ -182,6 +184,10 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
   );
 
   const rows = useMemo(() => conversationRows(messages), [messages]);
+  const plansByRow = useMemo(
+    () => resolveRowPlans(rows, sessionLatestPlan),
+    [rows, sessionLatestPlan],
+  );
   const activeAskQuestion = useMemo(
     () => pendingUi.find((item) => item.kind === "askQuestion" && item.askQuestion) ?? null,
     [pendingUi],
@@ -260,6 +266,7 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
                     turn={start}
                     sessionId={activeSessionId}
                     message={message}
+                    plans={plansByRow.get(start)}
                     onOpenDiff={handleOpenDiff}
                   />
                 );

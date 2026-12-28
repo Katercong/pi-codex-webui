@@ -5,6 +5,7 @@
 
 import type { WorkerStatus } from "./system.js";
 import type { ToolUiResourceRef } from "./panels.js";
+import type { TaskPlanSnapshot } from "./plan.js";
 
 /** Workspace 摘要（SPEC §8.2）。 */
 export interface WorkspaceSummary {
@@ -73,6 +74,7 @@ export interface ToolExecutionItem {
   finishedAt: string | null;
   miniDiff: MiniDiffLine[] | null;
   uiResource?: ToolUiResourceRef | null;
+  planSnapshot?: TaskPlanSnapshot | null;
 }
 
 /** Agent 内嵌图片输出资产。 */
@@ -176,6 +178,7 @@ export interface SessionHistoryResponse {
   totalCostUsd: number;
   leafEntryId: string | null;
   updatedAt: string;
+  latestPlan?: TaskPlanSnapshot | null;
 }
 
 /** Extension UI 阻塞弹窗方法（SPEC §4.4）。 */

@@ -9,6 +9,12 @@ import {
   formatRetryReason,
   summarizeTurnProcess,
 } from "../src/web/components/chat/stageModel.js";
+import {
+  getDefaultPhaseOpenMap,
+  getPhaseStatus,
+  resolveRowPlans,
+} from "../src/web/components/chat/taskPlan.js";
+import type { TaskPlanSnapshot } from "../src/shared/index.js";
 
 function makeTool(partial: Partial<ToolExecutionItem>): ToolExecutionItem {
   return {
@@ -22,6 +28,7 @@ function makeTool(partial: Partial<ToolExecutionItem>): ToolExecutionItem {
     startedAt: "2026-12-28T00:00:00.000Z",
     finishedAt: "2026-12-28T00:00:00.120Z",
     miniDiff: null,
+    ...(partial.planSnapshot !== undefined ? { planSnapshot: partial.planSnapshot } : {}),
   };
 }
 
@@ -176,5 +183,95 @@ describe("stageModel", () => {
     });
     assert.equal(preparing.label, "准备调用工具");
     assert.equal(preparing.target, "执行命令");
+  });
+
+  it("classifies plan_set and plan_update and resolves inline row plans cleanly", () => {
+    const setCls = classifyTool(makeTool({ toolName: "plan_set", args: { title: "重构模块" } }));
+    assert.equal(setCls.verb, "制定计划");
+    assert.equal(setCls.activeLabel, "正在制定执行计划");
+    assert.equal(classifyToolName("plan_update"), "更新计划进度");
+
+    const planRev1: TaskPlanSnapshot = {
+      version: 1,
+      planId: "plan-a",
+      title: "重构模块",
+      phases: [
+        {
+          id: "p1",
+          title: "准备阶段",
+          steps: [{ id: "s1", title: "读代码", status: "in_progress" }],
+        },
+        {
+          id: "p2",
+          title: "执行阶段",
+          steps: [{ id: "s2", title: "改代码", status: "pending" }],
+        },
+      ],
+      updatedAt: "2026-12-28T00:00:00.000Z",
+      revision: 1,
+    };
+
+    const planRev2: TaskPlanSnapshot = {
+      ...planRev1,
+      phases: [
+        {
+          id: "p1",
+          title: "准备阶段",
+          steps: [{ id: "s1", title: "读代码", status: "done" }],
+        },
+        {
+          id: "p2",
+          title: "执行阶段",
+          steps: [{ id: "s2", title: "改代码", status: "in_progress" }],
+        },
+      ],
+      updatedAt: "2026-12-28T00:01:00.000Z",
+      revision: 2,
+    };
+
+    assert.equal(getPhaseStatus(planRev2.phases[0]!), "done");
+    assert.equal(getPhaseStatus(planRev2.phases[1]!), "in_progress");
+    const openMap = getDefaultPhaseOpenMap(planRev2);
+    assert.equal(openMap.get("p1"), false);
+    assert.equal(openMap.get("p2"), true);
+
+    const rows = [
+      {
+        start: 0,
+        message: makeAssistant({
+          id: "m1",
+          tools: [makeTool({ toolCallId: "t1", toolName: "plan_set", planSnapshot: planRev1 })],
+        }),
+      },
+      {
+        start: 2,
+        message: makeAssistant({
+          id: "m2",
+          tools: [makeTool({ toolCallId: "t2", toolName: "plan_update", planSnapshot: planRev2 })],
+        }),
+      },
+    ];
+    const resolved = resolveRowPlans(rows, null);
+    assert.equal(resolved.get(0), undefined);
+    assert.deepEqual(resolved.get(2), [planRev2]);
+
+    // Fallback un-terminated plan attaches to last assistant/compact row when absent from tools
+    const orphanPlan: TaskPlanSnapshot = { ...planRev1, planId: "plan-orphan" };
+    const withFallback = resolveRowPlans(
+      [{ start: 0, message: makeAssistant({ id: "m-only" }) }],
+      orphanPlan,
+    );
+    assert.deepEqual(withFallback.get(0), [orphanPlan]);
+
+    // Terminated fallback plan is not re-attached if no tool holds it
+    const donePlan: TaskPlanSnapshot = {
+      ...orphanPlan,
+      phases: [{ id: "p1", title: "完成", steps: [{ id: "s1", title: "已做", status: "done" }] }],
+    };
+    const withoutDoneFallback = resolveRowPlans(
+      [{ start: 0, message: makeAssistant({ id: "m-only" }) }],
+      donePlan,
+    );
+    assert.equal(withoutDoneFallback.size, 0);
   });
 });

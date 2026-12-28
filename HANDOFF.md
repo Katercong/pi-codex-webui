@@ -1,4 +1,4 @@
-# v0.11.1 开发交接
+# v0.12.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,13 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览与灯箱 A/B 对比、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **自主多阶段规划模式 `plan_set` / `plan_update`、`/plan` 与内联实时计划卡片（v0.12.0）**：
+  - 共享契约（`src/shared/plan.ts`、`session.ts`、`protocol.ts`）：新增 `PlanStepStatus`、`PlanStep`、`PlanPhase`、`TaskPlanSnapshot`、`PlanProgressSummary` 及前后端共用的 `parseTaskPlanSnapshot` / `extractPlanSnapshotFromToolResult` / `summarizePlanProgress`；扩展 `ToolExecutionItem.planSnapshot`、`SessionHistoryResponse.latestPlan` 与 `ThreadSnapshot.latestPlan`。
+  - 后端核心与内置扩展（由 Codex CLI 实现并经主 Agent 复核）：新增 `src/server/task-plan-core.ts` 与 `test/task-plan.test.ts`；在 `webui-tools-extension.ts` 注册 `plan_set`、`plan_update` 与 `/plan`（无状态 `context` 钩子隐藏内部提示词，不额外注册非 `context` 事件）；在 `session-reader.ts` 与 `worker-pool.ts` 接入 `webui-plan` 自定义条目及 `toolResult.details` 持久化与分支隔离恢复。
+  - 前端体验（Gemini 实现）：新增 `src/web/components/chat/taskPlan.ts`、`TaskPlanCard.tsx` 与 `IconListChecks` / `IconMinus`，接入 `AppProvider.tsx`、`ChatPane.tsx`、`MessageBubble.tsx`、`stageModel.ts`、`SlashCommandPopover.tsx` 与 `chat.css`；对话流内联渲染单张实时更新的计划卡片（不吸顶、无额外 `[role="timer"]`），支持多阶段自动折叠与手动覆盖、明暗双主题与 390px 零横向溢出。
+  - Codex CLI 交叉审查闭环：修复显式复用旧 `planId` 时重置 `revision` 的问题（新增 `findMaxPlanRevisionFromBranch`），修复延迟返回历史请求覆盖实时 `sessionLatestPlan` 的竞态（引入 `livePlanEpochRef` 与修订号双重保护），并将新增契约字段完整同步至 `SPEC.md`。
+  - 验证：`typecheck`、`build`、全量单测（含真实 `pi --mode rpc` 加载 `/plan` 与 `/grill-me` 烟雾测试）及全套隔离浏览器回归（含新增 `test/browser-plan.mjs` 双视口测试）全部通过。
 
 - **隐藏 `/grill-me` 内部引导提示词（v0.11.1，由 Codex CLI 修复与审查）**：
   - `src/server/webui-tools-extension.ts`：导出纯函数 `expandGrillMeUserMessages`，改用无状态 `context` 钩子在发往模型前于内存副本中展开 `/grill-me` 访谈指令（支持字符串与含图片数组消息，幂等且不修改原记录）；`/grill-me` 命令在空闲与流式态均仅调用一次 `pi.sendUserMessage(displayText, { expandPromptTemplates: false, ... })`，彻底消除前端大段内部提示词气泡以及双消息入队竞态/残留 `nextTurn` 问题。

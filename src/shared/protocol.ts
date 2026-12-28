@@ -4,6 +4,7 @@
  */
 
 import type { ContextUsage, ImageAttachment, SessionSummary, ThinkingLevel } from "./session.js";
+import type { TaskPlanSnapshot } from "./plan.js";
 import type { ApiError, ConnectionState, SystemMetrics, WorkerStatus } from "./system.js";
 
 /* -------------------------------------------------------------------------- */
@@ -122,6 +123,7 @@ export interface ThreadSnapshot {
   pendingUiRequests: Record<string, unknown>[];
   statusMap: Record<string, string>;
   widgets: Record<string, WidgetPayload>;
+  latestPlan?: TaskPlanSnapshot | null;
 }
 
 export type ServerWsMessage =

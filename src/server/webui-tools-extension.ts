@@ -1,3 +1,7 @@
+import type { TaskPlanSnapshot } from "../shared/plan.js";
+import {
+  applyPlanUpdate, findMaxPlanRevisionFromBranch, formatPlanSummary, normalizePlanSetInput, PLAN_CUSTOM_ENTRY_TYPE, restoreLatestPlanFromBranch,
+} from "./task-plan-core.js";
 /**
  * pi-codex-webui 内置交互扩展：
  * - `ask_question`：结构化问答工具（WebUI 内联问答卡 / CLI 终端回退 select+input）
@@ -23,6 +27,7 @@ interface PiUiContext {
 }
 
 interface PiToolContext {
+  sessionManager?: { getBranch?: () => readonly unknown[]; getLeafId?: () => string | null };
   ui?: PiUiContext;
   isIdle?: () => boolean;
 }
@@ -34,6 +39,7 @@ interface PiToolResult {
 }
 
 interface PiExtensionApi {
+  appendEntry?: (customType: string, data?: unknown) => void;
   registerTool(tool: {
     name: string;
     label: string;
@@ -84,6 +90,21 @@ const GRILL_ME_PROMPT_TEMPLATE = (topic: string) =>
 export function expandGrillMeUserMessages<T extends { role?: string; content?: unknown }>(
   messages: T[],
 ): { changed: boolean; messages: T[] } {
+  return expandCommand(messages, "/grill-me", "请进入 /grill-me 深度访谈模式", GRILL_ME_PROMPT_TEMPLATE);
+}
+
+const planning = "复杂多阶段任务（至少三步）先调用 plan_set，再直接执行，无需等待批准。简单问答或一两步修改无需制定计划。只有只读查阅无法确定关键需求时才调用 ask_question。";
+const tracking = "开始步骤时调用 plan_update 标记 in_progress，完成、跳过或失败时标记 done、skipped 或 failed 并简记结果，切换步骤时批量更新。";
+
+export function expandPlanUserMessages<T extends { role?: string; content?: unknown }>(messages: T[]) {
+  const marker = "请进入 /plan 自主执行模式";
+  return expandCommand(messages, "/plan", marker, topic =>
+    [marker, topic || "请结合当前上下文确定任务。", planning, tracking].join("\n"));
+}
+
+function expandCommand<T extends { role?: string; content?: unknown }>(
+  messages: T[], command: string, marker: string, template: (topic: string) => string,
+): { changed: boolean; messages: T[] } {
   let changed = false;
   const expanded = messages.map((message) => {
     if (message.role !== "user") return message;
@@ -93,11 +114,11 @@ export function expandGrillMeUserMessages<T extends { role?: string; content?: u
     const text = blocks ? blocks[index]?.text : content;
     if (
       typeof text !== "string" ||
-      !(text === "/grill-me" || text.startsWith("/grill-me ") || text.startsWith("/grill-me\n")) ||
-      text.includes("请进入 /grill-me 深度访谈模式")
+      !(text === command || text.startsWith(command + " ") || text.startsWith(command + "\n")) ||
+      text.includes(marker)
     ) return message;
 
-    const prompt = GRILL_ME_PROMPT_TEMPLATE(text.slice("/grill-me".length).trim());
+    const prompt = template(text.slice(command.length).trim());
     changed = true;
     if (!blocks) return { ...message, content: prompt };
     const copy = blocks.slice();
@@ -198,8 +219,77 @@ async function runAskQuestionCliFallback(
 export default function registerWebUiTools(pi: PiExtensionApi): void {
   pi.on("context", (event) => {
     const res = expandGrillMeUserMessages(event.messages);
-    return res.changed ? { messages: res.messages } : undefined;
+    const expanded = expandPlanUserMessages(res.messages);
+    return res.changed || expanded.changed ? { messages: expanded.messages } : undefined;
   });
+
+  let activePlan: TaskPlanSnapshot | null = null;
+  let lastBranchLeafId: string | null | undefined;
+
+  function resolveCurrentPlan(ctx: PiToolContext) {
+    const manager = ctx.sessionManager;
+    const leaf = manager?.getLeafId?.();
+    if (!activePlan || (leaf !== undefined && leaf !== lastBranchLeafId)) {
+      activePlan = restoreLatestPlanFromBranch(manager?.getBranch?.() ?? []);
+      lastBranchLeafId = leaf;
+    }
+    return activePlan;
+  }
+
+  const string = { type: "string" };
+  const nullable = { type: ["string", "null"] };
+  const fields = { title: string, note: nullable, status: { type: "string", description: "pending、in_progress、done、skipped、failed" } };
+  const step = { type: "object", required: ["title"], properties: { id: string, ...fields } };
+  const steps = { type: "array", items: { anyOf: [string, step] } };
+  const phases = { type: "array", items: {
+    type: "object", required: ["title", "steps"], properties: { id: string, title: string, summary: nullable, steps },
+  } };
+  const common = { planId: string, title: string, summary: nullable };
+  const updates = { type: "array", items: {
+    type: "object", required: ["stepId"], properties: { stepId: string, ...fields },
+  } };
+  const addSteps = { type: "array", maxItems: 10, items: { anyOf: [
+    string, { ...step, properties: { ...step.properties, phaseId: string } },
+  ] } };
+
+  for (const action of ["set", "update"] as const) {
+    const set = action === "set";
+    pi.registerTool({
+      name: "plan_" + action,
+      label: set ? "制定执行计划" : "更新计划进度",
+      description: set ? "提供计划标题和 phases，各阶段包含标题与步骤，也可直接提供 steps。" : "按 stepId 更新步骤或通过 updates 批量更新，可追加阶段与步骤。",
+      promptSnippet: set ? "制定多阶段执行计划" : "更新执行计划与步骤进度",
+      promptGuidelines: [set ? planning : tracking],
+      parameters: set
+        ? { type: "object", required: ["title"], properties: { ...common, phases, steps } }
+        : { type: "object", properties: { ...common, ...fields, stepId: string, updates, addSteps, addPhases: phases } },
+      async execute(_id, params, _signal, _onUpdate, ctx) {
+        try {
+          const current = resolveCurrentPlan(ctx);
+          if (!set && !current) throw new Error("当前会话尚未制定执行计划，请先调用 plan_set");
+          const requestedPlanId = set && typeof params.planId === "string" && params.planId.trim() ? params.planId.trim() : null;
+          const historicalMaxRev =
+            requestedPlanId && ctx.sessionManager?.getBranch
+              ? findMaxPlanRevisionFromBranch(ctx.sessionManager.getBranch(), requestedPlanId)
+              : 0;
+          const { plan, changedStepIds } = set
+            ? { plan: normalizePlanSetInput(params, current, historicalMaxRev), changedStepIds: undefined }
+            : applyPlanUpdate(current!, params);
+          if (plan !== current) {
+            pi.appendEntry?.(PLAN_CUSTOM_ENTRY_TYPE, plan);
+            activePlan = plan;
+            lastBranchLeafId = ctx.sessionManager?.getLeafId?.();
+          }
+          return {
+            content: [{ type: "text", text: formatPlanSummary(plan, action, changedStepIds) }],
+            details: { kind: "taskPlan", action, plan },
+          };
+        } catch (error) {
+          return { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
+        }
+      },
+    });
+  }
 
   pi.registerTool({
     name: "ask_question",
@@ -414,6 +504,18 @@ export default function registerWebUiTools(pi: PiExtensionApi): void {
     },
   });
 
+  pi.registerCommand("plan", {
+    description: "制定执行计划并跟踪进度",
+    async handler(args, ctx) {
+      const topic = args.trim();
+      const displayText = topic ? `/plan ${topic}` : "/plan";
+      const idle = ctx.isIdle?.() ?? true;
+      pi.sendUserMessage(
+        displayText,
+        idle ? { expandPromptTemplates: false } : { deliverAs: "followUp", expandPromptTemplates: false },
+      );
+    },
+  });
   pi.registerCommand("grill-me", {
     description: "深度访谈对齐方案：先查代码再逐分支用问答卡提问并给出推荐项",
     async handler(args, ctx) {

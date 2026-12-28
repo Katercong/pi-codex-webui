@@ -1,3 +1,5 @@
+import { latestSnapshot, PLAN_CUSTOM_ENTRY_TYPE } from "./task-plan-core.js";
+import { extractPlanSnapshotFromToolResult, parseTaskPlanSnapshot, type TaskPlanSnapshot } from "../shared/plan.js";
 /**
  * Native `pi` v3 JSONL session file reader, tree projector, and file writer.
  * Pure Node.js ESM with strict LF splitting (preserving U+2028/U+2029).
@@ -760,6 +762,7 @@ function projectHistory(
   let latestUsageTokens: number | null = null;
   let leafEntryId: string | null = null;
 
+  let latestPlan: TaskPlanSnapshot | null = null;
   const messages: ChatMessage[] = [];
   const toolCallOwners = new Map<string, { tool: ToolExecutionItem; assistant: AssistantMessage }>();
 
@@ -772,6 +775,10 @@ function projectHistory(
     const timestamp = normalizeTimestamp(entry.timestamp, updatedAt);
     updatedAt = timestamp;
 
+    if (entry.type === "custom" && entry.customType === PLAN_CUSTOM_ENTRY_TYPE) {
+      latestPlan = latestSnapshot(latestPlan, parseTaskPlanSnapshot(entry.data));
+      continue;
+    }
     if (entry.type === "session_info") {
       const name = asNonEmptyString(entry.name);
       if (name) {
@@ -969,6 +976,8 @@ function projectHistory(
       }
 
       if (msg.role === "toolResult") {
+        const planSnapshot = extractPlanSnapshotFromToolResult(msg);
+        latestPlan = latestSnapshot(latestPlan, planSnapshot);
         const toolCallId = asNonEmptyString(msg.toolCallId);
         if (toolCallId) {
           const owner = toolCallOwners.get(toolCallId);
@@ -978,6 +987,7 @@ function projectHistory(
               options?.lazyImages ? { sessionId, branchIndex: i } : undefined,
             );
             const isError = Boolean(msg.isError);
+            if (planSnapshot) owner.tool.planSnapshot = planSnapshot;
             owner.tool.output = output;
             owner.tool.isError = isError;
             owner.tool.status = isError ? "error" : "done";
@@ -1023,6 +1033,7 @@ function projectHistory(
     cwd,
     title: explicitTitle ?? firstUserSnippet ?? DEFAULT_TITLE,
     messages,
+    latestPlan,
     model,
     provider,
     thinkingLevel,

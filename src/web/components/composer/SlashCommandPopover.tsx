@@ -13,6 +13,12 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandItem[] = [
     argumentHint: "可选主题",
   },
   {
+    name: "plan",
+    source: "extension",
+    description: "多阶段规划并自主按步骤执行任务",
+    argumentHint: "任务目标",
+  },
+  {
     name: "compact",
     source: "builtin",
     description: "压缩当前会话上下文",
