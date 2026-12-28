@@ -5,7 +5,12 @@ import { recall, remember } from "./tabMemory";
 import { resolveImageSrc } from "../components/chat/AgentImageCard";
 import { imageSources, extractLiveToolImages, extractLocalImageAssets } from "../components/chat/imagePaths";
 import { parseUploadedFilesFromMessage } from "../components/composer/uploadedFiles";
-import { extractPlanSnapshotFromToolResult, parseTaskPlanSnapshot } from "@shared/index";
+import {
+  extractPlanSnapshotFromToolResult,
+  extractSwarmSnapshotFromToolResult,
+  parseSwarmSessionSnapshot,
+  parseTaskPlanSnapshot,
+} from "@shared/index";
 import type { WidgetPayload } from "@shared/index";
 import {
   createContext,
@@ -33,6 +38,7 @@ import type {
   ScheduledTask,
   ServerWsMessage,
   SessionSummary,
+  SwarmSessionSnapshot,
   SystemMetrics,
   TaskPlanSnapshot,
   ThinkingLevel,
@@ -72,7 +78,7 @@ export interface ToastItem {
   undo?: () => void;
 }
 
-export type DrawerTab = "changes" | "files" | "panel";
+export type DrawerTab = "changes" | "files" | "panel" | "swarm";
 export type DiffMode = "unified" | "split";
 
 export interface AdHocPanelState {
@@ -245,6 +251,11 @@ export interface AppState {
   activeThinkingLevel: string | null;
   activeModelId: string | null;
   sessionLatestPlan: TaskPlanSnapshot | null;
+  sessionSwarm: SwarmSessionSnapshot | null;
+  selectedSwarmAgentId: string | null;
+  setSelectedSwarmAgentId: (agentId: string | null) => void;
+  openSwarmAgent: (agentId: string) => void;
+  abortSwarmAgent: (agentId: string) => Promise<void>;
 
   widgets: Record<string, WidgetPayload>;
   statusItems: Record<string, string>;
@@ -346,6 +357,8 @@ export type ChatActionsState = Pick<
   | "markImageFailed"
   | "toggleProcess"
   | "openToolUiPanel"
+  | "openSwarmAgent"
+  | "abortSwarmAgent"
 > & { activeCwd: string | null; isBusy: boolean };
 const ChatActionsContext = createContext<ChatActionsState | null>(null);
 export function useChatActions() {
@@ -554,6 +567,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
   const [sessionLatestPlan, setSessionLatestPlan] = useState<TaskPlanSnapshot | null>(null);
   const livePlanEpochRef = useRef(0);
+  const [sessionSwarm, setSessionSwarm] = useState<SwarmSessionSnapshot | null>(null);
+  const liveSwarmEpochRef = useRef(0);
+  const [selectedSwarmAgentId, setSelectedSwarmAgentId] = useState<string | null>(null);
 
   const runStageBySessionRef = useRef(new Map<string, RunStage>());
   const runStartBySessionRef = useRef(new Map<string, number>());
@@ -777,6 +793,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!transport) return;
       const version = ++revision.current;
       const planEpochAtStart = livePlanEpochRef.current;
+      const swarmEpochAtStart = liveSwarmEpochRef.current;
       try {
         const h = await transport.getSessionHistory(id);
         if (revision.current !== version || activeSessionRef.current?.id !== id) return;
@@ -856,6 +873,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
           return historyPlan;
         });
+        const historySwarm = parseSwarmSessionSnapshot(h.swarm) ?? null;
+        setSessionSwarm((prev) => {
+          if (!historySwarm) {
+            return liveSwarmEpochRef.current !== swarmEpochAtStart ? prev : null;
+          }
+          if (prev && historySwarm.revision < prev.revision) return prev;
+          return historySwarm;
+        });
         setPendingUi(normalizeClientUiRequests((h as typeof h & { pendingUiRequests?: unknown }).pendingUiRequests));
       } catch {
         if (activeSessionRef.current?.id === id) pushToast("历史加载失败，可重新连接", "err");
@@ -898,6 +923,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setStatusItems({});
     livePlanEpochRef.current = 0;
     setSessionLatestPlan(null);
+    liveSwarmEpochRef.current = 0;
+    setSessionSwarm(null);
+    setSelectedSwarmAgentId(null);
     if (activeSessionId) remember("active", activeSessionId);
     previousId.current = activeSessionId;
     const draft = activeSessionId ? drafts.current.get(activeSessionId) : null;
@@ -1001,6 +1029,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setSubscribedId(activeSessionId);
       if (message.type === "systemMetrics") {
         setMetrics(message.metrics);
+        return;
+      }
+      if (message.type === "swarmUpdated") {
+        if (message.sessionId !== activeSessionId) return;
+        const parsedSwarm = parseSwarmSessionSnapshot(message.snapshot);
+        if (parsedSwarm) {
+          liveSwarmEpochRef.current += 1;
+          setSessionSwarm((prev) =>
+            prev && parsedSwarm.revision < prev.revision ? prev : parsedSwarm,
+          );
+        }
         return;
       }
       if (message.type === "sessionUpdated") {
@@ -1151,6 +1190,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
               prev && prev.planId === parsedSnapPlan.planId && parsedSnapPlan.revision < prev.revision
                 ? prev
                 : parsedSnapPlan,
+            );
+          }
+        }
+        if (message.swarm !== undefined) {
+          const parsedSnapSwarm = parseSwarmSessionSnapshot(message.swarm);
+          if (parsedSnapSwarm) {
+            liveSwarmEpochRef.current += 1;
+            setSessionSwarm((prev) =>
+              prev && parsedSnapSwarm.revision < prev.revision ? prev : parsedSnapSwarm,
             );
           }
         }
@@ -1572,6 +1620,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               extractedUi = { uri: rawUiUri, ...(serverName ? { serverName } : {}), ...(title ? { title } : {}) };
             }
             const livePlan = extractPlanSnapshotFromToolResult(event.result);
+            const liveSwarm = extractSwarmSnapshotFromToolResult(event.result);
             nextTools[toolIdx] = {
               ...nextTools[toolIdx],
               output: resultText(event.result) || nextTools[toolIdx].output,
@@ -1581,6 +1630,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               finishedAt: new Date().toISOString(),
               ...(extractedUi ? { uiResource: extractedUi } : {}),
               ...(livePlan ? { planSnapshot: livePlan } : {}),
+              ...(liveSwarm ? { swarmSnapshot: liveSwarm } : {}),
             };
             const liveImages = extractLiveToolImages(
               event.result,
@@ -1607,6 +1657,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
               prev && prev.planId === livePlan.planId && livePlan.revision < prev.revision
                 ? prev
                 : livePlan,
+            );
+          }
+          const liveSwarm = extractSwarmSnapshotFromToolResult(event.result);
+          if (liveSwarm) {
+            liveSwarmEpochRef.current += 1;
+            setSessionSwarm((prev) =>
+              prev && liveSwarm.revision < prev.revision ? prev : liveSwarm,
             );
           }
           const latest = messagesRef.current;
@@ -2354,6 +2411,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [pushToast],
   );
 
+  const openSwarmAgent = useCallback((agentId: string) => {
+    setSelectedSwarmAgentId(agentId);
+    setDrawerTab("swarm");
+    setDrawerOpen(true);
+    if (typeof window !== "undefined" && window.innerWidth <= 960) {
+      setSidebarOpen(false);
+    }
+  }, []);
+
+  const abortSwarmAgent = useCallback(
+    async (agentId: string) => {
+      const sid = activeSessionRef.current?.id;
+      if (!transport || !sid) return;
+      try {
+        const snapshot = await transport.abortSwarmAgent(sid, agentId);
+        if (activeSessionRef.current?.id === sid) {
+          liveSwarmEpochRef.current += 1;
+          setSessionSwarm((prev) => (prev && snapshot.revision < prev.revision ? prev : snapshot));
+        }
+        pushToast("已中止子代理", "warn");
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "中止子代理失败", "err");
+      }
+    },
+    [transport, pushToast],
+  );
+
   const prefillComposer = useCallback((text: string) => {
     setComposerText((prev) => (prev.trim() ? `${prev}\n${text}` : text));
     requestAnimationFrame(() => {
@@ -2432,6 +2516,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         markImageFailed,
         toggleProcess,
         openToolUiPanel,
+        openSwarmAgent,
+        abortSwarmAgent,
         activeCwd,
         isBusy,
       },
@@ -2449,6 +2535,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       markImageFailed,
       toggleProcess,
       openToolUiPanel,
+      openSwarmAgent,
+      abortSwarmAgent,
       activeCwd,
       isBusy,
     ],
@@ -2512,6 +2600,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       activeThinkingLevel,
       activeModelId,
       sessionLatestPlan,
+      sessionSwarm,
+      selectedSwarmAgentId,
+      setSelectedSwarmAgentId,
+      openSwarmAgent,
+      abortSwarmAgent,
 
       widgets,
       statusItems,
@@ -2620,6 +2713,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       activeThinkingLevel,
       activeModelId,
       sessionLatestPlan,
+      sessionSwarm,
+      selectedSwarmAgentId,
+      openSwarmAgent,
+      abortSwarmAgent,
       widgets,
       statusItems,
       composerText,

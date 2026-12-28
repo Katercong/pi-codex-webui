@@ -216,6 +216,17 @@ export function classifyTool(tool: ToolExecutionItem): ToolClassification {
       shortTarget: title.length > 48 ? title.slice(0, 46) + "…" : title,
     };
   }
+  if (lower === "swarm") {
+    const action = typeof tool.args.action === "string" ? tool.args.action.trim() : "";
+    return {
+      kind: "other",
+      verb: "多代理协同",
+      activeLabel: "正在调度子代理",
+      doneVerb: "完成了多代理协同",
+      target: action,
+      shortTarget: action,
+    };
+  }
   if (lower === "web_search") {
     return {
       kind: "grep",
@@ -270,6 +281,7 @@ export function classifyToolName(toolName: string | null | undefined): string {
   if (lower === "ask_question") return "结构化提问";
   if (lower === "plan_set") return "制定执行计划";
   if (lower === "plan_update") return "更新计划进度";
+  if (lower === "swarm") return "多代理协同";
   if (lower === "web_search") return "联网搜索";
   if (lower === "web_fetch") return "读取网页";
   const mcp = parseMcpToolName(toolName);

@@ -809,3 +809,154 @@
   background: var(--status-err-soft);
   color: var(--status-err);
 }
+
+/* ============================== Swarm 护栏设置弹窗 ============================== */
+
+.swarm-model-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.swarm-chip {
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+  color: var(--ink-2);
+  font-size: var(--text-micro);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.swarm-chip:hover {
+  border-color: var(--line-strong);
+  color: var(--ink-1);
+}
+
+.swarm-chip.is-blocked {
+  border-color: color-mix(in srgb, var(--status-err) 40%, transparent);
+  background: var(--status-err-soft);
+  color: var(--status-err);
+}
+
+.swarm-inline-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.swarm-inline-add .ov-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.swarm-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.swarm-removable-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 8px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  color: var(--ink-1);
+  font-size: var(--text-micro);
+  max-width: 100%;
+}
+
+.swarm-tag-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 99px;
+  color: var(--ink-3);
+}
+
+.swarm-tag-remove:hover {
+  background: var(--bg-hover);
+  color: var(--ink-1);
+}
+
+.swarm-tag-remove svg {
+  width: 10px;
+  height: 10px;
+}
+
+.swarm-concurrency-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.swarm-num-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--text-num);
+  color: var(--ink-2);
+  min-width: 0;
+}
+
+.swarm-row-split {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.swarm-row-split .swarm-num-field {
+  width: 140px;
+}
+
+.swarm-switch-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  font-size: var(--text-ui);
+  color: var(--ink-1);
+  cursor: pointer;
+}
+
+.swarm-role-picker {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.swarm-picker-btn {
+  width: 100%;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-picker-menu {
+  right: 0;
+  left: 0;
+  min-width: 0;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+@media (max-width: 600px) {
+  .swarm-role-add {
+    flex-wrap: wrap;
+  }
+  .swarm-concurrency-grid {
+    gap: 6px;
+  }
+}

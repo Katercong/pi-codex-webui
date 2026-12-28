@@ -1,4 +1,4 @@
-# v0.12.0 开发交接
+# v0.13.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,12 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览与灯箱 A/B 对比、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **多模型 `swarm` 子代理协同、护栏与隔离工作区（v0.13.0）**：
+  - 共享契约（`src/shared/swarm.ts`、`session.ts`、`protocol.ts`）：新增 `SwarmAgentSummary`、`SwarmBoardTask`、`SwarmSessionSnapshot`、`SwarmAgentDetailResponse`、`SwarmGuardrailConfig`、`SwarmAvailableModel`、`ToolExecutionItem.swarmSnapshot`、`SessionHistoryResponse.swarm`、`ThreadSnapshot.swarm` 与 `swarmUpdated` WS 事件。
+  - 后端编排与安全护栏（由 Codex CLI 实现并交叉互审）：新增 `src/server/swarm-config.ts`、`src/server/swarm-service.ts` 与 `test/swarm.test.ts`；在 `webui-tools-extension.ts` 注册 `swarm` 工具与 `/swarm` 斜杠命令（无状态 `context` 钩子展开）；接入 `server.ts`（`/api/system/swarm`、`/api/sessions/:id/swarm*`、`POST /api/internal/swarm` 令牌校验及非回环监听自动启用的专用回环通道）、`session-reader.ts` 与 `worker-pool.ts`。支持并发上限、空闲自动回收与唤醒续聊、独立中止、只读工具隔离与基于 `baseCommit` 的 Git worktree 差异/合并/冲突保护。
+  - 前端体验（Gemini 实现）：新增 `swarmModel.ts`、`SwarmCard.tsx`、`SwarmAgentTab.tsx`、`SwarmSettingsModal.tsx` 与 `IconSwarm`；升级 `ReviewDrawer.tsx`（按需动态 2/3/4 标签滑块）、`SystemCapsule.tsx`、`AppProvider.tsx`（按修订号合并历史与实时快照）、`ChatPane.tsx`、`MessageBubble.tsx`、`stageModel.ts`、`SlashCommandPopover.tsx` 与样式文件。
+  - 交叉审查闭环（2 项 P1 + 3 项 P2 全清）：持久化 worktree `baseCommit` 避免遗漏子代理提交；非回环绑定 IP 自动拉起专用回环内部通道并并发去重；`abortAgent` 保留已完成/失败终态；`refreshActiveHistory` 始终按更高 `revision` 选择协同快照；完整同步 `SPEC.md` §8 契约。
 
 - **自主多阶段规划模式 `plan_set` / `plan_update`、`/plan` 与内联实时计划卡片（v0.12.0）**：
   - 共享契约（`src/shared/plan.ts`、`session.ts`、`protocol.ts`）：新增 `PlanStepStatus`、`PlanStep`、`PlanPhase`、`TaskPlanSnapshot`、`PlanProgressSummary` 及前后端共用的 `parseTaskPlanSnapshot` / `extractPlanSnapshotFromToolResult` / `summarizePlanProgress`；扩展 `ToolExecutionItem.planSnapshot`、`SessionHistoryResponse.latestPlan` 与 `ThreadSnapshot.latestPlan`。

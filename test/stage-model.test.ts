@@ -14,7 +14,12 @@ import {
   getPhaseStatus,
   resolveRowPlans,
 } from "../src/web/components/chat/taskPlan.js";
-import type { TaskPlanSnapshot } from "../src/shared/index.js";
+import {
+  getSwarmAgentStatusLabel,
+  getSwarmPermissionLabel,
+  resolveRowSwarm,
+} from "../src/web/components/chat/swarmModel.js";
+import type { SwarmSessionSnapshot, TaskPlanSnapshot } from "../src/shared/index.js";
 
 function makeTool(partial: Partial<ToolExecutionItem>): ToolExecutionItem {
   return {
@@ -273,5 +278,51 @@ describe("stageModel", () => {
       donePlan,
     );
     assert.equal(withoutDoneFallback.size, 0);
+  });
+
+  it("classifies swarm tool and resolves inline swarm card", () => {
+    const cls = classifyTool(makeTool({ toolName: "swarm", args: { action: "spawn" } }));
+    assert.equal(cls.verb, "多代理协同");
+    assert.equal(cls.activeLabel, "正在调度子代理");
+    assert.equal(classifyToolName("swarm"), "多代理协同");
+    assert.equal(getSwarmAgentStatusLabel("aborted"), "已中止");
+    assert.equal(getSwarmPermissionLabel("read_only"), "只读");
+    assert.equal(getSwarmPermissionLabel("workspace_write"), "可写");
+
+    const snap: SwarmSessionSnapshot = {
+      version: 1,
+      sessionId: "s1",
+      agents: [
+        {
+          id: "a1",
+          name: "reviewer",
+          role: "代码审查",
+          model: "mock/fast",
+          provider: "mock",
+          modelId: "fast",
+          thinkingLevel: "low",
+          permission: "read_only",
+          workspaceMode: "shared",
+          status: "running",
+          prompt: "检查变更",
+          currentActivity: "正在读取 src/server/ws.ts",
+          toolCount: 1,
+          errorMessage: null,
+          summary: null,
+          processAlive: true,
+          startedAt: "2026-12-28T00:00:00.000Z",
+          updatedAt: "2026-12-28T00:00:01.000Z",
+          finishedAt: null,
+          durationMs: null,
+        },
+      ],
+      board: [],
+      activeCount: 1,
+      maxConcurrency: 3,
+      updatedAt: "2026-12-28T00:00:01.000Z",
+      revision: 2,
+    };
+    const resolved = resolveRowSwarm([{ start: 0, message: makeAssistant({ id: "m1" }) }], snap);
+    assert.deepEqual(resolved, { rowStart: 0, snapshot: snap });
   });
 });

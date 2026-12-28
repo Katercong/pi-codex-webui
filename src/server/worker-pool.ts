@@ -1,3 +1,4 @@
+import { extractSwarmSnapshotFromToolResult, type SwarmSessionSnapshot } from "../shared/swarm.js";
 import { latestSnapshot } from "./task-plan-core.js";
 import { extractPlanSnapshotFromToolResult, type TaskPlanSnapshot } from "../shared/plan.js";
 /**
@@ -188,6 +189,7 @@ interface WorkerRecord {
   availableThinkingLevels: string[];
   contextUsage: ContextUsage | null;
   partialAssistant: PartialAssistantState | Record<string, unknown> | null;
+  latestSwarm: SwarmSessionSnapshot | null;
   latestPlan: TaskPlanSnapshot | null;
   activeTools: Record<string, unknown>;
   queue: QueueState;
@@ -395,6 +397,7 @@ export class WorkerPool extends EventEmitter {
         availableThinkingLevels: [],
         contextUsage: null,
         partialAssistant: null,
+        latestSwarm: null,
         latestPlan: null,
         activeTools: {},
         queue: { steering: [], followUp: [] },
@@ -899,6 +902,9 @@ export class WorkerPool extends EventEmitter {
       }
       case "tool_execution_end": {
         const planSnapshot = extractPlanSnapshotFromToolResult(event.result);
+        const swarmSnapshot = extractSwarmSnapshotFromToolResult(event.result);
+        if (swarmSnapshot && (!worker.latestSwarm || worker.latestSwarm.sessionId !== swarmSnapshot.sessionId ||
+          swarmSnapshot.revision > worker.latestSwarm.revision)) worker.latestSwarm = swarmSnapshot;
         worker.latestPlan = latestSnapshot(worker.latestPlan, planSnapshot);
         const toolCallId = typeof event.toolCallId === "string" ? event.toolCallId : "";
         if (toolCallId) {
@@ -911,6 +917,7 @@ export class WorkerPool extends EventEmitter {
           const isError = Boolean(event.isError);
           worker.activeTools[toolCallId] = {
             ...existing,
+            ...(swarmSnapshot ? { swarmSnapshot } : {}),
             ...(planSnapshot ? { planSnapshot } : {}),
             status: isError ? "error" : "done",
             isError,
@@ -1258,6 +1265,7 @@ export class WorkerPool extends EventEmitter {
       availableThinkingLevels: [...worker.availableThinkingLevels],
       contextUsage: worker.contextUsage ? { ...worker.contextUsage } : null,
       partialAssistant: worker.partialAssistant ? structuredClone(worker.partialAssistant) : null,
+      swarm: worker.latestSwarm ? structuredClone(worker.latestSwarm) : null,
       latestPlan: worker.latestPlan ? structuredClone(worker.latestPlan) : null,
       activeTools: { ...worker.activeTools },
       queue: {

@@ -19,6 +19,12 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandItem[] = [
     argumentHint: "任务目标",
   },
   {
+    name: "swarm",
+    source: "extension",
+    description: "调度多个不同模型子代理并行协作",
+    argumentHint: "任务目标",
+  },
+  {
     name: "compact",
     source: "builtin",
     description: "压缩当前会话上下文",

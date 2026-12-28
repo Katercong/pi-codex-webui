@@ -32,6 +32,10 @@ import type {
   RenameSessionRequest,
   ServerWsMessage,
   SessionMutationResponse,
+  SwarmAgentDetailResponse,
+  SwarmGuardrailConfig,
+  SwarmGuardrailUpdateRequest,
+  SwarmSessionSnapshot,
   UploadedFileItem,
   WebSearchConfigUpdateRequest,
   WebSearchTestResponse,
@@ -214,6 +218,14 @@ export interface CodexTransport {
   getWebSearchConfig(): Promise<MaskedWebSearchConfig>;
   setWebSearchConfig(body: WebSearchConfigUpdateRequest): Promise<MaskedWebSearchConfig>;
   testWebSearchConfig(body?: WebSearchConfigUpdateRequest & { query?: string }): Promise<WebSearchTestResponse>;
+
+  /* ------------------------------ Swarm 多代理协同 ------------------------------ */
+
+  getSwarmConfig(): Promise<SwarmGuardrailConfig>;
+  setSwarmConfig(body: SwarmGuardrailUpdateRequest): Promise<SwarmGuardrailConfig>;
+  getSessionSwarm(sessionId: string): Promise<SwarmSessionSnapshot | null>;
+  getSwarmAgentDetail(sessionId: string, agentId: string): Promise<SwarmAgentDetailResponse>;
+  abortSwarmAgent(sessionId: string, agentId: string): Promise<SwarmSessionSnapshot>;
 
   /* ------------------------------ 插件侧栏面板与 MCP App ------------------------------ */
 

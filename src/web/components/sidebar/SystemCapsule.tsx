@@ -59,9 +59,10 @@ const SEARCH_PROVIDER_LABELS: Record<WebSearchProvider, string> = {
 
 export interface SystemCapsuleProps {
   onOpenWebSearch?: () => void;
+  onOpenSwarmSettings?: () => void;
 }
 
-export function SystemCapsule({ onOpenWebSearch }: SystemCapsuleProps = {}) {
+export function SystemCapsule({ onOpenWebSearch, onOpenSwarmSettings }: SystemCapsuleProps = {}) {
   const { metrics, setTier, transport, pushToast, activeSessionId, selectSession } = useApp();
   const [open, setOpen] = useState(false);
   const [imageBudgetMb, setImageBudgetMb] = useState<ImageBudgetMb>(4);
@@ -226,6 +227,21 @@ export function SystemCapsule({ onOpenWebSearch }: SystemCapsuleProps = {}) {
                 }}
               >
                 {SEARCH_PROVIDER_LABELS[searchProvider] ?? "自动"} · 配置
+              </button>
+            </div>
+          )}
+          {onOpenSwarmSettings && (
+            <div className="kv-row">
+              <span>多代理协同</span>
+              <button
+                className="text-btn"
+                type="button"
+                onClick={() => {
+                  close();
+                  onOpenSwarmSettings();
+                }}
+              >
+                护栏配置
               </button>
             </div>
           )}

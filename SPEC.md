@@ -688,3 +688,34 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - 仅在对话流内联渲染（不叠加输入框上方吸顶条，不包含 `[role="timer"]`）。按 `planId` 去重并挂接到最后一次更新它的消息行；同一计划更新原地刷新，新 `planId` 新增卡片；若历史或运行态快照中的 `latestPlan` 未出现在工具结果中且未全部终态，则兜底挂接到最后一条 assistant 或 compact 行。
   - 历史请求回包受实时计划版本计数与 `revision` 双重保护，延迟返回的历史响应不会覆盖或清空已收到的较新实时计划快照。
   - 多阶段默认展开策略：单阶段默认展开；多阶段默认展开含 `in_progress` 或 `failed` 的阶段（否则展开首个含 `pending` 的阶段），已完成与后续待办阶段默认折叠并保留用户手动切换状态。
+
+### 多模型 Swarm 子代理协同（v0.13.0）
+
+- **共享契约（`src/shared/swarm.ts`、`src/shared/session.ts`、`src/shared/protocol.ts`）**：
+  - `SwarmAgentStatus`: `"starting" | "running" | "idle" | "done" | "error" | "aborted"`。
+  - `SwarmAgentPermission`: `"read_only" | "workspace_write"`；`SwarmWorkspaceMode`: `"shared" | "worktree"`；`SwarmBoardTaskStatus`: `"pending" | "in_progress" | "done" | "failed"`。
+  - `SwarmBoardTask`: `{ id, title, status, ownerAgentId?, note?, updatedAt }`。
+  - `SwarmAgentSummary`: `{ id, name, role, model, provider, modelId, thinkingLevel, permission, workspaceMode, worktreePath?, status, prompt, currentActivity, toolCount, errorMessage, summary, processAlive, startedAt, updatedAt, finishedAt, durationMs }`。
+  - `SwarmSessionSnapshot`: `{ version: 1, sessionId, agents, board, activeCount, maxConcurrency, updatedAt, revision }`（`revision` 随每次持久化原子更新单调递增）。
+  - `SwarmAgentDetailResponse`: `{ sessionId, agent, messages, worktreeChangedFiles?, worktreeDiff? }`。
+  - `SwarmGuardrailConfig`: `{ blockedModels: string[], roleModelPreferences: Record<string, string>, maxConcurrencyByTier: { low, standard, high }, idleReapSec: 5..300, allowWorktree: boolean }`（默认 `{ blockedModels: [], roleModelPreferences: {}, maxConcurrencyByTier: { low: 2, standard: 3, high: 4 }, idleReapSec: 30, allowWorktree: true }`）。
+  - `SwarmAvailableModel`: `{ ref, provider, id, name, reasoning, contextWindow, input }`（永不暴露 `apiKey`）。
+  - `ToolExecutionItem` 新增可选 `swarmSnapshot?: SwarmSessionSnapshot | null`；`SessionHistoryResponse` 与 `ThreadSnapshot` 新增可选 `swarm?: SwarmSessionSnapshot | null`。
+  - `ServerWsMessage` 新增 `{ type: "swarmUpdated"; sessionId: string; snapshot: SwarmSessionSnapshot }`。
+- **护栏配置、权限隔离、回收与工作树（`src/server/swarm-config.ts`、`src/server/swarm-service.ts`）**：
+  - 配置文件 `<agentDir>/webui-swarm.json`（原子写 `0o600`，`ino+mtimeMs+size` 缓存，损坏 JSON 拒绝覆写）。`blockedModels` 支持大小写不敏感精确匹配与 `*` 通配符；未指定模型时按「角色偏好 → 主会话当前模型 → `models.json` 首个允许模型」回退。
+  - 持久化目录位于 `<agentDir>/swarm/<sessionId>/`（`state.json`、`agents/<agentId>.jsonl`、`worktrees/<agentId>`），严禁路径穿越与越界符号链接，不污染主会话 `sessions/` 列表与主仓 `git status`。
+  - 子代理强制 `--no-mcp --no-extensions`，不挂载 `webui-tools-extension.js`（防递归派发与阻塞弹窗）；`read_only` 仅开放 `read,grep,find,ls`，`workspace_write` 开放 `read,edit,write,bash,grep,find,ls`。
+  - 按内存档位限制并发上限，优先回收已完成空闲进程；超过 `idleReapSec` 自动关闭进程释放内存（`processAlive: false`），后续 `send` 唤醒复用原 `.jsonl`；`abortAgent` 仅中止仍在运行的代理，保留已完成/失败终态。
+  - `worktree` 模式创建分离工作树时持久化 `baseCommit`，`diffWorktree` 与 `mergeWorktree` 均基于 `baseCommit` 计算完整差异（包含子代理在工作树内的 `git commit`），合并前校验 `git apply --check` 及未追踪文件冲突/符号链接安全。
+- **工具、命令与 HTTP 接口**：
+  - `webui-tools-extension.ts` 注册 `swarm` 工具（`action: "models" | "spawn" | "send" | "status" | "wait" | "abort" | "board" | "worktree"`）与 `/swarm` 斜杠命令（无状态 `context` 钩子隐藏内部提示词，不新增非 `context` 监听）。
+  - WebUI 模式下通过每实例随机 `internalBridgeToken` 访问 `POST /api/internal/swarm`（严格回环校验 + 常量时间令牌校验；当主服务绑定非回环指定 IP 时自动按需拉起专用 `127.0.0.1:0` 内部回环监听并在 `server.close()` 统一回收）。
+  - `GET /api/system/swarm` 与 `POST /api/system/swarm`：读写 `SwarmGuardrailConfig`。
+  - `GET /api/sessions/:id/swarm`：返回最新 `SwarmSessionSnapshot | null`。
+  - `GET /api/sessions/:id/swarm/agents/:agentId`：返回 `SwarmAgentDetailResponse`。
+  - `POST /api/sessions/:id/swarm/agents/:agentId/abort`：中止指定子代理并返回更新后快照。
+  - `GET /api/sessions/:id/history` 合并 `swarmService.getSnapshot(id)` 与历史快照（保留更高 `revision`）；`DELETE /api/sessions/:id` 同步清理对应协同进程、工作树与磁盘目录。
+- **前端展示与同步语义**：
+  - 对话流内联渲染单张 `SwarmCard`（不吸顶、无额外 `[role="timer"]`），支持单点中止、共享任务板折叠与点击打开右侧抽屉「子代理」详情标签页（`SwarmAgentTab`，自定义浮层切换，零原生 `<select>`）。
+  - `refreshActiveHistory` 合并 `swarm` 快照时始终按更高 `revision` 选新，避免延迟回包覆盖实时快照或遗漏 `wait: false` 后台完成状态。

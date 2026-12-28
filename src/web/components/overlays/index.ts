@@ -8,5 +8,6 @@ export { ExtensionUiModal, type ExtensionUiModalProps } from "./ExtensionUiModal
 export { WorkerLimitModal, type WorkerLimitModalProps } from "./WorkerLimitModal";
 export { FeedbackModal, type FeedbackModalProps } from "./FeedbackModal";
 export { WebSearchSettingsModal, type WebSearchSettingsModalProps } from "./WebSearchSettingsModal";
+export { SwarmSettingsModal, type SwarmSettingsModalProps } from "./SwarmSettingsModal";
 export { ToastContainer } from "./ToastContainer";
 export { ReconnectBanner } from "./ReconnectBanner";

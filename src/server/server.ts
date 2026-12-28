@@ -1,3 +1,5 @@
+import { SwarmService, dispatchSwarm, type SwarmRequest } from "./swarm-service.js";
+import { readSwarmConfig, writeSwarmConfig } from "./swarm-config.js";
 /**
  * HTTP REST 与 WebSocket 主服务入口。
  * 提供统一鉴权、静态资源托管、Worker 池事件广播、REST 路由与优雅停机。
@@ -87,7 +89,7 @@ export function buildInteractiveWorkerArgs(extensionPaths?: string | string[]): 
   return args;
 }
 
-const DEFAULT_VERSION = "0.12.0";
+const DEFAULT_VERSION = "0.13.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -698,6 +700,67 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   };
 
   const imageBudgetExtensionPath = path.resolve(currentFileDir, "image-budget-extension.js");
+  const internalBridgeToken = crypto.randomBytes(32).toString("hex");
+  let internalBridgeServer: http.Server | null = null;
+  let internalBridgeUrl: string | null = null;
+  let internalBridgePromise: Promise<string> | null = null;
+  const ensureInternalBridgeUrl = async (): Promise<string> => {
+    const address = httpServer.address();
+    if (!address || typeof address === "string") throw new Error("服务尚未监听");
+    const normalizedAddr = address.address.replace(/^::ffff:/, "");
+    const listensLoopback =
+      isLoopbackHost(normalizedAddr) || normalizedAddr === "0.0.0.0" || normalizedAddr === "::";
+    if (listensLoopback) {
+      return formatServerUrl(address.address === "::1" ? "::1" : "127.0.0.1", address.port);
+    }
+    if (internalBridgeUrl) return internalBridgeUrl;
+    if (internalBridgePromise) return internalBridgePromise;
+    internalBridgePromise = (async () => {
+      const server = http.createServer(async (req, res) => {
+        try {
+          if (req.url !== "/api/internal/swarm" || req.method !== "POST") {
+            sendJson(res, 404, { code: "NOT_FOUND", message: "接口不存在" });
+            return;
+          }
+          const candidate = req.headers["x-webui-internal-token"];
+          const remote = req.socket.remoteAddress?.replace(/^::ffff:/, "");
+          if (!remote || !isLoopbackHost(remote) || typeof candidate !== "string" ||
+              !timingSafeMatch(internalBridgeToken, candidate)) {
+            sendJson(res, 401, { code: "UNAUTHORIZED", message: "未授权访问" });
+            return;
+          }
+          const body = await readJsonBody<SwarmRequest & Record<string, unknown>>(req);
+          sendJson(res, 200, await dispatchSwarm(swarmService, body));
+        } catch (err) {
+          const { statusCode, body } = normalizeServerError(err);
+          sendJson(res, statusCode, body);
+        }
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => resolve());
+      });
+      const bAddr = server.address();
+      if (!bAddr || typeof bAddr === "string") {
+        server.close();
+        throw new Error("内部协同通道启动失败");
+      }
+      internalBridgeServer = server;
+      internalBridgeUrl = formatServerUrl("127.0.0.1", bAddr.port);
+      return internalBridgeUrl;
+    })();
+    try {
+      return await internalBridgePromise;
+    } finally {
+      if (!internalBridgeUrl) internalBridgePromise = null;
+    }
+  };
+  const swarmService = new SwarmService({
+    agentDir, getMemoryTier: () => workerPool.getSystemMetrics().memoryTier, piBin: options.piBin,
+    imageBudgetExtensionPath: fsSync.existsSync(imageBudgetExtensionPath) ? imageBudgetExtensionPath : undefined,
+  });
+  swarmService.on("swarmUpdated", ({ sessionId, snapshot }) =>
+    wsHub.broadcastToSession(sessionId, { type: "swarmUpdated", sessionId, snapshot }));
   const webuiToolsExtensionPath = path.resolve(currentFileDir, "webui-tools-extension.js");
   const builtinExtensions: string[] = [];
   if (fsSync.existsSync(imageBudgetExtensionPath)) builtinExtensions.push(imageBudgetExtensionPath);
@@ -710,7 +773,12 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     }
     const cwd = await pathGuard.assertAllowedWorkspace(session.cwd);
     const extraArgs = buildInteractiveWorkerArgs(builtinExtensions);
-    const extraEnv = { PI_WEBUI_AGENT_DIR: agentDir, PI_WEBUI_SESSION_ID: sessionId };
+    const bridgeUrl = await ensureInternalBridgeUrl();
+    const extraEnv = {
+      PI_WEBUI_AGENT_DIR: agentDir, PI_WEBUI_SESSION_ID: sessionId,
+      PI_WEBUI_INTERNAL_URL: bridgeUrl,
+      PI_WEBUI_INTERNAL_TOKEN: internalBridgeToken,
+    };
     await workerPool.ensureWorker(sessionId, cwd, session.filePath, session.title, extraArgs, extraEnv);
   };
 
@@ -1036,8 +1104,35 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       return;
     }
 
+    if (pathname === "/api/internal/swarm" && method === "POST") {
+      const candidate = req.headers["x-webui-internal-token"];
+      const remote = req.socket.remoteAddress?.replace(/^::ffff:/, "");
+      if (!remote || !isLoopbackHost(remote) || typeof candidate !== "string" ||
+          !timingSafeMatch(internalBridgeToken, candidate)) {
+        sendJson(res, 401, { code: "UNAUTHORIZED", message: "未授权访问" });
+        return;
+      }
+      const body = await readJsonBody<SwarmRequest & Record<string, unknown>>(req);
+      sendJson(res, 200, await dispatchSwarm(swarmService, body));
+      return;
+    }
+
     if (!safeOrigin(req) || !isAuthorized(req, url)) {
       sendJson(res, 401, { code: "UNAUTHORIZED", message: "未授权访问" } satisfies ApiError);
+      return;
+    }
+
+    if (pathname === "/api/system/swarm" && (method === "GET" || method === "POST")) {
+      sendJson(res, 200, method === "GET" ? await readSwarmConfig(agentDir)
+        : await writeSwarmConfig(agentDir, await readJsonBody(req)));
+      return;
+    }
+    const swarmRoute = /^\/api\/sessions\/([^/]+)\/swarm(?:\/agents\/([^/]+)(\/abort)?)?$/.exec(pathname);
+    if (swarmRoute && method === (swarmRoute[3] ? "POST" : "GET")) {
+      const id = decodeSegment(swarmRoute[1]!);
+      const aid = swarmRoute[2] && decodeSegment(swarmRoute[2]);
+      sendJson(res, 200, !aid ? await swarmService.getSnapshot(id)
+        : swarmRoute[3] ? await swarmService.abortAgent(id, aid) : await swarmService.getAgentDetail(id, aid));
       return;
     }
 
@@ -1293,6 +1388,9 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
           throw new ServerApiError("NOT_FOUND", "会话不存在", 404);
         }
         const history = await readSessionHistory(session.filePath, session.id, { lazyImages: true });
+        const swarm = await swarmService.getSnapshot(sessionId);
+        if (swarm && (!history.swarm || history.swarm.sessionId !== sessionId ||
+          swarm.revision >= history.swarm.revision)) history.swarm = swarm;
         if (!history.cwd && session.cwd) {
           history.cwd = session.cwd;
         }
@@ -1357,6 +1455,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       if (!deleted) {
         throw new ServerApiError("NOT_FOUND", "会话不存在", 404);
       }
+      await swarmService.cleanupSession(sessionId);
       await uploadsService.deleteSessionUploads(sessionId);
       sendNoContent(res);
       return;
@@ -1975,6 +2074,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       }
       for (const id of activeTasks.keys()) finishTask(id, "已中断");
       closingPromise = (async () => {
+        await swarmService.disposeAll();
         if (metricsTimer) {
           clearInterval(metricsTimer);
           metricsTimer = null;
@@ -1997,6 +2097,14 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
           }
         });
 
+        await new Promise<void>((resolve) => {
+          const bridge = internalBridgeServer;
+          internalBridgeServer = null;
+          internalBridgeUrl = null;
+          internalBridgePromise = null;
+          if (!bridge) return resolve();
+          bridge.close(() => resolve());
+        });
         await mcpPool.disposeAll();
         await workerPool.disposeAll();
         sessionIndex.close();

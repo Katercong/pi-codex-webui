@@ -1,3 +1,4 @@
+import { extractSwarmSnapshotFromToolResult, type SwarmSessionSnapshot } from "../shared/swarm.js";
 import { latestSnapshot, PLAN_CUSTOM_ENTRY_TYPE } from "./task-plan-core.js";
 import { extractPlanSnapshotFromToolResult, parseTaskPlanSnapshot, type TaskPlanSnapshot } from "../shared/plan.js";
 /**
@@ -762,6 +763,7 @@ function projectHistory(
   let latestUsageTokens: number | null = null;
   let leafEntryId: string | null = null;
 
+  let latestSwarm: SwarmSessionSnapshot | null = null;
   let latestPlan: TaskPlanSnapshot | null = null;
   const messages: ChatMessage[] = [];
   const toolCallOwners = new Map<string, { tool: ToolExecutionItem; assistant: AssistantMessage }>();
@@ -977,6 +979,9 @@ function projectHistory(
 
       if (msg.role === "toolResult") {
         const planSnapshot = extractPlanSnapshotFromToolResult(msg);
+        const swarmSnapshot = extractSwarmSnapshotFromToolResult(msg);
+        if (swarmSnapshot && (!latestSwarm || latestSwarm.sessionId !== swarmSnapshot.sessionId ||
+          swarmSnapshot.revision > latestSwarm.revision)) latestSwarm = swarmSnapshot;
         latestPlan = latestSnapshot(latestPlan, planSnapshot);
         const toolCallId = asNonEmptyString(msg.toolCallId);
         if (toolCallId) {
@@ -987,6 +992,7 @@ function projectHistory(
               options?.lazyImages ? { sessionId, branchIndex: i } : undefined,
             );
             const isError = Boolean(msg.isError);
+            if (swarmSnapshot) owner.tool.swarmSnapshot = swarmSnapshot;
             if (planSnapshot) owner.tool.planSnapshot = planSnapshot;
             owner.tool.output = output;
             owner.tool.isError = isError;
@@ -1033,6 +1039,7 @@ function projectHistory(
     cwd,
     title: explicitTitle ?? firstUserSnippet ?? DEFAULT_TITLE,
     messages,
+    swarm: latestSwarm,
     latestPlan,
     model,
     provider,

@@ -20,6 +20,7 @@ export interface SidebarProps {
   onOpenModelManager?: () => void;
   onOpenFeedback?: () => void;
   onOpenWebSearch?: () => void;
+  onOpenSwarmSettings?: () => void;
 }
 
 /**
@@ -34,6 +35,7 @@ export function Sidebar({
   onOpenModelManager,
   onOpenFeedback,
   onOpenWebSearch,
+  onOpenSwarmSettings,
 }: SidebarProps = {}) {
   const {
     sidebarOpen,
@@ -245,7 +247,7 @@ export function Sidebar({
         )}
       </div>
       <footer className="sidebar-foot">
-        <SystemCapsule onOpenWebSearch={onOpenWebSearch} />
+        <SystemCapsule onOpenWebSearch={onOpenWebSearch} onOpenSwarmSettings={onOpenSwarmSettings} />
         <div className="foot-actions">
           <button className="text-btn" type="button" title="切换浅色或深色外观" onClick={toggleTheme}>
             {theme === "dark" ? <IconSun /> : <IconMoon />}

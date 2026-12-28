@@ -118,7 +118,7 @@ try {
       // 2. WebSearchSettingsModal from SystemCapsule + persistence + zero overflow
       if (width === 390 && (await btn("展开侧栏").isVisible())) await btn("展开侧栏").click();
       await page.locator(".vps-capsule").click();
-      await page.getByRole("button", { name: /配置/ }).click();
+      await page.getByRole("button", { name: /· 配置/ }).click();
       await page.getByRole("dialog", { name: "联网搜索设置" }).waitFor();
       await page.getByRole("tab", { name: "Tavily" }).click();
       await page.locator("#ws-tavily-key").fill("tvly-browser-secret-9988");

@@ -5,6 +5,7 @@
 
 import type { ContextUsage, ImageAttachment, SessionSummary, ThinkingLevel } from "./session.js";
 import type { TaskPlanSnapshot } from "./plan.js";
+import type { SwarmSessionSnapshot } from "./swarm.js";
 import type { ApiError, ConnectionState, SystemMetrics, WorkerStatus } from "./system.js";
 
 /* -------------------------------------------------------------------------- */
@@ -124,6 +125,7 @@ export interface ThreadSnapshot {
   statusMap: Record<string, string>;
   widgets: Record<string, WidgetPayload>;
   latestPlan?: TaskPlanSnapshot | null;
+  swarm?: SwarmSessionSnapshot | null;
 }
 
 export type ServerWsMessage =
@@ -152,6 +154,11 @@ export type ServerWsMessage =
       sessionId: string;
       status: WorkerStatus | null;
       reason?: string;
+    }
+  | {
+      type: "swarmUpdated";
+      sessionId: string;
+      snapshot: SwarmSessionSnapshot;
     }
   | {
       type: "error";

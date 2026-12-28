@@ -1,3 +1,6 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { SwarmRequest, SwarmService } from "./swarm-service.js";
 import type { TaskPlanSnapshot } from "../shared/plan.js";
 import {
   applyPlanUpdate, findMaxPlanRevisionFromBranch, formatPlanSummary, normalizePlanSetInput, PLAN_CUSTOM_ENTRY_TYPE, restoreLatestPlanFromBranch,
@@ -27,7 +30,9 @@ interface PiUiContext {
 }
 
 interface PiToolContext {
-  sessionManager?: { getBranch?: () => readonly unknown[]; getLeafId?: () => string | null };
+  cwd?: string;
+  model?: { provider?: string; id: string };
+  sessionManager?: { getSessionId?: () => string; getBranch?: () => readonly unknown[]; getLeafId?: () => string | null };
   ui?: PiUiContext;
   isIdle?: () => boolean;
 }
@@ -100,6 +105,12 @@ export function expandPlanUserMessages<T extends { role?: string; content?: unkn
   const marker = "请进入 /plan 自主执行模式";
   return expandCommand(messages, "/plan", marker, topic =>
     [marker, topic || "请结合当前上下文确定任务。", planning, tracking].join("\n"));
+}
+
+export function expandSwarmUserMessages<T extends { role?: string; content?: unknown }>(messages: T[]) {
+  const marker = "请进入 /swarm 多代理协同模式";
+  return expandCommand(messages, "/swarm", marker, topic =>
+    [marker, topic || "请结合当前上下文确定任务。", "用 swarm 查询可用模型，按专长分配独立任务，等待并核验结果后汇总。"].join("\n"));
 }
 
 function expandCommand<T extends { role?: string; content?: unknown }>(
@@ -220,7 +231,8 @@ export default function registerWebUiTools(pi: PiExtensionApi): void {
   pi.on("context", (event) => {
     const res = expandGrillMeUserMessages(event.messages);
     const expanded = expandPlanUserMessages(res.messages);
-    return res.changed || expanded.changed ? { messages: expanded.messages } : undefined;
+    const swarm = expandSwarmUserMessages(expanded.messages);
+    return res.changed || expanded.changed || swarm.changed ? { messages: swarm.messages } : undefined;
   });
 
   let activePlan: TaskPlanSnapshot | null = null;
@@ -501,6 +513,61 @@ export default function registerWebUiTools(pi: PiExtensionApi): void {
           content: [{ type: "text", text: `联网搜索失败：${err instanceof Error ? err.message : String(err)}` }],
         };
       }
+    },
+  });
+
+  pi.registerCommand("swarm", {
+    description: "启动多代理协同",
+    async handler(args, ctx) {
+      const topic = args.trim();
+      const displayText = topic ? `/swarm ${topic}` : "/swarm";
+      const idle = ctx.isIdle?.() ?? true;
+      pi.sendUserMessage(
+        displayText,
+        idle ? { expandPromptTemplates: false } : { deliverAs: "followUp", expandPromptTemplates: false },
+      );
+    },
+  });
+  let local: SwarmService | undefined;
+  const agentFields = {
+    name: string, role: string, prompt: string, model: string, thinkingLevel: string,
+    permission: { enum: ["read_only", "workspace_write"] }, workspaceMode: { enum: ["shared", "worktree"] },
+  };
+  pi.registerTool({
+    name: "swarm", label: "多代理协同",
+    description: "查询模型，分派任务并汇总结果。spawn 使用 agents，send 使用 agentId 和 prompt。默认等待完成。board 使用 op 和 task，worktree 使用 op 和 agentId。",
+    promptGuidelines: [
+      "先查询 models，按任务难度和专长选择不同模型交叉验证。审查和调研使用 read_only。Git 仓库并行写入使用 workspace_write 和 worktree，检查差异后再合并。",
+    ],
+    parameters: { type: "object", required: ["action"], properties: {
+      action: { enum: ["models", "spawn", "send", "status", "wait", "abort", "board", "worktree"] },
+      ...agentFields, agents: { type: "array", items: { type: "object", required: ["prompt"], properties: agentFields } },
+      agentId: string, agentIds: { type: "array", items: string }, wait: { type: "boolean" }, timeoutSec: { type: "number" },
+      op: { enum: ["add", "update", "remove", "diff", "merge", "cleanup"] },
+      task: { type: "object", properties: { id: string, title: string, ownerAgentId: string, note: string,
+        status: { enum: ["pending", "in_progress", "done", "failed"] } } },
+    } },
+    async execute(_id, params, signal, _update, ctx) {
+      signal?.throwIfAborted();
+      const env = process.env;
+      const sessionId = (env.PI_WEBUI_SESSION_ID || ctx.sessionManager?.getSessionId?.() || "cli").split(":")[0]!;
+      const parentModel = ctx.model?.provider ? ctx.model.provider + "/" + ctx.model.id : ctx.model?.id;
+      const action = String(params.action);
+      const body: SwarmRequest = { sessionId, cwd: ctx.cwd || process.cwd(), parentModel, action, params };
+      let result;
+      if (env.PI_WEBUI_INTERNAL_URL && env.PI_WEBUI_INTERNAL_TOKEN) {
+        const response = await fetch(new URL("/api/internal/swarm", env.PI_WEBUI_INTERNAL_URL), {
+          method: "POST", headers: { "content-type": "application/json", "x-webui-internal-token": env.PI_WEBUI_INTERNAL_TOKEN },
+          body: JSON.stringify(body), signal,
+        });
+        result = await response.json();
+        if (!response.ok) throw new Error(result.message || "协同请求失败");
+      } else {
+        const { SwarmService, dispatchSwarm } = await import("./swarm-service.js");
+        local ??= new SwarmService({ agentDir: env.PI_WEBUI_AGENT_DIR || join(homedir(), ".pi", "agent"), getMemoryTier: () => "standard" });
+        result = await dispatchSwarm(local, body);
+      }
+      return { content: [{ type: "text", text: result.text }], details: { kind: "swarm", action, snapshot: result.snapshot } };
     },
   });
 

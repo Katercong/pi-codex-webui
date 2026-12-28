@@ -1693,3 +1693,331 @@ button.live-activity-bar:hover {
     transition: none;
   }
 }
+
+/* ============================== 多代理协同卡片（Swarm） ============================== */
+
+.swarm-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  overflow: hidden;
+  transition: border-color 160ms var(--ease-out);
+}
+
+.swarm-card[data-state="running"] {
+  border-color: color-mix(in srgb, var(--status-running) 34%, var(--line));
+}
+
+.swarm-card[data-state="failed"] {
+  border-color: color-mix(in srgb, var(--status-err) 36%, var(--line));
+}
+
+.swarm-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  text-align: left;
+  color: var(--ink-1);
+  transition: background-color 140ms var(--ease-out);
+}
+
+.swarm-card-head:hover {
+  background: var(--bg-hover);
+}
+
+.swarm-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.swarm-card[data-state="running"] .swarm-card-icon {
+  color: var(--status-running);
+}
+
+.swarm-card[data-state="done"] .swarm-card-icon {
+  color: var(--status-ok);
+}
+
+.swarm-card[data-state="failed"] .swarm-card-icon {
+  color: var(--status-err);
+}
+
+.swarm-card-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.swarm-card-title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-ui);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-state-badge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: var(--text-micro);
+  font-weight: 500;
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+}
+
+.swarm-state-badge[data-state="running"] {
+  border-color: color-mix(in srgb, var(--status-running) 30%, transparent);
+  background: var(--status-running-soft);
+  color: var(--status-running);
+}
+
+.swarm-state-badge[data-state="done"] {
+  border-color: color-mix(in srgb, var(--status-ok) 30%, transparent);
+  background: var(--status-ok-soft);
+  color: var(--status-ok);
+}
+
+.swarm-state-badge[data-state="failed"],
+.swarm-state-badge[data-state="aborted"] {
+  border-color: color-mix(in srgb, var(--status-err) 30%, transparent);
+  background: var(--status-err-soft);
+  color: var(--status-err);
+}
+
+.swarm-card-count {
+  flex-shrink: 0;
+  font-size: var(--text-num);
+  color: var(--ink-2);
+}
+
+.swarm-card-chev,
+.swarm-board-chev {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--ink-3);
+  transition: transform 180ms var(--ease-out);
+}
+
+.swarm-card[data-open="true"] .swarm-card-chev,
+.swarm-board-trigger[aria-expanded="true"] .swarm-board-chev {
+  transform: rotate(90deg);
+}
+
+.swarm-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 10px;
+}
+
+.swarm-agent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.swarm-agent-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+
+.swarm-agent-row:hover {
+  border-color: var(--line-strong);
+}
+
+.swarm-agent-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  text-align: left;
+  color: var(--ink-1);
+}
+
+.swarm-agent-state {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.swarm-agent-state svg {
+  width: 13px;
+  height: 13px;
+}
+
+.swarm-agent-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.swarm-agent-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.swarm-agent-role {
+  font-size: var(--text-ui);
+  font-weight: 600;
+  color: var(--ink-1);
+}
+
+.swarm-agent-model {
+  font-size: var(--text-micro);
+  color: var(--ink-2);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-size: var(--text-micro);
+}
+
+.swarm-tag.is-worktree {
+  border-color: color-mix(in srgb, var(--status-running) 30%, transparent);
+  color: var(--status-running);
+  background: var(--status-running-soft);
+}
+
+.swarm-agent-activity {
+  font-size: var(--text-num);
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-agent-meta {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-micro);
+  color: var(--ink-3);
+}
+
+.swarm-status-text.is-done {
+  color: var(--status-ok);
+}
+
+.swarm-status-text.is-error,
+.swarm-status-text.is-aborted {
+  color: var(--status-err);
+}
+
+.swarm-abort-btn {
+  flex-shrink: 0;
+  margin-right: 6px;
+}
+
+.swarm-board {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+
+.swarm-board-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 2px 4px;
+  font-size: var(--text-num);
+  color: var(--ink-2);
+  text-align: left;
+  border-radius: var(--radius-sm);
+}
+
+.swarm-board-trigger:hover {
+  background: var(--bg-hover);
+  color: var(--ink-1);
+}
+
+.swarm-board-count {
+  margin-left: auto;
+  color: var(--ink-3);
+}
+
+.swarm-board-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.swarm-board-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 3px 6px;
+  font-size: var(--text-num);
+}
+
+.swarm-board-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.swarm-board-title {
+  color: var(--ink-1);
+  overflow-wrap: anywhere;
+}
+
+.swarm-board-note {
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .swarm-card-head,
+  .swarm-agent-main,
+  .swarm-abort-btn {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .swarm-card-chev,
+  .swarm-board-chev {
+    transition: none;
+  }
+}

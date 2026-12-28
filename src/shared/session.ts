@@ -6,6 +6,7 @@
 import type { WorkerStatus } from "./system.js";
 import type { ToolUiResourceRef } from "./panels.js";
 import type { TaskPlanSnapshot } from "./plan.js";
+import type { SwarmSessionSnapshot } from "./swarm.js";
 
 /** Workspace 摘要（SPEC §8.2）。 */
 export interface WorkspaceSummary {
@@ -75,6 +76,7 @@ export interface ToolExecutionItem {
   miniDiff: MiniDiffLine[] | null;
   uiResource?: ToolUiResourceRef | null;
   planSnapshot?: TaskPlanSnapshot | null;
+  swarmSnapshot?: SwarmSessionSnapshot | null;
 }
 
 /** Agent 内嵌图片输出资产。 */
@@ -179,6 +181,7 @@ export interface SessionHistoryResponse {
   leafEntryId: string | null;
   updatedAt: string;
   latestPlan?: TaskPlanSnapshot | null;
+  swarm?: SwarmSessionSnapshot | null;
 }
 
 /** Extension UI 阻塞弹窗方法（SPEC §4.4）。 */

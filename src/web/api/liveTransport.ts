@@ -49,6 +49,10 @@ import type {
   SessionHistoryResponse,
   SessionMutationResponse,
   SessionSummary,
+  SwarmAgentDetailResponse,
+  SwarmGuardrailConfig,
+  SwarmGuardrailUpdateRequest,
+  SwarmSessionSnapshot,
   SystemMetrics,
   UploadedFileItem,
   WorkspaceSummary,
@@ -749,6 +753,38 @@ export class LiveTransport implements CodexTransport {
       method: "POST",
       body: JSON.stringify({ server, ...body }),
     });
+  }
+
+  /* ------------------------------ Swarm 多代理协同 ------------------------------ */
+
+  getSwarmConfig(): Promise<SwarmGuardrailConfig> {
+    return this.request<SwarmGuardrailConfig>("/api/system/swarm");
+  }
+
+  setSwarmConfig(body: SwarmGuardrailUpdateRequest): Promise<SwarmGuardrailConfig> {
+    return this.request<SwarmGuardrailConfig>("/api/system/swarm", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  getSessionSwarm(sessionId: string): Promise<SwarmSessionSnapshot | null> {
+    return this.request<SwarmSessionSnapshot | null>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/swarm`,
+    );
+  }
+
+  getSwarmAgentDetail(sessionId: string, agentId: string): Promise<SwarmAgentDetailResponse> {
+    return this.request<SwarmAgentDetailResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/swarm/agents/${encodeURIComponent(agentId)}`,
+    );
+  }
+
+  abortSwarmAgent(sessionId: string, agentId: string): Promise<SwarmSessionSnapshot> {
+    return this.request<SwarmSessionSnapshot>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/swarm/agents/${encodeURIComponent(agentId)}/abort`,
+      { method: "POST" },
+    );
   }
 }
 

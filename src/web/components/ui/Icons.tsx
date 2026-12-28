@@ -203,6 +203,19 @@ export function IconMinus(props: IconProps) {
   );
 }
 
+export function IconSwarm(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="5.5" r="2.2" />
+      <circle cx="5.5" cy="17.5" r="2.2" />
+      <circle cx="18.5" cy="17.5" r="2.2" />
+      <path d="M10.7 7.4 6.8 15.6" />
+      <path d="M13.3 7.4 17.2 15.6" />
+      <path d="M7.7 17.5h8.6" />
+    </Svg>
+  );
+}
+
 export function IconAborted(props: IconProps) {
   return (
     <Svg {...props}>

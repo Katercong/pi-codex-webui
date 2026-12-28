@@ -7,6 +7,7 @@ import type {
   ChatMessage,
   GeneratedImageAsset,
   ImageAttachment,
+  SwarmSessionSnapshot,
   TaskPlanSnapshot,
   UserMessage,
 } from "@shared/index";
@@ -24,6 +25,8 @@ import { extractLocalImageAssets, imageSources, withImagePreviewWidth } from "./
 import { isReadToolName } from "./stageModel";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { ProcessPanel } from "./ProcessPanel";
+import { SwarmCard } from "./SwarmCard";
+import { swarmEqual } from "./swarmModel";
 import { TaskPlanCard } from "./TaskPlanCard";
 import { plansEqual } from "./taskPlan";
 import { TimelineMarker } from "./TimelineMarker";
@@ -39,6 +42,7 @@ export interface MessageBubbleProps {
   runStartedAt?: number | null;
   turn?: number;
   plans?: TaskPlanSnapshot[];
+  swarm?: SwarmSessionSnapshot;
   onOpenDiff?: (path: string) => void;
 }
 
@@ -325,6 +329,7 @@ function bubbleEqual(a: MessageBubbleProps, b: MessageBubbleProps) {
   return (
     stepsEqual(a.steps, b.steps) &&
     plansEqual(a.plans, b.plans) &&
+    swarmEqual(a.swarm, b.swarm) &&
     a.message === b.message &&
     a.turn === b.turn &&
     a.sessionId === b.sessionId &&
@@ -348,6 +353,7 @@ const AssistantBubble = memo(function AssistantBubble({
   runStage,
   runStartedAt,
   plans,
+  swarm,
 }: MessageBubbleProps & { message: AssistantMessage }) {
   const { activeCwd, transport, markImageFailed, forkSessionAt, isLiveReveal, sendPrompt, isBusy } = useChatActions();
   const stepsRef = useRef(incoming);
@@ -536,6 +542,8 @@ const AssistantBubble = memo(function AssistantBubble({
           </div>
         )}
 
+        {swarm && <SwarmCard snapshot={swarm} />}
+
         <ProcessPanel
           isOpen={processOpen}
           userToggled={processUserToggled}
@@ -614,20 +622,24 @@ export const MessageBubble = memo(function MessageBubble({
   runStartedAt,
   turn,
   plans,
+  swarm,
   onOpenDiff,
 }: MessageBubbleProps) {
   if (message.role === "compact" || message.role === "branchSummary") {
     return (
       <>
         <TimelineMarker message={message} />
-        {plans && plans.length > 0 && (
+        {((plans && plans.length > 0) || swarm) && (
           <div className="msg-row is-assistant">
             <div className="assistant-col">
-              <div className="plan-card-list">
-                {plans.map((plan) => (
-                  <TaskPlanCard key={plan.planId} plan={plan} />
-                ))}
-              </div>
+              {plans && plans.length > 0 && (
+                <div className="plan-card-list">
+                  {plans.map((plan) => (
+                    <TaskPlanCard key={plan.planId} plan={plan} />
+                  ))}
+                </div>
+              )}
+              {swarm && <SwarmCard snapshot={swarm} />}
             </div>
           </div>
         )}
@@ -647,6 +659,7 @@ export const MessageBubble = memo(function MessageBubble({
       steps={steps}
       turn={turn}
       plans={plans}
+      swarm={swarm}
       sessionId={sessionId}
       message={message}
       onOpenDiff={onOpenDiff}
