@@ -216,7 +216,9 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
   }
   private save(j: Job, insert = false) {
     j.updatedAt = now();
-    j.revision++;
+    const prevRevision = j.revision;
+    if (insert) j.revision = 1;
+    else j.revision = prevRevision + 1;
     j.totalItems = j.items.length;
     j.completedItems = j.items.filter((i) => i.status === "done").length;
     j.failedItems = j.items.filter((i) => i.status === "failed").length;
@@ -224,7 +226,7 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
     const { items, ...fields } = j;
     // Only internal model keys become column names.
     const entries = Object.entries(fields).filter(
-      ([key]) => insert || !["autoRetryCount", "notifiedAt"].includes(key),
+      ([key]) => insert || !["autoRetryCount", "notifiedAt", "revision"].includes(key),
     );
     const keys = entries.map(
       ([key]) =>
@@ -236,7 +238,14 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
     );
     if (insert)
       this.db.prepare(`INSERT INTO job_runs (${keys}) VALUES (${keys.map(() => "?")})`).run(...values);
-    else this.db.prepare(`UPDATE job_runs SET ${keys.map((k) => k + "=?")} WHERE id=?`).run(...values, j.id);
+    else {
+      const row = this.db
+        .prepare(
+          `UPDATE job_runs SET ${keys.map((k) => k + "=?")}, revision=MAX(revision, ?)+1 WHERE id=? RETURNING revision`,
+        )
+        .get(...values, prevRevision, j.id) as { revision: number } | undefined;
+      if (row) j.revision = Number(row.revision);
+    }
     const stmt = this.db.prepare("INSERT OR REPLACE INTO job_items VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     for (const i of items)
       stmt.run(

@@ -830,6 +830,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [computeProbeBusy, setComputeProbeBusy] = useState(false);
   const selectedJobIdRef = useRef<string | null>(null);
   const activeCwdRef = useRef<string | null>(null);
+  const jobWsTouchRef = useRef(new Map<string, number>());
+  const jobsTickRef = useRef(0);
   selectedJobIdRef.current = selectedJobId;
   const [selectedChangePath, setSelectedChangePath] = useState<string | null>(null);
   const [filePreview, setFilePreview] = useState<FsFilePreviewResponse | null>(null);
@@ -1267,6 +1269,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       if (message.type === "jobUpdated") {
         const incoming = message.job;
+        jobWsTouchRef.current.set(incoming.id, ++jobsTickRef.current);
         const currentCwd = activeCwdRef.current;
         if (!currentCwd || incoming.cwd === currentCwd) {
           setJobs((prev) => {
@@ -1282,10 +1285,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             .getJob(incoming.id)
             .then((detail) => {
               if (selectedJobIdRef.current !== detail.id) return;
-              setActiveJobDetail((prev) => {
-                if (prev && prev.id === detail.id && detail.revision < prev.revision) return prev;
-                return detail;
-              });
+              setActiveJobDetail((prev) => mergeJobDetail(prev, detail));
             })
             .catch(() => {});
         }
@@ -2750,6 +2750,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   activeCwdRef.current = activeSession?.cwd ?? null;
 
+  const mergeJobDetail = (prev: BackgroundJobDetail | null, detail: BackgroundJobDetail): BackgroundJobDetail => {
+    if (!prev || prev.id !== detail.id) return detail;
+    if (detail.revision < prev.revision) return prev;
+    if (detail.revision === prev.revision && detail.logTotalLines < prev.logTotalLines) {
+      return { ...detail, logTail: prev.logTail, logTotalLines: prev.logTotalLines };
+    }
+    return detail;
+  };
+
   const selectJob = useCallback(
     async (id: string | null) => {
       setSelectedJobId(id);
@@ -2761,9 +2770,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       try {
         const detail = await transport.getJob(id);
         if (selectedJobIdRef.current === id) {
-          setActiveJobDetail((prev) =>
-            prev && prev.id === detail.id && detail.revision < prev.revision ? prev : detail,
-          );
+          setActiveJobDetail((prev) => mergeJobDetail(prev, detail));
         }
       } catch (error) {
         if (selectedJobIdRef.current === id) {
@@ -2778,6 +2785,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const refreshJobs = useCallback(async () => {
     if (!transport) return;
     const cwd = activeCwdRef.current;
+    const reqStartTick = jobsTickRef.current;
     setJobsLoading(true);
     try {
       const res = await transport.listJobs(cwd ? { cwd, limit: 50 } : { limit: 50 });
@@ -2796,7 +2804,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         for (const leftover of byId.values()) {
           if (cwd && leftover.cwd !== cwd) continue;
-          if (leftover.status === "running" || leftover.status === "queued") {
+          const touchedDuringReq = (jobWsTouchRef.current.get(leftover.id) ?? 0) > reqStartTick;
+          if (leftover.status === "running" || leftover.status === "queued" || touchedDuringReq) {
             next.push(leftover);
           }
         }
@@ -2809,9 +2818,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           .getJob(currentSelected)
           .then((detail) => {
             if (selectedJobIdRef.current === currentSelected) {
-              setActiveJobDetail((prev) =>
-                prev && prev.id === detail.id && detail.revision < prev.revision ? prev : detail,
-              );
+              setActiveJobDetail((prev) => mergeJobDetail(prev, detail));
             }
           })
           .catch(() => {});
@@ -2823,9 +2830,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           .getJob(firstId)
           .then((detail) => {
             if (selectedJobIdRef.current === firstId) {
-              setActiveJobDetail((prev) =>
-                prev && prev.id === detail.id && detail.revision < prev.revision ? prev : detail,
-              );
+              setActiveJobDetail((prev) => mergeJobDetail(prev, detail));
             }
           })
           .catch(() => {});

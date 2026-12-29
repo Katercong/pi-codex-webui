@@ -537,3 +537,48 @@ test("P2-08 连续失败向取消与关闭方报告", async (t) => {
   assert.equal(attempts, 3);
   await assert.rejects(jobs.close(), /mock disk failure/);
 });
+
+test("P2-01 sendCommand 明确抛错时释放通知占位", async (t) => {
+  const { jobs, agentDir, cwd } = fixture(t);
+  await jobs.close();
+  const pool = new WorkerPool({ reaperIntervalMs: 0 });
+  pool.ensureWorker = async () => {};
+  pool.getWorkerStatus = () => "idle";
+  let thrown = false;
+  pool.sendCommand = async () => {
+    thrown = true;
+    throw Object.assign(new Error("会话 Worker 不存在"), { code: "NOT_FOUND" });
+  };
+  const server = await createWebUiServer({ host: "127.0.0.1", port: 0, agentDir, workerPool: pool });
+  const post = (route: string, body: unknown) =>
+    fetch(server.url + "/api/" + route, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-webui-action": "confirm" },
+      body: JSON.stringify(body),
+    });
+  try {
+    await post("workspaces", { path: cwd });
+    const sessionId = (await (await post("sessions", { cwd, title: "jobs-throw" })).json()).id;
+    const { id } = await (
+      await post("jobs", { cwd, sessionId, notifyOnComplete: true, command: command("process.exit(0)") })
+    ).json();
+    await until(() => thrown);
+    await delay(80);
+    assert.equal((await (await fetch(server.url + "/api/jobs/" + id)).json()).notifiedAt, null);
+  } finally {
+    await server.close();
+  }
+});
+
+test("NEW-01 并发兄弟重试后 revision 单调递增不回退", async (t) => {
+  const { jobs, cwd } = fixture(t);
+  const root = await finish(jobs, jobs.startJob({ cwd, command: command("process.exit(1)"), maxAutoRetries: 3 }));
+  const sibling = jobs.retryJob(root.id, { command: waitCommand }, "agent");
+  const revBefore = jobs.getJob(sibling.id).revision;
+  const retry = jobs.retryJob(root.id, { command: command("process.exit(0)") }, "agent");
+  await finish(jobs, retry);
+  const revAfterRetry = jobs.getJob(sibling.id).revision;
+  assert.ok(revAfterRetry > revBefore);
+  const cancelled = await jobs.cancelJob(sibling.id);
+  assert.ok(cancelled.revision > revAfterRetry);
+});

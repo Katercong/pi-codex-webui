@@ -983,7 +983,17 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         }
         return { ok: true, jobId: id, sessionId, delivery, notifiedAt };
       } catch (err) {
-        if (!isManual && !sent) jobsService.clearNotified(job.id, notifiedAt);
+        const errCode = (err as { code?: unknown } | null)?.code;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const definiteNotDelivered =
+          !sent ||
+          errCode === "NOT_FOUND" ||
+          errCode === "BAD_REQUEST" ||
+          errCode === "CONFLICT" ||
+          errCode === "PI_NOT_AVAILABLE" ||
+          errCode === "WORKER_LIMIT_REACHED" ||
+          /不存在|未启动|已停止|未运行/.test(errMsg);
+        if (!isManual && definiteNotDelivered) jobsService.clearNotified(job.id, notifiedAt);
         throw err;
       }
     });
