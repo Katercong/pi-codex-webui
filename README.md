@@ -64,6 +64,9 @@ brew install poppler unzip
 - 长会话缓存与流式渲染优化（v0.8.0）：服务端新增有界 LRU JSONL 解析缓存（上限 `24` 个文件 / `16 MiB`），支持尾部签名校验的增量追加解析、内联图片数据剥离缓存、历史图片单行字节范围按需读取，并在 `SessionIndex.refreshSession` 中跳过未变更文件的重复写入。前端拆分 `ChatActionsContext`（`useChatActions`）消除流式期间历史气泡重渲染，补充消息引用复用（`reuseUnchangedMessages`）、图片路径扫描拆分与灯箱按需收集、流式 Markdown 增量前缀词法解析与块级记忆化，同时收紧逐帧吐字平滑封顶时长，显著提升长会话响应速度与流式跟手度。
 - Worker 工具增强与性能优化（v0.7.0）：交互式 Worker 自动附加只读检索工具（`+grep,+find,+ls`）与静态效率引导规则，鼓励 Agent 批量并发调用独立只读工具，规则保持完全静态以复用 Prompt KV Cache。针对图片上下文，新增无图快路径、`webui-image-budget.json` 文件属性缓存（`ino + mtimeMs + size`）、`128 KiB` 向上量化预留及 `75%` 低水位批量淘汰机制；同时优化 WorkerPool 将 `get_state` 握手移出全局 `spawnMutex`，提升多会话并发拉起响应速度。
 - 图片预览与上下文瘦身（v0.6.0）：对话流实时出图，自动按工作区/上传目录图片路径生成干净的自适应画廊预览卡（缺失路径自动隐藏，不占模型上下文）；点击任意图片可进入全屏灯箱，支持最高 `800%` 缩放、跨整场会话底部缩略图切换以及 A/B 并排 / 卷帘拖拽对比。同时旧轮工具看图自动过期为路径占位，单图主动瘦身并预留文本请求体余量，避免频繁读图撑爆上下文。
+- **`/plan` 阶段边界自动交接与同项目新会话接力（v0.21.0）**：
+  - 在输入框底部「上下文与接力」浮层（`CompactPopover`）切换到「自动交接」标签即可按需开启（默认关闭），支持配置触发上下文占比（`30–95%`）、最低 Token、最大接力次数（`1–10`）、可取消倒计时（`0–30s`）及可选的工作区文件同步路径。
+  - 在 `/plan` 多阶段任务刚完成某一干净阶段且当前上下文达标时，自动整理结构化交接文档（默认存于 `~/.pi/agent/handoffs/`，不污染 Git 状态），倒计时结束后自动回收空闲旧 Worker 并在同项目新建会话继承模型、思考档位、计划卡片与双向关联条继续执行；任意会话也可通过 `/handoff` 或浮层「立即手动交接」触发。
 - **后台长任务与算力控制面（v0.20.0）**：
   - **服务端托管异步任务引擎**：内置 `job_start` / `job_status` / `job_logs` / `job_cancel` / `job_retry` 五个工具及 `/api/jobs*`、`/api/internal/jobs` 接口；支持普通命令脱离单轮对话超时运行、实时脱敏日志流、进程组取消/超时清理与服务重启崩溃恢复（独立持久化于 `~/.pi/agent/webui-workbench.sqlite`）。
   - **轻协议分项进度与断点续跑**：脚本通过 stdout `@@WEBUI_JOB_EVENT@@ <json>` 或 `PI_WEBUI_JOB_EVENT_FILE`（JSONL）上报分项与阶段，即可在右侧抽屉「任务」Tab 查看逐格进度，异常或部分完成后一键「仅重跑失败项」；`artifact` 路径严格校验工作区边界，子进程自动隔离内部令牌。
@@ -138,7 +141,10 @@ node test/browser-uploads.mjs
 node test/browser-plan.mjs
 node test/browser-swarm.mjs
 node test/browser-jobs.mjs
+node test/browser-handoff.mjs
 ```
+
+`test/browser-handoff.mjs` 自建临时隔离服务（无需预设 `WEBUI_TEST_URL`），在桌面 `1440×900` 视口验证 `CompactPopover`「上下文压缩 / 自动交接」双标签与配置持久化刷新回显、`/handoff` 斜杠命令、无额外 `role="timer"` 的倒计时条展示与取消、`completed` 自动切换至新会话、双向 `HandoffLinkBar` 跳转与继承 `TaskPlanCard` 渲染。
 
 `test/browser-jobs.mjs` 自建临时隔离服务（无需预设 `WEBUI_TEST_URL`），在桌面 `1440×900` 视口验证 WS 实时顶栏任务胶囊、右侧抽屉「任务」Tab、分项 `1/2` 部分完成与日志、「仅重跑失败项」续跑至 `2/2`、行内中止二次确认（零原生 `window.confirm`）、算力探针配置与状态检测、跨工作区切换防误停、零原生 `<select>` 与双主题零横向溢出。
 
