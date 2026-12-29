@@ -1,4 +1,4 @@
-# v0.19.0 开发交接
+# v0.20.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,15 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **后台长任务与算力控制面（v0.20.0）**：
+  - **共享契约与独立持久化底座（`src/shared/jobs.ts`、`protocol.ts`、`SPEC.md`、`jobs-service.ts`）**：新增 `BackgroundJobStatus`/`BackgroundJobItem`/`BackgroundJobSummary`/`BackgroundJobDetail` 与 `ComputeProbe*` 契约及 WS `jobUpdated`/`jobLogChunk` 事件；新增独立工作台库 `<agentDir>/webui-workbench.sqlite`（`0o600`、`WAL`、`foreign_keys = ON`、`user_version = 1`），落盘 `job_runs`/`job_items` 并与可丢弃会话索引缓存解耦，服务重启自动将遗留 `queued`/`running` 收敛为 `failed` 并保留已完成分项。
+  - **轻协议分项进度、断点续跑与进程组清理（`managed-command.ts`、`jobs-service.ts`）**：支持 stdout `@@WEBUI_JOB_EVENT@@ <json>` 与 `PI_WEBUI_JOB_EVENT_FILE` JSONL 增量分批上报（每批 `256 KiB`、`setImmediate` 让出事件循环、上限 `4 MiB` / `5000` 事件），`artifact` 路径强制工作区边界校验防穿越/符号链接逃逸；剔除子进程 `PI_WEBUI_INTERNAL_TOKEN`/`PI_WEBUI_INTERNAL_URL`；非 Windows 独立进程组管理（正常退出检查残留、`SIGTERM` → `3s` → `SIGKILL`、`500ms` 管道收尾防挂起）；严格 LF 分帧、超长行丢弃模式、UTF-8 边界安全截断、日志脱敏（内存/DB 尾部 `200` 行，磁盘 `512 KiB`）；支持 `partial` 终态判定与「仅重跑失败项」断点续跑。
+  - **事件驱动唤醒与自动重试护栏（`jobs-service.ts`、`server.ts`）**：任务终态（`succeeded`/`partial`/`failed`）可幂等自动唤醒原会话（空闲/冷态 `prompt`，繁忙 `follow_up`；`cancelled` 不自动唤醒）；明确投递失败自动释放 `notified_at`，关闭服务时限时等待在途通知；`rootJobId` 累计自动重试额度硬护栏（`maxAutoRetries` `0..5`，默认 `2`，Agent 超限返回 `409 CONFLICT`，手动重试不受阻断）；并发兄弟重试通过 SQLite `revision = MAX(revision, ?) + 1 RETURNING revision` 保证版本号单调递增。
+  - **可选算力探针（`compute-probe-service.ts`）**：按工作区 `cwd` 原子持久化 `<agentDir>/webui-compute-probes.json`（`0o600`，逐字段严格校验、损坏拒写拒执行），提供状态检测（无法识别语义返回 `unknown`）、带二次确认的安全停机、同 `cwd` 单飞互斥、末尾 `32 KiB` 安全缓冲与输出脱敏。
+  - **内置工具、权限与编排兼容（`webui-tools-extension.ts`、`permission-guard.ts`、`orchestrator-core.ts`、`server.ts`）**：注册 `job_start`/`job_status`/`job_logs`/`job_cancel`/`job_retry`；`/api/internal/jobs` 与 CLI 回退统一执行 `interactive: false` 服务端权限校验（非 `allow` 返回 `403 FORBIDDEN_PATH`）；Orchestrator 主模只读阶段仅放行 `job_status`/`job_logs`；`session_shutdown` 仅注册一次；保持 `pi-gemini-purge`、`PI_WEBUI_*` 与 `webui-swarm.json` 完全兼容。
+  - **桌面前端（`ChatHeader.tsx`、`AppShell.tsx`、`ReviewDrawer.tsx`、`JobsTab.tsx`、`AppProvider.tsx`、`liveTransport.ts`、`stageModel.ts`、`drawer.css`、`shell.css`）**：顶栏新增实时后台任务状态胶囊，右侧抽屉常驻「任务」Tab（修复 `--tab-count` 滑块适配 3/4 页签），支持算力探针配置（首次默认勾选启用）、行内二次确认停机/中止（`cwd` 绑定防跨工作区误停）、筛选、分项进度卡片、实时日志流（`revision` 防回退、`totalLines` 增量去重、旧 REST 列表不误删请求期间 WS 新推终态任务）。
+  - **审查与验证**：经两轮 Codex CLI 只读审查与 TDD 闭环全部 **3 项 P1 + 9 项 P2 + 3 项 P3**；`pnpm typecheck`、`pnpm build`、**211/211** 单测与集成测试（含 24 项 `jobs-and-probe.test.ts` 真实回环 HTTP 测试）以及 5 套隔离浏览器回归（`browser-jobs`、`browser-panels`、`browser-swarm`、`browser-images`、`browser-uploads`）全部通过。
 
 - **自定义内存策略持久化与图片上下文上限自定义/不限模式（v0.19.0）**：
   - **共享契约与规范（`src/shared/system.ts`、`SPEC.md`）**：新增 `PresetMemoryTier`、`MemoryPolicyUpdateRequest`，扩展 `MemoryTier = PresetMemoryTier | "custom"` 与 `ImageBudgetMb = number | null`。

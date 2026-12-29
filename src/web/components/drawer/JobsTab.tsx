@@ -115,7 +115,7 @@ export function JobsTab() {
     if (!probeEditorOpen) return;
     const cfg = computeProbe?.cwd === currentCwd ? computeProbe.config : null;
     setProbeLabel(cfg?.label || "远端算力");
-    setProbeEnabled(cfg?.enabled ?? true);
+    setProbeEnabled(cfg?.updatedAt ? cfg.enabled : true);
     setProbeStatusCmd(cfg?.statusCommand ?? "");
     setProbeStopCmd(cfg?.stopCommand ?? "");
     setProbeTimeoutSec(String(cfg?.timeoutSec ?? 30));
