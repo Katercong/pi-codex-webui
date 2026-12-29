@@ -7,9 +7,18 @@
 import type {
   AgentPermissionMode,
   AgentPermissionStatus,
+  BackgroundJobDetail,
+  BackgroundJobListResponse,
+  BackgroundJobLogsResponse,
+  BackgroundJobNotifyResponse,
+  BackgroundJobRetryRequest,
+  BackgroundJobStartRequest,
   ClientWsMessage,
   CompactionConfigResponse,
   CompactionConfigUpdateRequest,
+  ComputeProbeActionResponse,
+  ComputeProbeConfigUpdateRequest,
+  ComputeProbeSnapshot,
   CreateSessionRequest,
   CreateWorkspaceRequest,
   DiscoverModelsRequest,
@@ -960,6 +969,89 @@ export class LiveTransport implements CodexTransport {
         body: JSON.stringify({ undoToken }),
       },
     );
+  }
+
+  /* ------------------------------ 后台长任务与算力探针 ------------------------------ */
+
+  listJobs(params?: {
+    cwd?: string;
+    sessionId?: string;
+    status?: string;
+    limit?: number;
+  }): Promise<BackgroundJobListResponse> {
+    const query = new URLSearchParams();
+    if (params?.cwd) query.set("cwd", params.cwd);
+    if (params?.sessionId) query.set("sessionId", params.sessionId);
+    if (params?.status) query.set("status", params.status);
+    if (params?.limit !== undefined) query.set("limit", String(params.limit));
+    const qs = query.toString();
+    return this.request<BackgroundJobListResponse>(`/api/jobs${qs ? `?${qs}` : ""}`);
+  }
+
+  startJob(body: BackgroundJobStartRequest): Promise<BackgroundJobDetail> {
+    return this.request<BackgroundJobDetail>("/api/jobs", {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  getJob(id: string): Promise<BackgroundJobDetail> {
+    return this.request<BackgroundJobDetail>(`/api/jobs/${encodeURIComponent(id)}`);
+  }
+
+  getJobLogs(id: string, offset = 0, limit = 200): Promise<BackgroundJobLogsResponse> {
+    const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+    return this.request<BackgroundJobLogsResponse>(`/api/jobs/${encodeURIComponent(id)}/logs?${query}`);
+  }
+
+  cancelJob(id: string): Promise<BackgroundJobDetail> {
+    return this.request<BackgroundJobDetail>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+    });
+  }
+
+  retryJob(id: string, body?: BackgroundJobRetryRequest): Promise<BackgroundJobDetail> {
+    return this.request<BackgroundJobDetail>(`/api/jobs/${encodeURIComponent(id)}/retry`, {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify(body ?? {}),
+    });
+  }
+
+  notifyJobToSession(id: string): Promise<BackgroundJobNotifyResponse> {
+    return this.request<BackgroundJobNotifyResponse>(`/api/jobs/${encodeURIComponent(id)}/notify`, {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+    });
+  }
+
+  getComputeProbe(cwd: string): Promise<ComputeProbeSnapshot> {
+    return this.request<ComputeProbeSnapshot>(`/api/compute-probe?cwd=${encodeURIComponent(cwd)}`);
+  }
+
+  saveComputeProbeConfig(body: ComputeProbeConfigUpdateRequest): Promise<ComputeProbeSnapshot> {
+    return this.request<ComputeProbeSnapshot>("/api/compute-probe/config", {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  checkComputeProbe(cwd: string): Promise<ComputeProbeActionResponse> {
+    return this.request<ComputeProbeActionResponse>("/api/compute-probe/check", {
+      method: "POST",
+      body: JSON.stringify({ cwd }),
+    });
+  }
+
+  stopComputeProbe(cwd: string): Promise<ComputeProbeActionResponse> {
+    return this.request<ComputeProbeActionResponse>("/api/compute-probe/stop", {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify({ cwd }),
+    });
   }
 }
 

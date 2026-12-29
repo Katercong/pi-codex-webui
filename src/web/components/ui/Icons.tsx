@@ -456,6 +456,14 @@ export function IconRotateCcw(props: IconProps) {
   );
 }
 
+export function IconActivity(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M3 12h4l2.5-7 5 14 2.5-7H21" />
+    </Svg>
+  );
+}
+
 /** 默认导出：供调用方按需聚合使用。 */
 export const Icons = {
   SidebarLeft: IconSidebarLeft,
@@ -499,4 +507,5 @@ export const Icons = {
   Shield: IconShield,
   Terminal: IconTerminal,
   Refresh: IconRefresh,
+  Activity: IconActivity,
 };

@@ -848,3 +848,58 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - 新增轻量生产级 `Dockerfile`、`.dockerignore` 与示例 `docker-compose.yml`（基于 `node:22-slim`，默认仅监听回环或显式 `--token` 鉴权，持久化挂载 `~/.pi`）。
 - **热更新安全同步本地源码仓库（`WebUiUpdateService`）**：托管 `systemd-release` 安装切换并 `daemon-reload` 成功后，最佳努力扫描已注册工作区及其 `pi-codex-webui/` 子目录；仅在同时满足远端匹配 `Katercong/pi-codex-webui`、当前位于 `main` 分支且 `git status --porcelain` 完全干净时，执行 `git fetch --tags` 与 `--ff-only` 同步至对应版本标签或 `origin/main`（脏工作区、非 `main` 分支、无关仓库或离线/分叉异常静默跳过，绝不覆写用户改动，也不影响已完成的发版安装）。
 - **内联斜杠命令高亮令牌（`slashToken.ts`、`Composer.tsx`、`MessageBubble.tsx`）**：输入框通过等排版镜像层高亮已选中的 `/command`（`0px` 光标偏移，兼容中文 IME）；尾部 `Backspace` / 头部 `Delete` 整块原子删除，进入令牌内部编辑或粘连字符即自动退化为普通文本；已发送用户消息同步将合法前导 `/command` 渲染为 `.slash-cmd-chip`（严格排除 `/Users/...`、`/api/...` 等路径）。
+
+### 后台长任务与算力控制面（v0.20.0）
+
+- **定位与原则**：通用异步长任务托管、轻协议分项进度、断点续跑与可选算力探针纳入 WebUI 内核；具体远端算力 CLI（如 `colabctl`）与业务脚本（如漫画分镜渲染）通过工作区配置与 stdout/JSONL 轻协议接入，不耦合私有业务，保持零 npm 运行时依赖与 `pi-gemini-purge` 生态完全兼容。
+- **共享契约（`src/shared/jobs.ts`、`src/shared/protocol.ts`、`src/shared/index.ts`）**：
+  - `BackgroundJobStatus`: `"queued" | "running" | "succeeded" | "partial" | "failed" | "cancelled"`。
+  - `BackgroundJobItemStatus`: `"pending" | "running" | "done" | "failed" | "skipped"`。
+  - `BackgroundJobItem`: `{ itemId, ord, label, status, stage, progress, artifactPath, error, attempts, durationMs, startedAt, finishedAt, meta }`。
+  - `BackgroundJobSummary`: `{ id, sessionId, cwd, title, command, status, stage, totalItems, completedItems, failedItems, runningItems, retryOf, rootJobId, attemptNumber, notifyOnComplete, maxAutoRetries, autoRetryCount, exitCode, signal, error, logTotalLines, notifiedAt, createdAt, startedAt, finishedAt, updatedAt, durationMs, revision }`。
+  - `BackgroundJobDetail`: `BackgroundJobSummary & { selectedItemIds: string[] | null; items: BackgroundJobItem[]; logTail: string[] }`。
+  - 请求与响应：`BackgroundJobStartRequest`、`BackgroundJobRetryRequest`、`BackgroundJobListResponse`、`BackgroundJobLogsResponse`、`BackgroundJobNotifyResponse`、`ComputeProbeStatus`、`ComputeProbeConfig`、`ComputeProbeSnapshot`、`ComputeProbeConfigUpdateRequest`、`ComputeProbeActionResponse`。
+  - WS 事件：`{ type: "jobUpdated"; job: BackgroundJobSummary }` 与 `{ type: "jobLogChunk"; jobId, sessionId, cwd, lines, totalLines }`。
+- **持久化存储（`<agentDir>/webui-workbench.sqlite`）**：
+  - 独立于可丢弃的 `pi-codex-webui.sqlite` 会话索引缓存，权限 `0o600`，`WAL` 模式，`PRAGMA foreign_keys = ON`，`PRAGMA user_version = 1`；为后续产物谱系与方向 C 可观测台账预留稳定关联键。
+  - 表 `job_runs`：`id` (PK), `session_id`, `cwd`, `title`, `command`, `status`, `stage`, `total_items`, `completed_items`, `failed_items`, `running_items`, `retry_of`, `root_job_id`, `attempt_number`, `notify_on_complete`, `max_auto_retries`, `auto_retry_count`, `selected_item_ids_json`, `exit_code`, `signal`, `error`, `log_tail_json`, `log_total_lines`, `notified_at`, `created_at`, `started_at`, `finished_at`, `updated_at`, `duration_ms`, `revision`。
+  - 表 `job_items`：`job_id` (FK -> `job_runs.id ON DELETE CASCADE`), `item_id`, `ord`, `label`, `status`, `stage`, `progress`, `artifact_path`, `error`, `attempts`, `duration_ms`, `started_at`, `finished_at`, `meta_json`，联合主键 `(job_id, item_id)`。
+  - **启动崩溃恢复**：服务初始化时将遗留 `queued` / `running` 的任务置为 `failed`（`error = "服务重启导致任务中断"`），其未终态 `running` 分项置为 `failed`，保留已完成分项以支持重启后「仅重跑失败项」。
+  - **有界裁剪**：保留最近 `200` 条历史任务；总量超过 `250` 条时按 `updated_at` 裁剪最旧终态任务，绝不清理 `queued` / `running`。
+- **轻协议分项进度与环境变量**：
+  - 子进程可通过 stdout 行前缀 `@@WEBUI_JOB_EVENT@@ <json>` 或追加写入 `PI_WEBUI_JOB_EVENT_FILE`（JSONL）上报进度；格式非法行静默降级为普通日志，绝不中断任务。
+  - 支持事件：
+    - `{"type":"items","items":[{"id"|"itemId","label"?,"meta"?}]}`
+    - `{"type":"stage","stage":"..."}`
+    - `{"type":"item","itemId":"...","status":"pending|running|done|failed|skipped","stage?","progress?","artifact?","error?","durationMs?","meta?"}`
+  - `artifact` 路径必须校验位于任务工作区 `cwd` 内（防 `..` 与越界绝对路径，越界静默丢弃为 `null`）。
+  - 注入子进程环境变量：`PI_WEBUI_JOB_ID`、`PI_WEBUI_JOB_CWD`、`PI_WEBUI_JOB_ATTEMPT`、`PI_WEBUI_JOB_RETRY_OF`、`PI_WEBUI_JOB_ITEMS`、`PI_WEBUI_JOB_ITEMS_JSON`、`PI_WEBUI_JOB_FAILED_ONLY`、`PI_WEBUI_JOB_EVENT_FILE`。**严禁**向用户后台任务子进程注入 `PI_WEBUI_INTERNAL_TOKEN`。
+- **终态判定、并发上限与进程树清理**：
+  - 并发运行上限按 `resolvePresetMemoryTier` 映射：`low: 2`、`standard: 4`、`high: 6`，超限返回 `409 CONFLICT`。
+  - 非 Windows 使用 `detached: true` 创建独立进程组；取消或超时先向进程组发 `SIGTERM`，`3s` 未退出则发 `SIGKILL`。
+  - 含分项且 `completedItems > 0` 同时存在失败/未完成分项或非零退出码时标记为 `"partial"`；全部成功且退出码为 `0` 时标记为 `"succeeded"`；其余非取消异常标记为 `"failed"`。
+  - 日志内存与 SQLite 尾部上限 `200` 行（单行上限 `2048` 字节，脱敏密钥/令牌并清理控制字符）；完整磁盘日志写入 `<agentDir>/cache/jobs/<jobId>.log`（`0o600`，单文件上限 `512 KiB`）。
+- **事件驱动唤醒与防失控护栏**：
+  - 任务进入终态 `succeeded` / `partial` / `failed` 且 `notifyOnComplete === true`、关联 `sessionId` 有效时，通过 `notified_at` 原子幂等防重向原会话投递结构化任务摘要（Worker 运行中走 `follow_up`，空闲或冷态先 `ensureWorkerForSession` 再走 `prompt`）；`cancelled` 不自动唤醒。
+  - 服务端硬护栏：Agent 通过内部通道发起 `retry`（或 `start` 带 `retryOf`）时，若所属 `rootJobId` 累计自动重试次数达到 `maxAutoRetries`（`0..5`，默认 `2`），拒绝并返回 `409 CONFLICT`；用户在 WebUI 手动点击重试不受自动重试上限阻断。
+- **可选算力探针（`<agentDir>/webui-compute-probes.json`）**：
+  - 原子写入 `0o600`，损坏 JSON 拒绝覆写。按解析后的工作区 `cwd` 独立存储 `{ enabled, label, statusCommand, stopCommand, timeoutSec, updatedAt }`。
+  - 所有探针接口均经 `PathGuard.assertAllowedWorkspace(cwd)` 校验；`POST /api/compute-probe/config` 与 `POST /api/compute-probe/stop` 须携带 `X-Webui-Action: confirm`；同 `cwd` 单飞互斥防并发连点；输出上限 `32 KiB` 并脱敏密钥。
+- **HTTP REST 与内部通道契约**：
+  - `GET /api/jobs?cwd=...&sessionId=...&status=...&limit=...`
+  - `POST /api/jobs`（`X-Webui-Action: confirm`，成功返回 `201` `BackgroundJobDetail`）
+  - `GET /api/jobs/:id`（返回 `BackgroundJobDetail`）
+  - `GET /api/jobs/:id/logs?offset=0&limit=200`（返回 `BackgroundJobLogsResponse`）
+  - `POST /api/jobs/:id/cancel`（`X-Webui-Action: confirm`，返回 `BackgroundJobDetail`）
+  - `POST /api/jobs/:id/retry`（`X-Webui-Action: confirm`，成功返回 `201` `BackgroundJobDetail`）
+  - `POST /api/jobs/:id/notify`（`X-Webui-Action: confirm`，返回 `BackgroundJobNotifyResponse`）
+  - `GET /api/compute-probe?cwd=...`
+  - `POST /api/compute-probe/config`（`X-Webui-Action: confirm`）
+  - `POST /api/compute-probe/check`
+  - `POST /api/compute-probe/stop`（`X-Webui-Action: confirm`）
+  - `POST /api/internal/jobs`（仅回环 + `x-webui-internal-token`，主服务与 `internalBridgeServer` 同步注册；`start`/`retry`/`cancel` 统一执行服务端权限校验，非 `allow` 拒绝并返回 `403`）
+- **内置工具、权限与编排兼容**：
+  - 在 `webui-tools-extension.ts` 注册 `job_start`、`job_status`、`job_logs`、`job_cancel`、`job_retry`。
+  - `permission-guard.ts`：`job_status`/`job_logs` 放行；`job_cancel` 在 `read_only` 下阻断；`job_start`/`job_retry` 复用 shell 命令安全检测（`read_only` 阻断，`workspace_only`/`guardrail` 拦截敏感路径、高危命令与工作区外写入）。
+  - `orchestrator-core.ts`：主模只读阶段放行 `job_status`/`job_logs`，拦截 `job_start`/`job_cancel`/`job_retry`。
+  - 严格保持 `PI_WEBUI_SUBAGENT`、`PI_WEBUI_AGENT_DIR`、`PI_WEBUI_SESSION_ID`、`PI_WEBUI_AGENT_ID`、`webui-swarm.json` 与 `pi-gemini-purge` 兼容。

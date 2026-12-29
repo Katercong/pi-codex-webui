@@ -5,6 +5,7 @@ import type { OrchestratorRuntimeState } from "./orchestrator.js";
  */
 
 import type { ContextUsage, ImageAttachment, SessionSummary, ThinkingLevel } from "./session.js";
+import type { BackgroundJobSummary } from "./jobs.js";
 import type { TaskPlanSnapshot } from "./plan.js";
 import type { SwarmSessionSnapshot } from "./swarm.js";
 import type { ApiError, ConnectionState, SystemMetrics, WebUiUpdateConfig, WorkerStatus } from "./system.js";
@@ -191,6 +192,18 @@ export type ServerWsMessage =
       type: "swarmUpdated";
       sessionId: string;
       snapshot: SwarmSessionSnapshot;
+    }
+  | {
+      type: "jobUpdated";
+      job: BackgroundJobSummary;
+    }
+  | {
+      type: "jobLogChunk";
+      jobId: string;
+      sessionId: string | null;
+      cwd: string;
+      lines: string[];
+      totalLines: number;
     }
   | {
       type: "error";

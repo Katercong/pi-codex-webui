@@ -28,9 +28,13 @@ import {
 
 import type {
   AgentPermissionMode,
+  BackgroundJobDetail,
+  BackgroundJobSummary,
   ChatMessage,
   CompactionConfigResponse,
   CompactionConfigUpdateRequest,
+  ComputeProbeConfigUpdateRequest,
+  ComputeProbeSnapshot,
   ConnectionState,
   ContextUsage,
   ExtensionItem,
@@ -96,7 +100,7 @@ export interface ToastItem {
   undo?: () => void;
 }
 
-export type DrawerTab = "changes" | "files" | "panel";
+export type DrawerTab = "changes" | "files" | "jobs" | "panel";
 export type DiffMode = "unified" | "split";
 
 export interface AdHocPanelState {
@@ -339,6 +343,27 @@ export interface AppState {
   filePreview: FsFilePreviewResponse | null;
   selectFile: (rel: string) => Promise<void>;
   selectUploadFile: (sessionId: string, id: string) => Promise<void>;
+
+  /* 后台长任务与算力探针 */
+  jobs: BackgroundJobSummary[];
+  activeJobDetail: BackgroundJobDetail | null;
+  selectedJobId: string | null;
+  computeProbe: ComputeProbeSnapshot | null;
+  jobsLoading: boolean;
+  computeProbeBusy: boolean;
+  refreshJobs: () => Promise<void>;
+  selectJob: (id: string | null) => Promise<void>;
+  cancelJob: (id: string) => Promise<void>;
+  retryJob: (id: string, failedOnly?: boolean) => Promise<void>;
+  notifyJobToSession: (id: string) => Promise<void>;
+  refreshComputeProbe: () => Promise<void>;
+  saveComputeProbeConfig: (
+    body: Omit<ComputeProbeConfigUpdateRequest, "cwd">,
+    expectedCwd?: string,
+  ) => Promise<boolean>;
+  checkComputeProbe: (expectedCwd?: string) => Promise<void>;
+  stopComputeProbe: (expectedCwd?: string) => Promise<void>;
+  openJobsDrawer: (jobId?: string) => void;
 
   /* Lightbox */
   lightbox: LightboxState;
@@ -797,6 +822,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [queue, setQueue] = useState<QueueEntry[]>([]);
 
   const [changes, setChanges] = useState<GitChangedFile[]>([]);
+  const [jobs, setJobs] = useState<BackgroundJobSummary[]>([]);
+  const [activeJobDetail, setActiveJobDetail] = useState<BackgroundJobDetail | null>(null);
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [computeProbe, setComputeProbe] = useState<ComputeProbeSnapshot | null>(null);
+  const [jobsLoading, setJobsLoading] = useState(false);
+  const [computeProbeBusy, setComputeProbeBusy] = useState(false);
+  const selectedJobIdRef = useRef<string | null>(null);
+  const activeCwdRef = useRef<string | null>(null);
+  const jobWsTouchRef = useRef(new Map<string, number>());
+  const jobsTickRef = useRef(0);
+  selectedJobIdRef.current = selectedJobId;
   const [selectedChangePath, setSelectedChangePath] = useState<string | null>(null);
   const [filePreview, setFilePreview] = useState<FsFilePreviewResponse | null>(null);
 
@@ -1229,6 +1265,47 @@ export function AppProvider({ children }: { children: ReactNode }) {
             prev && parsedSwarm.revision < prev.revision ? prev : parsedSwarm,
           );
         }
+        return;
+      }
+      if (message.type === "jobUpdated") {
+        const incoming = message.job;
+        jobWsTouchRef.current.set(incoming.id, ++jobsTickRef.current);
+        const currentCwd = activeCwdRef.current;
+        if (!currentCwd || incoming.cwd === currentCwd) {
+          setJobs((prev) => {
+            const existing = prev.find((j) => j.id === incoming.id);
+            if (existing && incoming.revision < existing.revision) return prev;
+            const next = [incoming, ...prev.filter((j) => j.id !== incoming.id)];
+            next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            return next;
+          });
+        }
+        if (selectedJobIdRef.current === incoming.id) {
+          void transport
+            .getJob(incoming.id)
+            .then((detail) => {
+              if (selectedJobIdRef.current !== detail.id) return;
+              setActiveJobDetail((prev) => mergeJobDetail(prev, detail));
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+      if (message.type === "jobLogChunk") {
+        if (selectedJobIdRef.current !== message.jobId || !message.lines.length) return;
+        setActiveJobDetail((prev) => {
+          if (!prev || prev.id !== message.jobId) return prev;
+          const delta = message.totalLines - prev.logTotalLines;
+          if (delta <= 0) return prev;
+          const fresh = delta < message.lines.length ? message.lines.slice(message.lines.length - delta) : message.lines;
+          const merged = [...prev.logTail, ...fresh];
+          const logTail = merged.length > 200 ? merged.slice(merged.length - 200) : merged;
+          return {
+            ...prev,
+            logTail,
+            logTotalLines: message.totalLines,
+          };
+        });
         return;
       }
       if (message.type === "sessionUpdated") {
@@ -2669,6 +2746,276 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void refreshGit(activeSession.cwd);
   }, [transport, activeSession, refreshGit]);
 
+  /* ------------------------------ 后台长任务与算力探针 ------------------------------ */
+
+  activeCwdRef.current = activeSession?.cwd ?? null;
+
+  const mergeJobDetail = (prev: BackgroundJobDetail | null, detail: BackgroundJobDetail): BackgroundJobDetail => {
+    if (!prev || prev.id !== detail.id) return detail;
+    if (detail.revision < prev.revision) return prev;
+    if (detail.revision === prev.revision && detail.logTotalLines < prev.logTotalLines) {
+      return { ...detail, logTail: prev.logTail, logTotalLines: prev.logTotalLines };
+    }
+    return detail;
+  };
+
+  const selectJob = useCallback(
+    async (id: string | null) => {
+      setSelectedJobId(id);
+      selectedJobIdRef.current = id;
+      if (!id || !transport) {
+        setActiveJobDetail(null);
+        return;
+      }
+      try {
+        const detail = await transport.getJob(id);
+        if (selectedJobIdRef.current === id) {
+          setActiveJobDetail((prev) => mergeJobDetail(prev, detail));
+        }
+      } catch (error) {
+        if (selectedJobIdRef.current === id) {
+          setActiveJobDetail(null);
+        }
+        pushToast(error instanceof Error ? error.message : "加载任务详情失败", "err");
+      }
+    },
+    [transport, pushToast],
+  );
+
+  const refreshJobs = useCallback(async () => {
+    if (!transport) return;
+    const cwd = activeCwdRef.current;
+    const reqStartTick = jobsTickRef.current;
+    setJobsLoading(true);
+    try {
+      const res = await transport.listJobs(cwd ? { cwd, limit: 50 } : { limit: 50 });
+      if (activeCwdRef.current !== cwd) return;
+      setJobs((prev) => {
+        const byId = new Map(prev.map((j) => [j.id, j]));
+        const next: BackgroundJobSummary[] = [];
+        for (const item of res.jobs) {
+          const existing = byId.get(item.id);
+          if (existing && item.revision < existing.revision) {
+            next.push(existing);
+          } else {
+            next.push(item);
+          }
+          byId.delete(item.id);
+        }
+        for (const leftover of byId.values()) {
+          if (cwd && leftover.cwd !== cwd) continue;
+          const touchedDuringReq = (jobWsTouchRef.current.get(leftover.id) ?? 0) > reqStartTick;
+          if (leftover.status === "running" || leftover.status === "queued" || touchedDuringReq) {
+            next.push(leftover);
+          }
+        }
+        next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        return next;
+      });
+      const currentSelected = selectedJobIdRef.current;
+      if (currentSelected && res.jobs.some((j) => j.id === currentSelected)) {
+        void transport
+          .getJob(currentSelected)
+          .then((detail) => {
+            if (selectedJobIdRef.current === currentSelected) {
+              setActiveJobDetail((prev) => mergeJobDetail(prev, detail));
+            }
+          })
+          .catch(() => {});
+      } else if (res.jobs.length > 0 && !currentSelected) {
+        const firstId = res.jobs[0]!.id;
+        setSelectedJobId(firstId);
+        selectedJobIdRef.current = firstId;
+        void transport
+          .getJob(firstId)
+          .then((detail) => {
+            if (selectedJobIdRef.current === firstId) {
+              setActiveJobDetail((prev) => mergeJobDetail(prev, detail));
+            }
+          })
+          .catch(() => {});
+      } else if (res.jobs.length === 0) {
+        setSelectedJobId(null);
+        selectedJobIdRef.current = null;
+        setActiveJobDetail(null);
+      }
+    } catch {
+      /* 静默保留现有列表 */
+    } finally {
+      setJobsLoading(false);
+    }
+  }, [transport]);
+
+  const refreshComputeProbe = useCallback(async () => {
+    if (!transport) return;
+    const cwd = activeCwdRef.current;
+    if (!cwd) {
+      setComputeProbe(null);
+      return;
+    }
+    try {
+      const snap = await transport.getComputeProbe(cwd);
+      if (activeCwdRef.current === cwd) {
+        setComputeProbe(snap);
+      }
+    } catch {
+      if (activeCwdRef.current === cwd) {
+        setComputeProbe(null);
+      }
+    }
+  }, [transport]);
+
+  useEffect(() => {
+    if (!transport) return;
+    setSelectedJobId(null);
+    selectedJobIdRef.current = null;
+    setActiveJobDetail(null);
+    void refreshJobs();
+    void refreshComputeProbe();
+  }, [transport, activeSession?.cwd, refreshJobs, refreshComputeProbe]);
+
+  useEffect(() => {
+    if (!transport || drawerTab !== "jobs" || !drawerOpen) return;
+    void refreshJobs();
+    void refreshComputeProbe();
+  }, [transport, drawerTab, drawerOpen, refreshJobs, refreshComputeProbe]);
+
+  const cancelJob = useCallback(
+    async (id: string) => {
+      if (!transport) return;
+      try {
+        const detail = await transport.cancelJob(id);
+        setJobs((prev) => {
+          const existing = prev.find((j) => j.id === detail.id);
+          if (existing && detail.revision < existing.revision) return prev;
+          return [detail, ...prev.filter((j) => j.id !== detail.id)];
+        });
+        if (selectedJobIdRef.current === id) {
+          setActiveJobDetail((prev) =>
+            prev && prev.id === detail.id && detail.revision < prev.revision ? prev : detail,
+          );
+        }
+        pushToast("已发送中止信号", "ok");
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "中止任务失败", "err");
+      }
+    },
+    [transport, pushToast],
+  );
+
+  const retryJob = useCallback(
+    async (id: string, failedOnly = true) => {
+      if (!transport) return;
+      try {
+        const detail = await transport.retryJob(id, { failedOnly });
+        setJobs((prev) => [detail, ...prev.filter((j) => j.id !== detail.id)]);
+        setSelectedJobId(detail.id);
+        selectedJobIdRef.current = detail.id;
+        setActiveJobDetail(detail);
+        pushToast(failedOnly ? "已启动失败项续跑" : "已重新启动任务", "ok");
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "重试任务失败", "err");
+      }
+    },
+    [transport, pushToast],
+  );
+
+  const notifyJobToSession = useCallback(
+    async (id: string) => {
+      if (!transport) return;
+      try {
+        const res = await transport.notifyJobToSession(id);
+        pushToast(res.delivery === "follow_up" ? "已加入当前对话队列" : "已发送给 Agent 继续处理", "ok");
+        void refreshJobs();
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "发送给 Agent 失败", "err");
+      }
+    },
+    [transport, pushToast, refreshJobs],
+  );
+
+  const saveComputeProbeConfig = useCallback(
+    async (body: Omit<ComputeProbeConfigUpdateRequest, "cwd">, expectedCwd?: string) => {
+      if (!transport) return false;
+      const cwd = activeCwdRef.current;
+      if (!cwd) {
+        pushToast("请先打开工作区", "warn");
+        return false;
+      }
+      if (expectedCwd && expectedCwd !== cwd) {
+        pushToast("工作区已切换，已取消保存", "warn");
+        return false;
+      }
+      setComputeProbeBusy(true);
+      try {
+        const snap = await transport.saveComputeProbeConfig({ ...body, cwd });
+        if (activeCwdRef.current === cwd) setComputeProbe(snap);
+        pushToast("算力探针配置已保存", "ok");
+        return true;
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "保存探针配置失败", "err");
+        return false;
+      } finally {
+        setComputeProbeBusy(false);
+      }
+    },
+    [transport, pushToast],
+  );
+
+  const checkComputeProbe = useCallback(
+    async (expectedCwd?: string) => {
+      if (!transport) return;
+      const cwd = activeCwdRef.current;
+      if (!cwd) return;
+      if (expectedCwd && expectedCwd !== cwd) return;
+      setComputeProbeBusy(true);
+      try {
+        const res = await transport.checkComputeProbe(cwd);
+        if (activeCwdRef.current === cwd) setComputeProbe(res.snapshot);
+        if (!res.ok) pushToast(res.message || "检测失败", "warn");
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "算力检测失败", "err");
+      } finally {
+        setComputeProbeBusy(false);
+      }
+    },
+    [transport, pushToast],
+  );
+
+  const stopComputeProbe = useCallback(
+    async (expectedCwd?: string) => {
+      if (!transport) return;
+      const cwd = activeCwdRef.current;
+      if (!cwd) return;
+      if (expectedCwd && expectedCwd !== cwd) {
+        pushToast("工作区已切换，已取消停机操作", "warn");
+        return;
+      }
+      setComputeProbeBusy(true);
+      try {
+        const res = await transport.stopComputeProbe(cwd);
+        if (activeCwdRef.current === cwd) setComputeProbe(res.snapshot);
+        pushToast(res.message || (res.ok ? "已执行停机命令" : "停机执行异常"), res.ok ? "ok" : "warn");
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "执行停机失败", "err");
+      } finally {
+        setComputeProbeBusy(false);
+      }
+    },
+    [transport, pushToast],
+  );
+
+  const openJobsDrawer = useCallback(
+    (jobId?: string) => {
+      setDrawerTab("jobs");
+      setDrawerOpen(true);
+      if (jobId) {
+        void selectJob(jobId);
+      }
+    },
+    [selectJob],
+  );
+
   const discardChange = useCallback(
     async (path: string) => {
       if (!transport) return;
@@ -3285,6 +3632,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
       selectFile,
       selectUploadFile,
 
+      jobs,
+      activeJobDetail,
+      selectedJobId,
+      computeProbe,
+      jobsLoading,
+      computeProbeBusy,
+      refreshJobs,
+      selectJob,
+      cancelJob,
+      retryJob,
+      notifyJobToSession,
+      refreshComputeProbe,
+      saveComputeProbeConfig,
+      checkComputeProbe,
+      stopComputeProbe,
+      openJobsDrawer,
+
       lightbox,
       sessionImages: lightbox.open ? lightbox.items : [],
       markImageFailed,
@@ -3413,6 +3777,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       filePreview,
       selectFile,
       selectUploadFile,
+      jobs,
+      activeJobDetail,
+      selectedJobId,
+      computeProbe,
+      jobsLoading,
+      computeProbeBusy,
+      refreshJobs,
+      selectJob,
+      cancelJob,
+      retryJob,
+      notifyJobToSession,
+      refreshComputeProbe,
+      saveComputeProbeConfig,
+      checkComputeProbe,
+      stopComputeProbe,
+      openJobsDrawer,
       lightbox,
       markImageFailed,
       openLightbox,

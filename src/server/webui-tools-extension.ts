@@ -55,6 +55,7 @@ type ToolCallHandler = (event: { toolName: string; input?: Record<string, unknow
   Promise<{ block: boolean; reason: string } | undefined>;
 
 interface PiExtensionApi {
+  on(name: "session_shutdown", handler: () => Promise<void>): void;
   on(name: "tool_call", handler: ToolCallHandler): void;
   on(name: "context", handler: ContextHandler): void;
   appendEntry?: (customType: string, data?: unknown) => void;
@@ -725,6 +726,87 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
       );
     },
   });
+  let localJobs: import("./jobs-service.js").JobsService | undefined;
+  (pi as PiExtensionApi).on("session_shutdown", async () => {
+    const jobs = localJobs;
+    localJobs = undefined;
+    await jobs?.close();
+  });
+  const flag = { type: "boolean" },
+    integer = { type: "integer" };
+  const retryFields = { command: string, failedOnly: flag, timeoutSec: integer, notifyOnComplete: flag };
+  const jobTools = {
+    start: {
+      label: "启动后台任务",
+      properties: {
+        ...retryFields,
+        title: string,
+        retryOf: string,
+        maxAutoRetries: integer,
+        items: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { id: string, itemId: string, label: string, meta: { type: "object" } },
+          },
+        },
+      },
+    },
+    status: { label: "查询后台任务", properties: { jobId: string, status: string, limit: integer } },
+    logs: { label: "读取后台任务日志", properties: { jobId: string, offset: integer, limit: integer } },
+    cancel: { label: "取消后台任务", properties: { jobId: string } },
+    retry: {
+      label: "重试后台任务",
+      properties: { ...retryFields, jobId: string, itemIds: { type: "array", items: string } },
+    },
+  };
+  for (const [action, { label, properties }] of Object.entries(jobTools))
+    pi.registerTool({
+      name: "job_" + action,
+      label,
+      description: label,
+      parameters: {
+        type: "object",
+        properties,
+        additionalProperties: false,
+        required: action === "start" ? ["command"] : action === "status" ? [] : ["jobId"],
+      },
+      async execute(_id, params, signal, _update, ctx) {
+        signal?.throwIfAborted();
+        const env = process.env;
+        const sessionId = env.PI_WEBUI_SESSION_ID || ctx.sessionManager?.getSessionId?.() || "cli";
+        const body = { action, params, cwd: ctx.cwd || process.cwd(), sessionId };
+        let result;
+        if (env.PI_WEBUI_INTERNAL_URL && env.PI_WEBUI_INTERNAL_TOKEN) {
+          const response = await fetch(new URL("/api/internal/jobs", env.PI_WEBUI_INTERNAL_URL), {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-webui-internal-token": env.PI_WEBUI_INTERNAL_TOKEN,
+            },
+            body: JSON.stringify(body),
+            signal,
+          });
+          result = await response.json();
+          if (!response.ok) throw new Error(result.message || "后台任务请求失败");
+        } else {
+          const { JobsService, dispatchInternalJob } = await import("./jobs-service.js");
+          if (!localJobs) {
+            // Isolate CLI recovery from a concurrently running WebUI.
+            localJobs = new JobsService({
+              permissionDir: agentDirectory(),
+              agentDir: join(agentDirectory(), "cache", "cli-jobs", String(process.pid)),
+              getMemoryTier: () => "standard",
+            });
+          }
+          result = await dispatchInternalJob(localJobs, body);
+        }
+        return {
+          content: [{ type: "text", text: JSON.stringify(result) }],
+          details: { kind: "job", action, result },
+        };
+      },
+    });
   let local: SwarmService | undefined;
   const agentFields = {
     name: string, role: string, prompt: string, model: string, thinkingLevel: string,

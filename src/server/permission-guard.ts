@@ -244,7 +244,11 @@ export function evaluateToolCallPermission({
       ? { decision: "confirm", title: "需要确认高风险操作", detail: reason + "：" + target }
       : { decision: "block", reason };
   }
-  if (toolName === "bash" || toolName === "powershell") {
+  if (["job_status", "job_logs"].includes(toolName)) return allow;
+  if (["job_cancel", "job_start", "job_retry"].includes(toolName) && mode === "read_only")
+    return { decision: "block", reason: "只读模式禁止变更后台任务" };
+  if (toolName === "job_cancel") return allow;
+  if (toolName === "job_start" || toolName === "job_retry" || toolName === "bash" || toolName === "powershell") {
     const command = String(args.command ?? args.script ?? "");
     const clean = command.replace(/["']/g, "");
     if (sensitive.test(clean) || dangerous.some((re) => re.test(clean)))
