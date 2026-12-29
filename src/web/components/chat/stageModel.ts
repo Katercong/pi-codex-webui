@@ -298,15 +298,23 @@ export function classifyTool(tool: ToolExecutionItem): ToolClassification {
     };
   }
   if (lower === "artifact_review") {
-    const verdict = typeof tool.args.verdict === "string" ? tool.args.verdict.trim() : "";
+    const verdictMap: Record<string, string> = {
+      pending: "待评",
+      pass: "通过",
+      revise: "返工",
+      reject: "驳回",
+    };
+    const rawVerdict = typeof tool.args.verdict === "string" ? tool.args.verdict.trim() : "";
+    const verdictLabel = verdictMap[rawVerdict] ?? "";
     const id = typeof tool.args.artifactId === "string" ? tool.args.artifactId.trim() : "";
+    const targetLabel = verdictLabel || id.slice(0, 24);
     return {
       kind: "other",
       verb: "质检产物",
       activeLabel: "正在质检产物",
       doneVerb: "质检了产物",
-      target: verdict || id,
-      shortTarget: (verdict || id).slice(0, 24),
+      target: targetLabel,
+      shortTarget: targetLabel,
     };
   }
   if (lower === "artifact_list") {

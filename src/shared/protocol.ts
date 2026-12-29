@@ -219,6 +219,12 @@ export type ServerWsMessage =
       skippedCount: number;
     }
   | {
+      type: "artifactDeleted";
+      id: string;
+      cwd: string;
+      batchId: string;
+    }
+  | {
       type: "error";
       error: ApiError;
     };

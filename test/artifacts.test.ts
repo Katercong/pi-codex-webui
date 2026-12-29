@@ -349,7 +349,7 @@ test("回环 REST、WS、返工队列、双入口鉴权、工具与终态任务�
     for (const path of [cwd, other]) assert.equal((await request("workspaces", { path })).status, 201);
     const sessionId = (await (await request("sessions", { cwd, title: "artifacts" })).json()).id;
     assert.ok(sessionId);
-    const body = { cwd, path: "a.png", batchId: "art", groupKey: "g", params: { seed: 42 } };
+    const body = { cwd, path: "a.png", batchId: "art", groupKey: "g", title: "镜头一", params: { seed: 42 } };
     const response = await request("artifacts", body);
     assert.equal(response.status, 201);
     const { id } = await response.json(),
@@ -382,7 +382,11 @@ test("回环 REST、WS、返工队列、双入口鉴权、工具与终态任务�
     for (const delivery of ["prompt", "follow_up"]) {
       const result = await (await request("artifacts/rework", dispatch)).json();
       assert.equal(result.delivery, delivery);
-      assert.match(result.prompt, /分镜.*\n.*a.png.*待返工.*修正.*seed=42/);
+      if (delivery === "prompt") await t.test("返工携带真实批次和版本标识", () => {
+        for (const part of ["分镜", "镜头一", "a.png", "待返工", "修正", "seed=42",
+          "batchId=`art`", "groupKey=`g`", "parentArtifactId=`" + id + "`"])
+          assert.ok(result.prompt.includes(part), part);
+      });
       assert.deepEqual(sent.at(-1), [delivery, { message: result.prompt }]);
       busy = true;
     }
@@ -403,6 +407,46 @@ test("回环 REST、WS、返工队列、双入口鉴权、工具与终态任务�
       for (const action of ["register", "review"]) assert.equal((await internal(action)).status, 403);
     }
     writePermissionConfig(agentDir, "workspace_only");
+    await t.test("内部通道不能覆盖人工拒绝", async () => {
+      assert.equal((await request(route + "/reviews", { verdict: "reject" })).status, 200);
+      const forged = await request("internal/artifacts", {
+        action: "review", cwd, sessionId, params: { artifactId: id, reviewerKind: "human", verdict: "pass" },
+      }, "POST", false, bridge, token);
+      assert.equal(forged.status, 403);
+      assert.equal((await (await request(route)).json()).latestHumanVerdict, "reject");
+    });
+    await t.test("显式参数按 UTF-8 字节拒绝超限", async () => {
+      const result = await request("artifacts", { ...body, params: { prompt: "猫".repeat(22000) } });
+      assert.equal(result.status, 400);
+    });
+    await t.test("覆盖同路径后拒绝展示旧版，原图与预览均校验", async () => {
+      const path = "overwrite.png";
+      const file = join(cwd, path);
+      const registerImage = async (bytes: Buffer) => {
+        fs.writeFileSync(file, bytes);
+        return (await request("artifacts", { cwd, path })).json();
+      };
+      const a = await registerImage(png());
+      const bytes = png(chunk("tEXt", Buffer.from("new")));
+      const b = await registerImage(bytes);
+      assert.equal(b.version, 2);
+      for (const suffix of ["", "?w=160"]) {
+        const stale = await request("artifacts/" + a.id + "/raw" + suffix);
+        assert.equal(stale.status, 409);
+        assert.equal(stale.headers.get("cache-control"), "no-store");
+        assert.deepEqual(await stale.json(), { code: "ARTIFACT_FILE_CHANGED", message: "原图文件已变更，无法展示历史版本" });
+      }
+      const url = "artifacts/" + b.id + "/raw";
+      const raw = await request(url);
+      assert.equal(raw.status, 200);
+      assert.equal(raw.headers.get("etag"), '"' + b.sha256 + '"');
+      assert.equal(raw.headers.get("cache-control"), "private, no-cache");
+      assert.deepEqual(Buffer.from(await raw.arrayBuffer()), bytes);
+      fs.unlinkSync(file);
+      assert.equal((await request(url)).status, 404);
+      fs.symlinkSync(join(cwd, "a.png"), file);
+      assert.equal((await request(url)).status, 403);
+    });
     process.env = {
       ...old,
       PI_WEBUI_INTERNAL_URL: bridge,
@@ -473,9 +517,76 @@ test("回环 REST、WS、返工队列、双入口鉴权、工具与终态任务�
     }
     assert.deepEqual(await (await request(route, {}, "DELETE")).json(), { deleted: true, id });
     assert.equal((await request(route)).status, 404);
+    await t.test("删除广播标识且保留原图", async () => {
+      const deleted = () => events.find(e => e.type === "artifactDeleted");
+      for (let i = 0; i < 50 && !deleted(); i++) await delay(10);
+      assert.deepEqual(deleted(), { type: "artifactDeleted", id, cwd, batchId: "art" });
+      assert.deepEqual(fs.readFileSync(join(cwd, "a.png")), png());
+    });
   } finally {
     process.env = old;
     socket.close();
     await server.close();
+  }
+});
+
+test("压缩 PNG 转义后的参数受字节预算约束，百图导入和重开列表可序列化", async (t) => {
+  const { cwd, agentDir, file } = fixture(t);
+  const text = "\x01".repeat(12000) + "\nNegative prompt: " + "猫".repeat(3000) + "\nSteps: 22";
+  fs.writeFileSync(file, png(chunk("zTXt", Buffer.concat([Buffer.from("parameters\0\0"), deflateSync(text)]))));
+  for (let i = 1; i < 100; i++) fs.copyFileSync(file, join(cwd, i + ".png"));
+  let service = new ArtifactsService({ agentDir });
+  try {
+    const batch = await service.importDirectory({ cwd, dir: "." });
+    service.close();
+    service = new ArtifactsService({ agentDir });
+    for (const result of [batch, await service.listArtifacts({ cwd })]) {
+      assert.equal(result.items.length, 100);
+      for (const item of result.items) {
+        assert.ok(Buffer.byteLength(JSON.stringify(item.params)) <= 16 * 1024);
+        assert.equal(item.params?.steps, 22);
+      }
+      assert.ok(Buffer.byteLength(JSON.stringify(result)) < 2 * 1024 * 1024);
+    }
+  } finally {
+    service.close();
+  }
+});
+
+test("按批次读取百组及历史版本，旧版评审不挤掉最新版本", async (t) => {
+  const { cwd, agentDir } = fixture(t);
+  const service = new ArtifactsService({ agentDir });
+  try {
+    for (let i = 1; i < 100; i++) fs.writeFileSync(join(cwd, i + ".png"), png());
+    const filters = { cwd, batchId: "A" };
+    const first = await service.importDirectory({ ...filters, dir: "." });
+    await service.importDirectory({ cwd, batchId: "B", dir: "." });
+    assert.equal((await service.listArtifacts(filters)).items.length, 100);
+    const old = first.items[0];
+    const latest = await service.registerArtifact({
+      ...filters, path: old.path, groupKey: old.groupKey, parentArtifactId: old.id,
+    });
+    await service.reviewArtifact(old.id, { verdict: "reject" });
+    const { items } = await service.listArtifacts(filters);
+    assert.ok(items.some(item => item.id === latest.id));
+    assert.equal(new Set(items.map(item => item.groupKey)).size, 100);
+    assert.equal(items.length, 101);
+    assert.equal((await service.listArtifacts({ ...filters, limit: 5 })).items.length, 5);
+  } finally {
+    service.close();
+  }
+});
+
+test("目录导入仅广播一次批次事件", async (t) => {
+  const { cwd, agentDir } = fixture(t);
+  const service = new ArtifactsService({ agentDir });
+  try {
+    for (const name of ["b.png", "c.png"]) fs.writeFileSync(join(cwd, name), png());
+    const events: string[] = [];
+    for (const name of ["updated", "batchImported"]) service.on(name, () => events.push(name));
+    assert.equal((await service.importDirectory({ cwd, dir: "." })).importedCount, 3);
+    assert.deepEqual(events, ["batchImported"]);
+  } finally {
+    service.close();
   }
 });

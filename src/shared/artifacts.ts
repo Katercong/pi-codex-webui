@@ -194,14 +194,21 @@ export function formatArtifactReworkPrompt(
   batchTitle: string | null | undefined,
   items: ArtifactReworkSelection[],
   extraInstruction?: string | null,
+  batchId?: string | null,
 ): string {
+  const batchMeta = batchId?.trim() ? `（batchId=\`${batchId.trim()}\`）` : "";
   const header = batchTitle?.trim()
-    ? `请根据评审意见返工批次「${batchTitle.trim()}」中的以下产物：`
-    : "请根据评审意见返工以下产物：";
+    ? `请根据评审意见返工批次「${batchTitle.trim()}」${batchMeta}中的以下产物：`
+    : `请根据评审意见返工以下产物${batchMeta}：`;
   const lines: string[] = [header];
   for (const item of items) {
     const verdictLabel = VERDICT_TEXT[item.verdict] ?? item.verdict;
-    const parts: string[] = [`- ${item.title || item.groupKey}（v${item.version} · ${verdictLabel}）`, `路径：\`${item.path}\``];
+    const parts: string[] = [
+      `- ${item.title || item.groupKey}（v${item.version} · ${verdictLabel}）`,
+      `groupKey=\`${item.groupKey}\``,
+      `parentArtifactId=\`${item.id}\``,
+      `路径：\`${item.path}\``,
+    ];
     if (typeof item.score === "number" && Number.isFinite(item.score)) {
       parts.push(`VLM 评分：${Math.round(item.score)}`);
     }
@@ -221,7 +228,10 @@ export function formatArtifactReworkPrompt(
   if (extraInstruction?.trim()) {
     lines.push("", `补充要求：${extraInstruction.trim()}`);
   } else {
-    lines.push("", "要求：保留已有版本文件，生成新版本并调用 `artifact_register` 登记到同组（`groupKey` 保持不变）。");
+    lines.push(
+      "",
+      "要求：保留已有版本文件，生成新文件后调用 `artifact_register` 登记，务必原样沿用上面的 `batchId`、`groupKey` 与 `parentArtifactId`。",
+    );
   }
   return lines.join("\n");
 }

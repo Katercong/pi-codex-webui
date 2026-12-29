@@ -772,7 +772,7 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
     review: {
       label: "追加产物评审",
       properties: {
-        artifactId: string, reviewerKind: { enum: ["vlm", "human"], default: "vlm" },
+        artifactId: string, reviewerKind: { enum: ["vlm"], default: "vlm" },
         reviewerName: string, verdict, note: string, score: { type: "number", minimum: 0, maximum: 100 },
         tags: { type: "array", items: string },
       },
@@ -800,7 +800,7 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
         signal?.throwIfAborted();
         const env = process.env;
         const sessionId = env.PI_WEBUI_SESSION_ID || ctx.sessionManager?.getSessionId?.() || "cli";
-        const body = { action, params: action === "review" ? { reviewerKind: "vlm", ...params } : params, cwd: ctx.cwd || process.cwd(), sessionId };
+        const body = { action, params: action === "review" ? { ...params, reviewerKind: "vlm" } : params, cwd: ctx.cwd || process.cwd(), sessionId };
         let result;
         if (env.PI_WEBUI_INTERNAL_URL && env.PI_WEBUI_INTERNAL_TOKEN) {
           const response = await fetch(new URL("/api/internal/" + kind + "s", env.PI_WEBUI_INTERNAL_URL), {

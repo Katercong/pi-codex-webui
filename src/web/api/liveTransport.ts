@@ -505,6 +505,13 @@ export class LiveTransport implements CodexTransport {
     return `${this.baseUrl}/api/fs/raw${this.qs({ cwd, rel })}${this.token ? `&token=${encodeURIComponent(this.token)}` : ""}`;
   }
 
+  rawArtifactUrl(id: string, width?: number): string {
+    return `${this.baseUrl}/api/artifacts/${encodeURIComponent(id)}/raw${this.qs({
+      ...(width ? { w: width } : {}),
+      ...(this.token ? { token: this.token } : {}),
+    })}`;
+  }
+
   uploadFile(
     sessionId: string,
     file: File,

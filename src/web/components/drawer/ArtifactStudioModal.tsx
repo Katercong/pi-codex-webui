@@ -9,7 +9,6 @@ import {
   type ArtifactVerdict,
 } from "@shared/index";
 
-import { withImagePreviewWidth } from "../chat/imagePaths";
 import { useApp } from "../../state/AppProvider";
 import {
   IconCheck,
@@ -74,10 +73,12 @@ export function ArtifactStudioModal() {
     artifacts,
     artifactBatches,
     selectedArtifactBatchId,
+    activeArtifactId,
     activeArtifactDetail,
     artifactStudioOpen,
     artifactsLoading,
     artifactsBusy,
+    lightbox,
     transport,
     refreshArtifacts,
     selectArtifactBatch,
@@ -105,8 +106,15 @@ export function ArtifactStudioModal() {
 
   const [compareIds, setCompareIds] = useState<[string | null, string | null]>([null, null]);
   const [selectedReworkIds, setSelectedReworkIds] = useState<Set<string>>(new Set());
-  const [confirmReworkOpen, setConfirmReworkOpen] = useState(false);
+  const [confirmReworkSnapshot, setConfirmReworkSnapshot] = useState<{
+    cwd: string;
+    sessionId: string;
+    batchId?: string;
+    batchTitle?: string;
+    artifactIds: string[];
+  } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [brokenImages, setBrokenImages] = useState<Set<string>>(() => new Set());
   const [noteDraft, setNoteDraft] = useState("");
   const [verdictDraft, setVerdictDraft] = useState<ArtifactVerdict>("revise");
 
@@ -157,15 +165,49 @@ export function ArtifactStudioModal() {
     return out;
   }, [batchItems, filter, query]);
 
-  // 初次打开或切换批次时自动选中第一张产物
+  // 初次打开或切换批次时，仅在无显式选中/请求中目标时自动选中第一张产物
   useEffect(() => {
     if (!artifactStudioOpen) return;
+    if (activeArtifactId && batchItems.some((a) => a.id === activeArtifactId)) return;
     if (activeArtifactDetail && batchItems.some((a) => a.id === activeArtifactDetail.id)) return;
     const first = groupedLatest[0]?.latest ?? batchItems[0] ?? null;
-    if (first) {
+    if (first && !activeArtifactId) {
       void selectArtifact(first.id);
     }
-  }, [artifactStudioOpen, activeArtifactDetail, batchItems, groupedLatest, selectArtifact]);
+  }, [artifactStudioOpen, activeArtifactId, activeArtifactDetail, batchItems, groupedLatest, selectArtifact]);
+
+  // 关闭评审台或切换批次/会话/勾选时清理临时确认状态
+  useEffect(() => {
+    if (!artifactStudioOpen) {
+      setConfirmReworkSnapshot(null);
+      setConfirmDeleteId(null);
+    }
+  }, [artifactStudioOpen]);
+
+  useEffect(() => {
+    setConfirmReworkSnapshot(null);
+  }, [activeBatch?.batchId, activeSession?.id, activeSession?.cwd, selectedReworkIds]);
+
+  // 评审台内部 Escape 分层关闭（确认态优先于关闭评审台）
+  useEffect(() => {
+    if (!artifactStudioOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || lightbox.open) return;
+      if (confirmDeleteId) {
+        event.preventDefault();
+        event.stopPropagation();
+        setConfirmDeleteId(null);
+        return;
+      }
+      if (confirmReworkSnapshot) {
+        event.preventDefault();
+        event.stopPropagation();
+        setConfirmReworkSnapshot(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [artifactStudioOpen, lightbox.open, confirmDeleteId, confirmReworkSnapshot]);
 
   // 同步当前选中项的评审草稿
   useEffect(() => {
@@ -222,17 +264,14 @@ export function ArtifactStudioModal() {
   };
 
   const handleOpenLightbox = (item: ArtifactItem, pool?: ArtifactItem[]) => {
-    const list = (pool && pool.length > 0 ? pool : groupedLatest.map((g) => g.latest)).map((a) => ({
-      src: transport.rawFileUrl(a.cwd, a.path),
+    const sourcePool = pool && pool.length > 0 ? pool : groupedLatest.map((g) => g.latest);
+    const list = sourcePool.map((a) => ({
+      src: transport.rawArtifactUrl(a.id),
+      previewSrc: transport.rawArtifactUrl(a.id, 720),
       title: `${a.title} v${a.version}`,
       path: a.path,
     }));
-    const idx = Math.max(
-      0,
-      (pool && pool.length > 0 ? pool : groupedLatest.map((g) => g.latest)).findIndex(
-        (a) => a.id === item.id,
-      ),
-    );
+    const idx = Math.max(0, sourcePool.findIndex((a) => a.id === item.id));
     openLightbox(list, idx);
   };
 
@@ -251,7 +290,7 @@ export function ArtifactStudioModal() {
 
   const handleSaveReview = async () => {
     if (!activeArtifactDetail) return;
-    await reviewArtifact(
+    const saved = await reviewArtifact(
       activeArtifactDetail.id,
       {
         reviewerKind: "human",
@@ -261,7 +300,7 @@ export function ArtifactStudioModal() {
       },
       activeSession?.cwd,
     );
-    pushToast("评审已保存", "ok");
+    if (saved) pushToast("评审已保存", "ok");
   };
 
   const handleCopyPrompt = async (text: string | undefined) => {
@@ -301,6 +340,8 @@ export function ArtifactStudioModal() {
         note: item.latestNote ?? item.latestVlmNote,
         params: item.params,
       })),
+      null,
+      activeBatch?.batchId,
     );
 
   const handlePrefillRework = () => {
@@ -310,18 +351,32 @@ export function ArtifactStudioModal() {
     pushToast("已将返工指令回填到输入框", "ok");
   };
 
+  const handleOpenReworkConfirm = () => {
+    if (reworkCandidates.length === 0 || !activeSession?.cwd || !activeSession?.id) return;
+    setConfirmReworkSnapshot({
+      cwd: activeSession.cwd,
+      sessionId: activeSession.id,
+      batchId: activeBatch?.batchId,
+      batchTitle: activeBatch?.title,
+      artifactIds: reworkCandidates.map((a) => a.id),
+    });
+  };
+
   const handleDispatchRework = async () => {
-    if (reworkCandidates.length === 0) return;
+    if (!confirmReworkSnapshot) return;
+    const snap = confirmReworkSnapshot;
     const res = await dispatchArtifactRework(
       {
-        batchId: activeBatch?.batchId,
-        batchTitle: activeBatch?.title,
-        artifactIds: reworkCandidates.map((a) => a.id),
+        cwd: snap.cwd,
+        sessionId: snap.sessionId,
+        batchId: snap.batchId,
+        batchTitle: snap.batchTitle,
+        artifactIds: snap.artifactIds,
       },
-      activeSession?.cwd,
+      snap.cwd,
     );
     if (res) {
-      setConfirmReworkOpen(false);
+      setConfirmReworkSnapshot(null);
       setSelectedReworkIds(new Set());
       closeArtifactStudio();
     }
@@ -573,11 +628,18 @@ export function ArtifactStudioModal() {
                             </button>
                           </div>
                           <div className="artifact-compare-media">
-                            <img
-                              src={withImagePreviewWidth(transport.rawFileUrl(item.cwd, item.path), 720)}
-                              alt={`${item.title} v${item.version}`}
-                              onClick={() => handleOpenLightbox(item, [comparePair.left!, comparePair.right!])}
-                            />
+                            {brokenImages.has(`${item.id}:${item.sha256}`) ? (
+                              <div className="artifact-broken-media">原图已变更或不可用</div>
+                            ) : (
+                              <img
+                                src={transport.rawArtifactUrl(item.id, 720)}
+                                alt={`${item.title} v${item.version}`}
+                                onClick={() => handleOpenLightbox(item, [comparePair.left!, comparePair.right!])}
+                                onError={() =>
+                                  setBrokenImages((prev) => new Set(prev).add(`${item.id}:${item.sha256}`))
+                                }
+                              />
+                            )}
                           </div>
                         </div>
                       ))}
@@ -618,10 +680,8 @@ export function ArtifactStudioModal() {
                 {groupedLatest.map(({ groupKey, versions, latest }) => {
                   const isActive = activeArtifactDetail?.groupKey === groupKey;
                   const displayItem = isActive && activeArtifactDetail ? activeArtifactDetail : latest;
-                  const previewUrl = withImagePreviewWidth(
-                    transport.rawFileUrl(displayItem.cwd, displayItem.path),
-                    720,
-                  );
+                  const previewUrl = transport.rawArtifactUrl(displayItem.id, 720);
+                  const isBroken = brokenImages.has(`${displayItem.id}:${displayItem.sha256}`);
                   const checked = selectedReworkIds.has(displayItem.id);
                   return (
                     <article
@@ -632,7 +692,18 @@ export function ArtifactStudioModal() {
                         className="artifact-card-media"
                         onClick={() => void selectArtifact(displayItem.id)}
                       >
-                        <img src={previewUrl} alt={displayItem.title} loading="lazy" />
+                        {isBroken ? (
+                          <div className="artifact-broken-media">原图已变更或不可用</div>
+                        ) : (
+                          <img
+                            src={previewUrl}
+                            alt={displayItem.title}
+                            loading="lazy"
+                            onError={() =>
+                              setBrokenImages((prev) => new Set(prev).add(`${displayItem.id}:${displayItem.sha256}`))
+                            }
+                          />
+                        )}
                         <div className="artifact-card-badges">
                           <span className={`artifacts-verdict-chip ${verdictTone(displayItem.latestVerdict)}`}>
                             {VERDICT_LABEL[displayItem.latestVerdict]}
@@ -984,9 +1055,9 @@ export function ArtifactStudioModal() {
 
             <footer className="artifact-rework-bar">
               <div className="artifact-rework-summary tnum">
-                待返工项：<strong>{reworkCandidates.length}</strong>
+                待返工项：<strong>{confirmReworkSnapshot ? confirmReworkSnapshot.artifactIds.length : reworkCandidates.length}</strong>
               </div>
-              {confirmReworkOpen ? (
+              {confirmReworkSnapshot ? (
                 <div className="artifact-rework-confirm">
                   <button
                     type="button"
@@ -999,7 +1070,7 @@ export function ArtifactStudioModal() {
                   <button
                     type="button"
                     className="text-btn bordered"
-                    onClick={() => setConfirmReworkOpen(false)}
+                    onClick={() => setConfirmReworkSnapshot(null)}
                   >
                     取消
                   </button>
@@ -1018,7 +1089,7 @@ export function ArtifactStudioModal() {
                     type="button"
                     className="primary-btn"
                     disabled={reworkCandidates.length === 0 || !activeSession?.id || artifactsBusy}
-                    onClick={() => setConfirmReworkOpen(true)}
+                    onClick={handleOpenReworkConfirm}
                   >
                     发给 Agent 返工
                   </button>

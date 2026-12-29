@@ -214,6 +214,19 @@
   object-fit: cover;
 }
 
+.artifact-broken-media {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  text-align: center;
+  font-size: var(--text-num);
+  color: var(--status-warn);
+  background: var(--status-warn-soft);
+}
+
 .artifacts-thumb-foot {
   display: flex;
   align-items: center;

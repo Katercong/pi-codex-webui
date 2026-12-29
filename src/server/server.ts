@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import { ArtifactsService } from "./artifacts-service.js";
 import { formatArtifactReworkPrompt, type ArtifactRegisterRequest, type ArtifactImportDirRequest,
   type ArtifactReviewRequest, type ArtifactReworkDispatchRequest, type ArtifactReworkDispatchResponse } from "../shared/artifacts.js";
@@ -935,6 +936,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   const jobsService = new JobsService({ agentDir, getMemoryTier });
   const artifactsService = new ArtifactsService({ agentDir, pathGuard });
   artifactsService.on("updated", artifact => wsHub.broadcastAll({ type: "artifactUpdated", artifact }));
+  artifactsService.on("deleted", info => wsHub.broadcastAll({ type: "artifactDeleted", ...info }));
   artifactsService.on("batchImported", info => wsHub.broadcastAll({ type: "artifactsBatchImported", ...info }));
   const computeProbeService = new ComputeProbeService({ agentDir });
   async function internalJob(
@@ -1348,7 +1350,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     }
     const jobRoute = /^\/api\/jobs(?:\/([^/]+)(?:\/(logs|cancel|retry|notify))?)?$/.exec(pathname);
     const probeRoute = /^\/api\/compute-probe(?:\/(config|check|stop))?$/.exec(pathname);
-    const artifactRoute = /^\/api\/artifacts(?:\/([^/]+)(?:\/(reviews|pin))?)?$/.exec(pathname);
+    const artifactRoute = /^\/api\/artifacts(?:\/([^/]+)(?:\/(reviews|pin|raw))?)?$/.exec(pathname);
     if (jobRoute || probeRoute || artifactRoute) {
       const q = url.searchParams;
       const confirm = () => {
@@ -1382,7 +1384,8 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
               if (batchId && item.batchId !== batchId) throw new ServerApiError("BAD_REQUEST", "产物批次不匹配");
               selected.push({ ...item, verdict: item.latestVerdict, score: item.latestVlmScore, note: item.latestNote });
             }
-            const prompt = formatArtifactReworkPrompt(batchTitle, selected, instruction);
+            const resolvedBatchId = batchId ?? selected[0]?.batchId;
+            const prompt = formatArtifactReworkPrompt(batchTitle, selected, instruction, resolvedBatchId);
             const status = workerPool.getWorkerStatus(sessionId);
             const delivery = status && ["running", "waitingUi", "compacting"].includes(status) ? "follow_up" : "prompt";
             if (delivery === "prompt") await ensureWorkerForSession(sessionId);
@@ -1391,6 +1394,32 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
             return { ok: true, sessionId, delivery, dispatchedCount: selected.length, prompt };
           });
           return sendJson(res, 200, result);
+        }
+        if (action === "raw" && method === "GET") {
+          const verified = await artifactsService.resolveVerifiedArtifactFile(id);
+          if (!verified) {
+            res.setHeader("Cache-Control", "no-store");
+            return sendJson(res, 409, { code: "ARTIFACT_FILE_CHANGED", message: "原图文件已变更，无法展示历史版本" });
+          }
+          const { item: { sha256, mimeType }, buffer } = verified;
+          const width = snapPreviewWidth(q.get("w"));
+          if (width && String(width) === q.get("w") && isRasterImage(mimeType) &&
+            await imagePreviewService.serveBufferPreview(req, res, {
+              cacheKey: "artifact:" + sha256, buffer, mimeType, width, revalidateEtag: `"${sha256}-${width}"`,
+            })) return;
+          const etag = `"${sha256}"`;
+          res.setHeader("ETag", etag);
+          res.setHeader("Cache-Control", "private, no-cache");
+          res.setHeader("X-Content-Type-Options", "nosniff");
+          if (mimeType === "image/svg+xml") res.setHeader("Content-Security-Policy", "sandbox");
+          if (req.headers["if-none-match"] === etag) {
+            res.statusCode = 304;
+            res.end(); return;
+          }
+          res.setHeader("Content-Type", mimeType);
+          res.setHeader("Content-Length", buffer.length);
+          Readable.from(buffer).pipe(res);
+          return;
         }
         if (id && !action && method === "GET") {
           const detail = await artifactsService.getArtifact(id);

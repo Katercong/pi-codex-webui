@@ -376,6 +376,7 @@ export interface AppState {
   artifacts: ArtifactItem[];
   artifactBatches: ArtifactBatchSummary[];
   selectedArtifactBatchId: string | null;
+  activeArtifactId: string | null;
   activeArtifactDetail: ArtifactDetail | null;
   artifactStudioOpen: boolean;
   artifactsLoading: boolean;
@@ -876,16 +877,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
   const [artifactBatches, setArtifactBatches] = useState<ArtifactBatchSummary[]>([]);
   const [selectedArtifactBatchId, setSelectedArtifactBatchId] = useState<string | null>(null);
+  const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [activeArtifactDetail, setActiveArtifactDetail] = useState<ArtifactDetail | null>(null);
   const [artifactStudioOpen, setArtifactStudioOpen] = useState(false);
   const [artifactsLoading, setArtifactsLoading] = useState(false);
   const [artifactsBusy, setArtifactsBusy] = useState(false);
   const selectedArtifactBatchIdRef = useRef<string | null>(null);
   const activeArtifactIdRef = useRef<string | null>(null);
+  const artifactDetailReqSeqRef = useRef(0);
+  const artifactsListReqSeqRef = useRef(0);
+  const artifactBatchesReqSeqRef = useRef(0);
+  const artifactBatchesRefreshRef = useRef<{ inFlight: boolean; pending: boolean; cwd: string | null }>({
+    inFlight: false,
+    pending: false,
+    cwd: null,
+  });
+  const deletedArtifactIdsRef = useRef(new Set<string>());
   const artifactsTickRef = useRef(0);
   const artifactWsTouchRef = useRef(new Map<string, number>());
   selectedArtifactBatchIdRef.current = selectedArtifactBatchId;
-  activeArtifactIdRef.current = activeArtifactDetail?.id ?? null;
   const [selectedChangePath, setSelectedChangePath] = useState<string | null>(null);
   const [filePreview, setFilePreview] = useState<FsFilePreviewResponse | null>(null);
 
@@ -1363,68 +1373,115 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       if (message.type === "artifactUpdated") {
         const incoming = message.artifact;
-        artifactWsTouchRef.current.set(incoming.id, ++artifactsTickRef.current);
         const currentCwd = activeCwdRef.current;
-        if (!currentCwd || incoming.cwd === currentCwd) {
-          setArtifacts((prev) => {
-            const existing = prev.find((a) => a.id === incoming.id);
-            if (existing && incoming.revision < existing.revision) return prev;
-            const next = [incoming, ...prev.filter((a) => a.id !== incoming.id)];
-            next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-            return next;
-          });
-          if (activeArtifactIdRef.current === incoming.id) {
-            void transport
-              .getArtifact(incoming.id)
-              .then((detail) => {
-                if (activeArtifactIdRef.current !== detail.id) return;
-                setActiveArtifactDetail((prev) =>
-                  prev && prev.id === detail.id && detail.revision < prev.revision ? prev : detail,
-                );
-              })
-              .catch(() => {});
-          }
-          // 轻刷批次计数，保持左侧批次统计一致
+        if (!currentCwd || incoming.cwd !== currentCwd) return;
+        if (deletedArtifactIdsRef.current.has(incoming.id)) return;
+        artifactWsTouchRef.current.set(incoming.id, ++artifactsTickRef.current);
+        setArtifacts((prev) => {
+          const existing = prev.find((a) => a.id === incoming.id);
+          if (existing && incoming.revision < existing.revision) return prev;
+          const next = [incoming, ...prev.filter((a) => a.id !== incoming.id)];
+          next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          return next;
+        });
+        if (activeArtifactIdRef.current === incoming.id) {
+          const reqSeq = ++artifactDetailReqSeqRef.current;
           void transport
-            .listArtifacts({ cwd: currentCwd ?? incoming.cwd })
-            .then((res) => {
-              if (activeCwdRef.current && res.batches.some((b) => b.cwd !== activeCwdRef.current)) return;
-              setArtifactBatches(res.batches);
+            .getArtifact(incoming.id)
+            .then((detail) => {
+              if (activeCwdRef.current !== currentCwd) return;
+              if (activeArtifactIdRef.current !== detail.id || reqSeq !== artifactDetailReqSeqRef.current) return;
+              setActiveArtifactDetail((prev) =>
+                prev && prev.id === detail.id && detail.revision < prev.revision ? prev : detail,
+              );
             })
             .catch(() => {});
+        }
+        // 合并同工作区的批次统计刷新（最多 1 个在途 + 1 次尾随刷新）
+        const state = artifactBatchesRefreshRef.current;
+        if (state.inFlight && state.cwd === currentCwd) {
+          state.pending = true;
+        } else {
+          const runBatchSummaryRefresh = (targetCwd: string) => {
+            state.inFlight = true;
+            state.pending = false;
+            state.cwd = targetCwd;
+            const seq = ++artifactBatchesReqSeqRef.current;
+            void transport
+              .listArtifacts({ cwd: targetCwd, limit: 1 })
+              .then((res) => {
+                if (activeCwdRef.current !== targetCwd || seq !== artifactBatchesReqSeqRef.current) return;
+                setArtifactBatches(res.batches);
+              })
+              .catch(() => {})
+              .finally(() => {
+                state.inFlight = false;
+                if (state.pending && activeCwdRef.current === targetCwd) {
+                  runBatchSummaryRefresh(targetCwd);
+                }
+              });
+          };
+          runBatchSummaryRefresh(currentCwd);
         }
         return;
       }
       if (message.type === "artifactsBatchImported") {
         const currentCwd = activeCwdRef.current;
-        if (!currentCwd || message.cwd === currentCwd) {
-          const reqCwd = currentCwd ?? message.cwd;
-          const reqTick = artifactsTickRef.current;
-          void transport
-            .listArtifacts({ cwd: reqCwd })
-            .then((res) => {
-              if (activeCwdRef.current && activeCwdRef.current !== reqCwd) return;
+        if (!currentCwd || message.cwd !== currentCwd) return;
+        const reqCwd = currentCwd;
+        const reqTick = artifactsTickRef.current;
+        const listSeq = ++artifactsListReqSeqRef.current;
+        const batchesSeq = ++artifactBatchesReqSeqRef.current;
+        const targetBatchId = selectedArtifactBatchIdRef.current ?? message.batchId;
+        void transport
+          .listArtifacts({ cwd: reqCwd, ...(targetBatchId ? { batchId: targetBatchId, limit: 500 } : { limit: 200 }) })
+          .then((res) => {
+            if (activeCwdRef.current !== reqCwd || listSeq !== artifactsListReqSeqRef.current) return;
+            if (batchesSeq === artifactBatchesReqSeqRef.current) {
               setArtifactBatches(res.batches);
-              setArtifacts((prev) => {
-                const byId = new Map(prev.map((a) => [a.id, a]));
-                const next: ArtifactItem[] = [];
-                for (const item of res.items) {
-                  const existing = byId.get(item.id);
-                  next.push(existing && existing.revision > item.revision ? existing : item);
-                  byId.delete(item.id);
+            }
+            setArtifacts((prev) => {
+              const byId = new Map(prev.map((a) => [a.id, a]));
+              const next: ArtifactItem[] = [];
+              for (const item of res.items) {
+                if (deletedArtifactIdsRef.current.has(item.id)) continue;
+                const existing = byId.get(item.id);
+                next.push(existing && existing.revision > item.revision ? existing : item);
+                byId.delete(item.id);
+              }
+              for (const leftover of byId.values()) {
+                if (leftover.cwd !== reqCwd || deletedArtifactIdsRef.current.has(leftover.id)) continue;
+                if ((artifactWsTouchRef.current.get(leftover.id) ?? 0) > reqTick) {
+                  next.push(leftover);
                 }
-                for (const leftover of byId.values()) {
-                  if (leftover.cwd !== reqCwd) continue;
-                  if ((artifactWsTouchRef.current.get(leftover.id) ?? 0) > reqTick) {
-                    next.push(leftover);
-                  }
-                }
-                next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-                return next;
-              });
-            })
-            .catch(() => {});
+              }
+              next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+              return next;
+            });
+          })
+          .catch(() => {});
+        return;
+      }
+      if (message.type === "artifactDeleted") {
+        const currentCwd = activeCwdRef.current;
+        if (!currentCwd || message.cwd !== currentCwd) return;
+        deletedArtifactIdsRef.current.add(message.id);
+        artifactsListReqSeqRef.current += 1;
+        artifactBatchesReqSeqRef.current += 1;
+        setArtifacts((prev) => prev.filter((a) => a.id !== message.id));
+        if (activeArtifactIdRef.current === message.id) {
+          activeArtifactIdRef.current = null;
+          setActiveArtifactId(null);
+          setActiveArtifactDetail(null);
         }
+        const seq = artifactBatchesReqSeqRef.current;
+        void transport
+          .listArtifacts({ cwd: currentCwd, limit: 1 })
+          .then((res) => {
+            if (activeCwdRef.current !== currentCwd || seq !== artifactBatchesReqSeqRef.current) return;
+            setArtifactBatches(res.batches);
+          })
+          .catch(() => {});
         return;
       }
       if (message.type === "sessionUpdated") {
@@ -3159,36 +3216,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!cwd) {
         setArtifacts([]);
         setArtifactBatches([]);
+        setActiveArtifactId(null);
+        activeArtifactIdRef.current = null;
         setActiveArtifactDetail(null);
         return;
       }
       const reqStartTick = artifactsTickRef.current;
+      const listSeq = ++artifactsListReqSeqRef.current;
+      const batchesSeq = ++artifactBatchesReqSeqRef.current;
+      const queryBatchId = batchId !== undefined ? batchId : selectedArtifactBatchIdRef.current;
       setArtifactsLoading(true);
       try {
-        const res = await transport.listArtifacts({ cwd });
-        if (activeCwdRef.current !== cwd) return;
-        setArtifactBatches(res.batches);
-        setArtifacts((prev) => {
-          const byId = new Map(prev.map((a) => [a.id, a]));
-          const next: ArtifactItem[] = [];
-          for (const item of res.items) {
-            const existing = byId.get(item.id);
-            if (existing && existing.revision > item.revision) {
-              next.push(existing);
-            } else {
-              next.push(item);
-            }
-            byId.delete(item.id);
-          }
-          for (const leftover of byId.values()) {
-            if (leftover.cwd !== cwd) continue;
-            if ((artifactWsTouchRef.current.get(leftover.id) ?? 0) > reqStartTick) {
-              next.push(leftover);
-            }
-          }
-          next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-          return next;
+        const res = await transport.listArtifacts({
+          cwd,
+          ...(queryBatchId ? { batchId: queryBatchId, limit: 500 } : { limit: 200 }),
         });
+        if (activeCwdRef.current !== cwd || listSeq !== artifactsListReqSeqRef.current) return;
+        if (batchesSeq === artifactBatchesReqSeqRef.current) {
+          setArtifactBatches(res.batches);
+        }
 
         const nextBatchId =
           batchId !== undefined
@@ -3200,51 +3246,97 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (nextBatchId !== selectedArtifactBatchIdRef.current) {
           setSelectedArtifactBatchId(nextBatchId);
           selectedArtifactBatchIdRef.current = nextBatchId;
+          // 初次确定默认批次后按该批次全量加载（避免全局 limit 截断）
+          if (!queryBatchId && nextBatchId) {
+            const batchListSeq = ++artifactsListReqSeqRef.current;
+            const batchRes = await transport.listArtifacts({ cwd, batchId: nextBatchId, limit: 500 });
+            if (activeCwdRef.current !== cwd || batchListSeq !== artifactsListReqSeqRef.current) return;
+            setArtifacts(batchRes.items.filter((item) => !deletedArtifactIdsRef.current.has(item.id)));
+            return;
+          }
         }
+
+        setArtifacts((prev) => {
+          const byId = new Map(prev.map((a) => [a.id, a]));
+          const next: ArtifactItem[] = [];
+          for (const item of res.items) {
+            if (deletedArtifactIdsRef.current.has(item.id)) continue;
+            const existing = byId.get(item.id);
+            if (existing && existing.revision > item.revision) {
+              next.push(existing);
+            } else {
+              next.push(item);
+            }
+            byId.delete(item.id);
+          }
+          for (const leftover of byId.values()) {
+            if (leftover.cwd !== cwd || deletedArtifactIdsRef.current.has(leftover.id)) continue;
+            if ((artifactWsTouchRef.current.get(leftover.id) ?? 0) > reqStartTick) {
+              next.push(leftover);
+            }
+          }
+          next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          return next;
+        });
 
         const currentId = activeArtifactIdRef.current;
         if (currentId && res.items.some((a) => a.id === currentId)) {
+          const detailSeq = ++artifactDetailReqSeqRef.current;
           void transport
             .getArtifact(currentId)
             .then((detail) => {
-              if (activeCwdRef.current === cwd && activeArtifactIdRef.current === currentId) {
+              if (
+                activeCwdRef.current === cwd &&
+                activeArtifactIdRef.current === currentId &&
+                detailSeq === artifactDetailReqSeqRef.current
+              ) {
                 setActiveArtifactDetail((prev) => mergeArtifactDetail(prev, detail));
               }
             })
             .catch(() => {});
-        } else if (currentId && !res.items.some((a) => a.id === currentId)) {
-          setActiveArtifactDetail(null);
         }
       } catch {
         /* 静默保留现有列表 */
       } finally {
-        setArtifactsLoading(false);
+        if (listSeq === artifactsListReqSeqRef.current) {
+          setArtifactsLoading(false);
+        }
       }
     },
     [transport],
   );
 
-  const selectArtifactBatch = useCallback(async (batchId: string | null) => {
-    setSelectedArtifactBatchId(batchId);
-    selectedArtifactBatchIdRef.current = batchId;
-  }, []);
+  const selectArtifactBatch = useCallback(
+    async (batchId: string | null) => {
+      setSelectedArtifactBatchId(batchId);
+      selectedArtifactBatchIdRef.current = batchId;
+      await refreshArtifacts(batchId);
+    },
+    [refreshArtifacts],
+  );
 
   const selectArtifact = useCallback(
     async (id: string | null) => {
+      const reqSeq = ++artifactDetailReqSeqRef.current;
       if (!transport || !id) {
-        setActiveArtifactDetail(null);
         activeArtifactIdRef.current = null;
+        setActiveArtifactId(null);
+        setActiveArtifactDetail(null);
         return;
       }
       activeArtifactIdRef.current = id;
+      setActiveArtifactId(id);
       const cwd = activeCwdRef.current;
+      if (!cwd) return;
       try {
         const detail = await transport.getArtifact(id);
-        if (activeArtifactIdRef.current !== id) return;
-        if (cwd && detail.cwd !== cwd) return;
+        if (activeArtifactIdRef.current !== id || reqSeq !== artifactDetailReqSeqRef.current) return;
+        if (activeCwdRef.current !== cwd || detail.cwd !== cwd) return;
         setActiveArtifactDetail((prev) => mergeArtifactDetail(prev, detail));
       } catch (error) {
-        pushToast(error instanceof Error ? error.message : "读取产物详情失败", "warn");
+        if (reqSeq === artifactDetailReqSeqRef.current) {
+          pushToast(error instanceof Error ? error.message : "读取产物详情失败", "warn");
+        }
       }
     },
     [transport, pushToast],
@@ -3321,10 +3413,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setArtifactsBusy(true);
       try {
         await transport.deleteArtifact(id);
+        deletedArtifactIdsRef.current.add(id);
+        artifactsListReqSeqRef.current += 1;
+        artifactBatchesReqSeqRef.current += 1;
         setArtifacts((prev) => prev.filter((a) => a.id !== id));
         if (activeArtifactIdRef.current === id) {
-          setActiveArtifactDetail(null);
           activeArtifactIdRef.current = null;
+          setActiveArtifactId(null);
+          setActiveArtifactDetail(null);
         }
         void refreshArtifacts(selectedArtifactBatchIdRef.current);
         pushToast("已从评审台移除（保留原图）", "ok");
@@ -3461,12 +3557,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!transport) return;
+    artifactsListReqSeqRef.current += 1;
+    artifactBatchesReqSeqRef.current += 1;
+    artifactDetailReqSeqRef.current += 1;
+    deletedArtifactIdsRef.current.clear();
+    artifactWsTouchRef.current.clear();
+    artifactBatchesRefreshRef.current = { inFlight: false, pending: false, cwd: null };
     setArtifacts([]);
     setArtifactBatches([]);
     setSelectedArtifactBatchId(null);
     selectedArtifactBatchIdRef.current = null;
-    setActiveArtifactDetail(null);
+    setActiveArtifactId(null);
     activeArtifactIdRef.current = null;
+    setActiveArtifactDetail(null);
     setArtifactStudioOpen(false);
     void refreshArtifacts(null);
   }, [transport, activeSession?.cwd, refreshArtifacts]);
@@ -4112,6 +4215,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       artifacts,
       artifactBatches,
       selectedArtifactBatchId,
+      activeArtifactId,
       activeArtifactDetail,
       artifactStudioOpen,
       artifactsLoading,
@@ -4275,6 +4379,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       artifacts,
       artifactBatches,
       selectedArtifactBatchId,
+      activeArtifactId,
       activeArtifactDetail,
       artifactStudioOpen,
       artifactsLoading,

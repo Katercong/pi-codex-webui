@@ -84,20 +84,20 @@ export class ImagePreviewService {
   }
 
   async serveBufferPreview(req: IncomingMessage, res: ServerResponse, input: {
-    cacheKey: string; buffer: Buffer; mimeType: string; width: number;
+    cacheKey: string; buffer: Buffer; mimeType: string; width: number; revalidateEtag?: string;
   }) {
-    return this.serve(req, res, input.buffer, input.buffer.length, input.mimeType, input.width, input.cacheKey, "1", true);
+    return this.serve(req, res, input.buffer, input.buffer.length, input.mimeType, input.width, input.cacheKey, "1", true, input.revalidateEtag);
   }
 
   private async serve(req: IncomingMessage, res: ServerResponse, source: string | Buffer, size: number,
-    mime: string, width: number, sourceKey: string, versionKey: string, immutable: boolean) {
+    mime: string, width: number, sourceKey: string, versionKey: string, immutable: boolean, revalidateEtag?: string) {
     if (res.headersSent) return true;
     if (!isRasterImage(mime) || size <= (width <= 160 ? 16 : 48) * 1024) return false;
     const key = createHash("sha256").update(`${sourceKey}|${versionKey}|${width}`).digest("hex").slice(0, 32);
-    const etag = `"t-${key}"`;
+    const etag = revalidateEtag ?? `"t-${key}"`;
     const headers = {
       ETag: etag,
-      "Cache-Control": immutable ? "private, max-age=86400" : "private, max-age=300, must-revalidate",
+      "Cache-Control": revalidateEtag ? "private, no-cache" : immutable ? "private, max-age=86400" : "private, max-age=300, must-revalidate",
       "X-Content-Type-Options": "nosniff",
     };
     if (req.headers["if-none-match"] === etag) {

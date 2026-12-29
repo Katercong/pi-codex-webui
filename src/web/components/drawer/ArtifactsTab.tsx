@@ -4,7 +4,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { ArtifactItem, ArtifactVerdict } from "@shared/index";
 
-import { withImagePreviewWidth } from "../chat/imagePaths";
 import { useApp } from "../../state/AppProvider";
 import { IconChevronDown, IconFolder, IconMaximize, IconPin, IconRefresh } from "../ui/Icons";
 
@@ -55,6 +54,7 @@ export function ArtifactsTab() {
   const [importOpen, setImportOpen] = useState(false);
   const [importDir, setImportDir] = useState("");
   const [importTitle, setImportTitle] = useState("");
+  const [brokenImages, setBrokenImages] = useState<Set<string>>(() => new Set());
   const switcherRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -64,8 +64,19 @@ export function ArtifactsTab() {
         setSwitcherOpen(false);
       }
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setSwitcherOpen(false);
+      }
+    };
     window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
   }, [switcherOpen]);
 
   const activeBatch = useMemo(
@@ -236,7 +247,8 @@ export function ArtifactsTab() {
         ) : (
           <div className="artifacts-thumb-grid">
             {visibleItems.map((item) => {
-              const thumbUrl = withImagePreviewWidth(transport.rawFileUrl(item.cwd, item.path), 480);
+              const thumbUrl = transport.rawArtifactUrl(item.id, 480);
+              const isBroken = brokenImages.has(`${item.id}:${item.sha256}`);
               return (
                 <button
                   key={item.id}
@@ -245,7 +257,18 @@ export function ArtifactsTab() {
                   onClick={() => openArtifactStudio(item.id, item.batchId)}
                 >
                   <div className="artifacts-thumb-media">
-                    <img src={thumbUrl} alt={item.title} loading="lazy" />
+                    {isBroken ? (
+                      <div className="artifact-broken-media">原图已变更</div>
+                    ) : (
+                      <img
+                        src={thumbUrl}
+                        alt={item.title}
+                        loading="lazy"
+                        onError={() =>
+                          setBrokenImages((prev) => new Set(prev).add(`${item.id}:${item.sha256}`))
+                        }
+                      />
+                    )}
                     {item.pinned && (
                       <span className="artifacts-pin-dot" title="已定稿">
                         <IconPin />

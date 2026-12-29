@@ -1,5 +1,5 @@
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import path from "node:path";
@@ -17,7 +17,9 @@ import type {
 import type { BackgroundJobDetail } from "../shared/jobs.js";
 import { isWithinDirectory, ServerApiError, type PathGuard } from "./path-guard.js";
 import { evaluateToolCallPermission, readPermissionConfig } from "./permission-guard.js";
-import { isImagePath, sniffImageMetadata } from "./png-metadata.js";
+import { isImagePath, readImageBytes, sniffImageMetadata } from "./png-metadata.js";
+
+export const MAX_EXPLICIT_PARAMS_JSON_BYTES = 64 * 1024;
 
 type Row = Record<string, SQLOutputValue>;
 function decode<T>(row: Row): T {
@@ -143,6 +145,22 @@ export class ArtifactsService extends EventEmitter {
     if ((cwd && cwd !== item.cwd) || (await this.workspace(item.cwd)) !== item.cwd) forbidden();
     return item;
   }
+  async resolveVerifiedArtifactFile(id: string) {
+    const item = await this.checkedItem(id);
+    const file = resolveFile(item.cwd, item.path);
+    if (file !== path.resolve(item.cwd, item.path)) forbidden();
+    try {
+      // 校验与响应共用同一份快照，避免校验后重新打开被覆盖的路径。
+      const buffer = readImageBytes(file);
+      if (createHash("sha256").update(buffer).digest("hex") !== item.sha256) return null;
+      return { item, buffer };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") missing();
+      if (code === "ELOOP" || code === "EACCES") forbidden();
+      throw error;
+    }
+  }
   private detail(id: string): ArtifactDetail {
     const item = this.lookup(id) ?? missing();
     const reviews = this.db
@@ -181,7 +199,11 @@ export class ArtifactsService extends EventEmitter {
       )
         bad();
     }
-    const params = input ? { ...meta.params, ...input } : meta.params;
+    let paramsJson = input || meta.params ? JSON.stringify(input ? { ...meta.params, ...input } : meta.params) : null;
+    if (input && paramsJson && Buffer.byteLength(paramsJson) > MAX_EXPLICIT_PARAMS_JSON_BYTES) {
+      paramsJson = JSON.stringify(input);
+      if (Buffer.byteLength(paramsJson) > MAX_EXPLICIT_PARAMS_JSON_BYTES) bad("产物参数超过 64 KiB 限制");
+    }
     const result = this.transaction(() => {
       const previous = scan
         ? this.db
@@ -238,13 +260,13 @@ export class ArtifactsService extends EventEmitter {
           meta.width,
           meta.height,
           meta.sha256,
-          params ? JSON.stringify(params) : null,
+          paramsJson,
           now,
           now,
         );
       return { item: this.lookup(id)!, change: previous ? "updated" : "new" };
     });
-    if (result.change !== "skip") this.emit("updated", result.item);
+    if (!scan && result.change !== "skip") this.emit("updated", result.item);
     return result;
   }
   async registerArtifact(req: ArtifactRegisterRequest) {
@@ -337,7 +359,7 @@ export class ArtifactsService extends EventEmitter {
     const total = Number(this.db.prepare("SELECT count(*) n" + clause).get(...args)?.n);
     const items = this.db
       .prepare("SELECT *" + clause + " ORDER BY updated_at DESC,rowid DESC LIMIT ?")
-      .all(...args, Math.max(1, Math.min(500, Math.trunc(Number(filters.limit)) || 100)))
+      .all(...args, Math.max(1, Math.min(500, Math.trunc(Number(filters.limit ?? (filters.batchId ? 500 : 100))) || 100)))
       .map(decode<ArtifactItem>);
     const batches = this.db
       .prepare(
@@ -412,8 +434,10 @@ export class ArtifactsService extends EventEmitter {
   }
   async deleteArtifact(id: string) {
     if (!this.lookup(id)) return false;
-    await this.checkedItem(id);
-    return !!this.db.prepare("DELETE FROM artifacts WHERE id=?").run(id).changes;
+    const { cwd, batchId } = await this.checkedItem(id);
+    if (!this.db.prepare("DELETE FROM artifacts WHERE id=?").run(id).changes) return false;
+    this.emit("deleted", { id, cwd, batchId });
+    return true;
   }
   async handleInternalAction(payload: Record<string, unknown>, opts: { agentDir?: string } = {}) {
     const cwd = await this.workspace(required(payload.cwd)),
@@ -440,9 +464,11 @@ export class ArtifactsService extends EventEmitter {
         path: required(p.path),
         sessionId: optional(payload.sessionId),
       });
+    if (p.reviewerKind !== undefined && p.reviewerKind !== "vlm")
+      throw new ServerApiError("FORBIDDEN_PATH", "Agent 仅可提交自动质检评审");
     const id = required(p.artifactId ?? p.id);
     await this.checkedItem(id, cwd);
-    return this.reviewArtifact(id, { reviewerKind: "vlm", ...p } as ArtifactReviewRequest);
+    return this.reviewArtifact(id, { ...p, reviewerKind: "vlm" } as ArtifactReviewRequest);
   }
   async registerFromTerminalJob(job: BackgroundJobDetail) {
     const items: ArtifactItem[] = [];

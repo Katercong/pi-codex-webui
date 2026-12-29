@@ -188,6 +188,8 @@ export interface CodexTransport {
   readFsFile(cwd: string, rel: string): Promise<FsFilePreviewResponse>;
   /** 构造可直接用于 <img src> 的原始文件地址。 */
   rawFileUrl(cwd: string, rel: string): string;
+  /** 构造经 SHA256 校验的产物预览/原图地址。 */
+  rawArtifactUrl(id: string, width?: number): string;
   /** 流式上传本地文件到当前会话的上传目录。 */
   uploadFile(
     sessionId: string,

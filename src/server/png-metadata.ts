@@ -25,6 +25,7 @@ const types: Record<string, string> = {
 export function isImagePath(file: string) {
   return !!types[extname(file).toLowerCase()];
 }
+export const MAX_AUTO_PARAMS_JSON_BYTES = 16 * 1024;
 const maxText = 2 * 1024 * 1024;
 
 function automatic(text: string) {
@@ -153,10 +154,27 @@ function pngParams(b: Buffer) {
     }
   }
   const params = { ...sources.get("workflow"), ...sources.get("parameters"), ...sources.get("prompt") };
-  return Object.keys(params).length ? params : null;
+  if (!Object.keys(params).length) return null;
+  const fits = () => Buffer.byteLength(JSON.stringify(params)) <= MAX_AUTO_PARAMS_JSON_BYTES;
+  if (fits()) return params;
+  delete params.extra;
+  if (fits()) return params;
+  // 按码点计算 JSON 转义后的字节数，给其余生成参数保留空间。
+  for (const key of ["prompt", "negativePrompt"] as const) {
+    const value = params[key];
+    if (!value) continue;
+    let remaining = 7 * 1024, end = 0;
+    for (const char of value) {
+      remaining -= Buffer.byteLength(JSON.stringify(char)) - 2;
+      if (remaining < 0) break;
+      end += char.length;
+    }
+    params[key] = value.slice(0, end);
+  }
+  return fits() ? params : null;
 }
 
-export function sniffImageMetadata(filePath: string): ImageMetadataResult {
+export function readImageBytes(filePath: string): Buffer {
   const fd = fs.openSync(
     filePath,
     fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW ?? 0),
@@ -175,6 +193,11 @@ export function sniffImageMetadata(filePath: string): ImageMetadataResult {
   } finally {
     fs.closeSync(fd);
   }
+  return b;
+}
+
+export function sniffImageMetadata(filePath: string): ImageMetadataResult {
+  const b = readImageBytes(filePath);
   const result: ImageMetadataResult = {
     mimeType: "image/" + types[extname(filePath).toLowerCase()],
     sizeBytes: b.length,
