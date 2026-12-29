@@ -229,6 +229,62 @@ export function classifyTool(tool: ToolExecutionItem): ToolClassification {
       shortTarget: action,
     };
   }
+  if (lower === "job_start") {
+    const title = typeof tool.args.title === "string" ? tool.args.title.trim() : "";
+    return {
+      kind: "bash",
+      verb: "启动后台任务",
+      activeLabel: "正在启动后台任务",
+      doneVerb: "启动了后台任务",
+      target: title || target,
+      shortTarget: (title || shortTarget).slice(0, 48),
+    };
+  }
+  if (lower === "job_status") {
+    const jobId = typeof tool.args.jobId === "string" ? tool.args.jobId.trim() : "";
+    return {
+      kind: "other",
+      verb: "查看任务进度",
+      activeLabel: "正在查看任务进度",
+      doneVerb: "查看了任务进度",
+      target: jobId,
+      shortTarget: jobId.slice(0, 24),
+    };
+  }
+  if (lower === "job_logs") {
+    const jobId = typeof tool.args.jobId === "string" ? tool.args.jobId.trim() : "";
+    return {
+      kind: "other",
+      verb: "查看任务日志",
+      activeLabel: "正在查看任务日志",
+      doneVerb: "查看了任务日志",
+      target: jobId,
+      shortTarget: jobId.slice(0, 24),
+    };
+  }
+  if (lower === "job_cancel") {
+    const jobId = typeof tool.args.jobId === "string" ? tool.args.jobId.trim() : "";
+    return {
+      kind: "other",
+      verb: "中止后台任务",
+      activeLabel: "正在中止后台任务",
+      doneVerb: "中止了后台任务",
+      target: jobId,
+      shortTarget: jobId.slice(0, 24),
+    };
+  }
+  if (lower === "job_retry") {
+    const failedOnly = tool.args.failedOnly === true;
+    const jobId = typeof tool.args.jobId === "string" ? tool.args.jobId.trim() : "";
+    return {
+      kind: "bash",
+      verb: failedOnly ? "重跑失败分项" : "重跑后台任务",
+      activeLabel: failedOnly ? "正在重跑失败分项" : "正在重跑后台任务",
+      doneVerb: failedOnly ? "重跑了失败分项" : "重跑了后台任务",
+      target: jobId,
+      shortTarget: jobId.slice(0, 24),
+    };
+  }
   if (lower === "exit_plan_mode") {
     const summary = typeof tool.args.summary === "string" ? tool.args.summary.trim() : "";
     return {

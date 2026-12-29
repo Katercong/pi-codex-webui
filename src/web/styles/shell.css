@@ -169,6 +169,25 @@
   flex-shrink: 0;
 }
 
+.topbar-job-capsule {
+  gap: 5px;
+}
+
+.topbar-job-capsule.is-running {
+  border-color: var(--status-running);
+  color: var(--status-running);
+}
+
+.topbar-job-capsule.is-warn {
+  border-color: var(--status-err);
+  color: var(--status-err);
+}
+
+.topbar-job-icon {
+  width: 14px;
+  height: 14px;
+}
+
 .shell-topbar-title {
   font-size: var(--text-title);
   font-weight: 600;

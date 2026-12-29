@@ -12,7 +12,7 @@ import {
 } from "react";
 
 import { useApp } from "../state/AppProvider";
-import { IconDrawerRight, IconMoon, IconSidebarLeft, IconSun } from "./ui/Icons";
+import { IconActivity, IconDrawerRight, IconMoon, IconSidebarLeft, IconSun } from "./ui/Icons";
 
 const DRAWER_MIN = 380;
 const DRAWER_MAX = 680;
@@ -49,7 +49,23 @@ export function AppShell({ sidebar, drawer, children, showTopbar = true }: AppSh
     activeSession,
     changes,
     metrics,
+    jobs,
+    drawerTab,
+    openJobsDrawer,
   } = useApp();
+
+  const activeJobs = jobs.filter((j) => j.status === "running" || j.status === "queued");
+  const errorJobs = jobs.filter((j) => j.status === "failed" || j.status === "partial");
+  const showJobsCapsule = activeJobs.length > 0 || errorJobs.length > 0 || (drawerOpen && drawerTab === "jobs");
+  const primaryActiveJob = activeJobs[0];
+  const jobsCapsuleLabel =
+    activeJobs.length > 0
+      ? primaryActiveJob && primaryActiveJob.totalItems > 0 && activeJobs.length === 1
+        ? `任务 ${primaryActiveJob.completedItems}/${primaryActiveJob.totalItems}`
+        : `任务 ${activeJobs.length}`
+      : errorJobs.length > 0
+        ? `任务异常 ${errorJobs.length}`
+        : "任务";
 
   useEffect(() => {
     const mobile = matchMedia("(max-width: 960px)");
@@ -205,6 +221,24 @@ export function AppShell({ sidebar, drawer, children, showTopbar = true }: AppSh
               >
                 {theme === "dark" ? <IconSun /> : <IconMoon />}
               </button>
+              {showJobsCapsule && (
+                <button
+                  className={`text-btn bordered topbar-job-capsule${activeJobs.length > 0 ? " is-running" : errorJobs.length > 0 ? " is-warn" : ""}`}
+                  type="button"
+                  aria-pressed={drawerOpen && drawerTab === "jobs"}
+                  title="打开后台任务控制面"
+                  onClick={() => openJobsDrawer(primaryActiveJob?.id)}
+                >
+                  {activeJobs.length > 0 ? (
+                    <span className="status-dot running" />
+                  ) : errorJobs.length > 0 ? (
+                    <span className="status-dot err" />
+                  ) : (
+                    <IconActivity className="topbar-job-icon" />
+                  )}
+                  <span className="tnum">{jobsCapsuleLabel}</span>
+                </button>
+              )}
               <button
                 className="text-btn bordered"
                 type="button"
