@@ -903,3 +903,28 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - `permission-guard.ts`：`job_status`/`job_logs` 放行；`job_cancel` 在 `read_only` 下阻断；`job_start`/`job_retry` 复用 shell 命令安全检测（`read_only` 阻断，`workspace_only`/`guardrail` 拦截敏感路径、高危命令与工作区外写入）。
   - `orchestrator-core.ts`：主模只读阶段放行 `job_status`/`job_logs`，拦截 `job_start`/`job_cancel`/`job_retry`。
   - 严格保持 `PI_WEBUI_SUBAGENT`、`PI_WEBUI_AGENT_DIR`、`PI_WEBUI_SESSION_ID`、`PI_WEBUI_AGENT_ID`、`webui-swarm.json` 与 `pi-gemini-purge` 兼容。
+### `/plan` 阶段边界自动交接与同项目新会话接力（v0.21.0）
+
+- **共享契约（`src/shared/handoff.ts`、`session.ts`、`protocol.ts`）**：
+  - 常量：`HANDOFF_CUSTOM_ENTRY_TYPE = "webui-handoff"`；`DEFAULT_AUTO_HANDOFF_CONFIG = { enabled: false, thresholdPercent: 65, minTokens: 30000, maxAutoHandoffs: 3, countdownSec: 5, syncWorkspaceFile: false, workspaceFilePath: "HANDOFF.md" }`。
+  - `AutoHandoffConfig`：`{ enabled, thresholdPercent (30..95), minTokens (0..500000), maxAutoHandoffs (1..10), countdownSec (0..30), syncWorkspaceFile, workspaceFilePath }`；`AutoHandoffConfigResponse` 附带 `defaults`。
+  - `HandoffStatus`: `"idle" | "awaiting_commit" | "committed" | "countdown" | "rolling_over" | "completed" | "cancelled" | "failed"`。
+  - `HandoffLinkInfo`：`{ direction: "incoming" | "outgoing", chainId, depth, sessionId, title, handoffFilePath, workspaceSyncPath?, completedPhaseTitle?, summary?, doneStepIds?, handledPhaseKeys?, createdAt }`。
+  - `HandoffRuntimeState`：`{ status, mode: "auto" | "manual", chainId, depth, maxAutoHandoffs, sourceSessionId, targetSessionId?, targetTitle?, completedPhaseId?, completedPhaseTitle?, triggerPercent?, triggerTokens?, countdownSec?, executeAt?, handoffFilePath?, workspaceSyncPath?, summary?, errorMessage?, updatedAt }`。
+  - `SessionHistoryResponse` 扩展 `handoffIncoming?`、`handoffOutgoing?`、`handoffState?`；`ThreadSnapshot` 扩展 `handoff?`；`ServerWsMessage` 新增 `{ type: "handoffUpdated"; sessionId; handoff }`。
+- **5 重自动触发门禁（全部满足才在 `plan_update` 后置为 `awaiting_commit`）**：
+  1. `config.enabled === true`；
+  2. 刚完成的 Phase 内所有步骤均为 `done | skipped` 且至少 1 步 `done`，全局 `failed === 0`、`in_progress === 0` 且仍有 `pending > 0`；
+  3. 当前上下文占用达标：`contextUsage.tokens >= config.minTokens` 且 `contextUsage.percent >= config.thresholdPercent`；
+  4. 接力深度 `depth < config.maxAutoHandoffs`、幂等键 `${planId}:${phaseId}` 未触发过，且该 Phase 的 `done` 步骤至少 1 步不在基线 `doneStepIds` 内（防死循环）；
+  5. 无待确认 UI 请求、无运行中 Swarm 子代理、当前无进行中接力态。
+- **REST 与内部回环端点**：
+  - `GET /api/system/handoff` / `POST /api/system/handoff`：读写 `<agentDir>/webui-handoff.json`（`0o600` 原子写，损坏拒写 `400`；`workspaceFilePath` 禁止绝对路径/`~`/盘符/控制字符/`..`/`.git`）。
+  - `GET /api/sessions/:id/handoff`：返回当前会话 `handoffState`、`handoffIncoming`、`handoffOutgoing`。
+  - `POST /api/sessions/:id/handoff/cancel`：取消进行中/倒计时中的接力并清除定时器。
+  - `POST /api/sessions/:id/handoff/proceed`：跳过倒计时立即执行接力（或从已提交交接文件的 `failed` 态重试）。
+  - 内部回环（`x-webui-internal-token` 校验）：`POST /api/internal/handoff/evaluate`、`POST /api/internal/handoff/commit`。
+- **交接与接力安全语义**：
+  - 交接文档默认 `0o600` 原子写入 `<agentDir>/handoffs/<chainId>/step-<nextDepth>-<sessionId>.md` 与 `<agentDir>/handoffs/<chainId>.md`；仅当 `syncWorkspaceFile === true` 且全局权限模式非 `read_only` 时，经逐级 `lstat` + `realpath` 校验后同步写入工作区相对路径。
+  - `handoff_commit` 成功后，当前用户回合在 `tool_call` 钩子内拦截后续写操作与 `plan_update`，新用户回合自动解锁；`agent_settled` 若未中止则进入 `countdownSec` 倒计时（用户发送新消息/中断/取消立即中止）。
+  - 执行接力受单飞锁保护：创建同 `cwd` 新会话（继承 `model`、`thinkingLevel`、`parentSession`、最新 `TaskPlanSnapshot` 与 `webui-handoff` 双向记录），先优雅回收空闲旧 Worker 释放内存与进程名额，再广播 `sessionUpdated` + `handoffUpdated(completed)`，随后启动新 Worker 发送续跑指令。

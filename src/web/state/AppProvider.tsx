@@ -10,6 +10,7 @@ import {
   ORCHESTRATOR_PROVIDER_ID,
   extractPlanSnapshotFromToolResult,
   extractSwarmSnapshotFromToolResult,
+  parseHandoffLinkInfo,
   parseOrchestratorRuntimeState,
   parseSwarmSessionSnapshot,
   parseTaskPlanSnapshot,
@@ -28,6 +29,8 @@ import {
 
 import type {
   AgentPermissionMode,
+  AutoHandoffConfigResponse,
+  AutoHandoffConfigUpdateRequest,
   BackgroundJobDetail,
   BackgroundJobSummary,
   ChatMessage,
@@ -41,6 +44,8 @@ import type {
   ExtensionUiRequest,
   FsFilePreviewResponse,
   GitChangedFile,
+  HandoffLinkInfo,
+  HandoffRuntimeState,
   ImageAttachment,
   MaskedProviderConfig,
   MemoryPolicyUpdateRequest,
@@ -286,6 +291,10 @@ export interface AppState {
   compactionReason: "manual" | "threshold" | "overflow" | null;
   sessionContextUsage: ContextUsage | null;
   compactionConfig: CompactionConfigResponse | null;
+  handoffConfig: AutoHandoffConfigResponse | null;
+  sessionHandoff: HandoffRuntimeState | null;
+  handoffIncoming: HandoffLinkInfo | null;
+  handoffOutgoing: HandoffLinkInfo | null;
   permissionMode: AgentPermissionMode;
   recentError: string | null;
   activeThinkingLevel: string | null;
@@ -328,6 +337,9 @@ export interface AppState {
   clearQueue: () => Promise<void>;
   compactContext: (customInstructions?: string) => Promise<void>;
   updateCompactionConfig: (patch: CompactionConfigUpdateRequest) => Promise<CompactionConfigResponse>;
+  updateHandoffConfig: (patch: AutoHandoffConfigUpdateRequest) => Promise<AutoHandoffConfigResponse>;
+  cancelHandoff: () => Promise<void>;
+  proceedHandoff: () => Promise<void>;
   updatePermissionMode: (mode: AgentPermissionMode) => Promise<void>;
   updateOrchestratorConfig: (patch: OrchestratorConfigUpdateRequest) => Promise<OrchestratorConfig>;
   selectOrchestrator: () => Promise<void>;
@@ -646,6 +658,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [compactionReason, setCompactionReason] = useState<"manual" | "threshold" | "overflow" | null>(null);
   const [sessionContextUsage, setSessionContextUsage] = useState<ContextUsage | null>(null);
   const [compactionConfig, setCompactionConfig] = useState<CompactionConfigResponse | null>(null);
+  const [handoffConfig, setHandoffConfig] = useState<AutoHandoffConfigResponse | null>(null);
+  const [sessionHandoff, setSessionHandoff] = useState<HandoffRuntimeState | null>(null);
+  const [handoffIncoming, setHandoffIncoming] = useState<HandoffLinkInfo | null>(null);
+  const [handoffOutgoing, setHandoffOutgoing] = useState<HandoffLinkInfo | null>(null);
   const [permissionMode, setPermissionMode] = useState<AgentPermissionMode>("unrestricted");
   const [recentError, setRecentError] = useState<string | null>(null);
   const [activeThinkingLevel, setActiveThinkingLevel] = useState<string | null>("medium");
@@ -924,6 +940,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         void instance.listExtensions().then((items) => { if (!cancelled) setExtensions(items); }).catch(() => {});
         void instance.listSchedules().then((items) => { if (!cancelled) setScheduleItems(items); }).catch(() => {});
         void instance.getCompactionConfig().then((cfg) => { if (!cancelled) setCompactionConfig(cfg); }).catch(() => {});
+        void instance.getHandoffConfig().then((cfg) => { if (!cancelled) setHandoffConfig(cfg); }).catch(() => {});
         void instance.getPermissionConfig().then((st) => { if (!cancelled) setPermissionMode(st.mode); }).catch(() => {});
         void instance.getOrchestratorConfig().then((cfg) => { if (!cancelled) setOrchestratorConfig(cfg); }).catch(() => {});
         const [nextSessions, nextWorkspaces] = await Promise.all([sessions, workspaces]);
@@ -1091,6 +1108,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return historySwarm;
         });
         setCheckpointEntryIds(Array.isArray(h.checkpointEntryIds) ? h.checkpointEntryIds : []);
+        setHandoffIncoming(parseHandoffLinkInfo(h.handoffIncoming) ?? null);
+        setHandoffOutgoing(parseHandoffLinkInfo(h.handoffOutgoing) ?? null);
+        if (h.handoffState !== undefined) setSessionHandoff(h.handoffState ?? null);
         setPendingUi(normalizeClientUiRequests((h as typeof h & { pendingUiRequests?: unknown }).pendingUiRequests));
       } catch {
         if (activeSessionRef.current?.id === id) pushToast("历史加载失败，可重新连接", "err");
@@ -1136,6 +1156,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     liveSwarmEpochRef.current = 0;
     setSessionSwarm(null);
     setCheckpointEntryIds([]);
+    setHandoffIncoming(null);
+    setHandoffOutgoing(null);
+    setSessionHandoff(null);
     setRewindModalState({ open: false, entryId: null });
     if (activeSessionId) remember("active", activeSessionId);
     previousId.current = activeSessionId;
@@ -1306,6 +1329,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
             logTotalLines: message.totalLines,
           };
         });
+        return;
+      }
+      if (message.type === "handoffUpdated") {
+        const nextHandoff = message.handoff;
+        if (nextHandoff.status === "completed" && nextHandoff.targetSessionId) {
+          const targetId = nextHandoff.targetSessionId;
+          void transport
+            .listSessions()
+            .then((nextList) => setSessions(nextList))
+            .catch(() => {});
+          if (message.sessionId === activeSessionRef.current?.id) {
+            setSessionHandoff(nextHandoff);
+            setActiveSessionId(targetId);
+            pushToast("已自动切换至接力新会话", "ok");
+          }
+          return;
+        }
+        if (message.sessionId === activeSessionId) {
+          setSessionHandoff(nextHandoff);
+        }
         return;
       }
       if (message.type === "sessionUpdated") {
@@ -1484,6 +1527,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
               prev && parsedSnapSwarm.revision < prev.revision ? prev : parsedSnapSwarm,
             );
           }
+        }
+        if (message.handoff !== undefined) {
+          setSessionHandoff(message.handoff ?? null);
         }
         const hasPendingPrompt = Array.from(pending.current.values()).some(
           (item) => item.sessionId === message.sessionId && item.bubble.delivery === "pending",
@@ -2646,6 +2692,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [transport, pushToast],
   );
 
+  const updateHandoffConfig = useCallback(
+    async (patch: AutoHandoffConfigUpdateRequest) => {
+      if (!transport) throw new Error("连接未就绪");
+      const next = await transport.setHandoffConfig(patch);
+      setHandoffConfig(next);
+      pushToast("已保存交接设置", "ok");
+      return next;
+    },
+    [transport, pushToast],
+  );
+
+  const cancelHandoff = useCallback(async () => {
+    const id = activeSessionRef.current?.id;
+    if (!transport || !id) return;
+    try {
+      await transport.cancelHandoff(id);
+      pushToast("已取消自动交接", "warn");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "取消交接失败", "err");
+    }
+  }, [transport, pushToast]);
+
+  const proceedHandoff = useCallback(async () => {
+    const id = activeSessionRef.current?.id;
+    if (!transport || !id) return;
+    try {
+      await transport.proceedHandoff(id);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "立即接力失败", "err");
+    }
+  }, [transport, pushToast]);
+
   const updatePermissionMode = useCallback(
     async (mode: AgentPermissionMode) => {
       if (!transport) return;
@@ -3585,6 +3663,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       compactionReason,
       sessionContextUsage,
       compactionConfig,
+      handoffConfig,
+      sessionHandoff,
+      handoffIncoming,
+      handoffOutgoing,
       permissionMode,
       recentError,
       activeThinkingLevel,
@@ -3617,6 +3699,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       clearQueue,
       compactContext,
       updateCompactionConfig,
+      updateHandoffConfig,
+      cancelHandoff,
+      proceedHandoff,
       updatePermissionMode,
       updateOrchestratorConfig,
       selectOrchestrator,
@@ -3736,6 +3821,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       compactionReason,
       sessionContextUsage,
       compactionConfig,
+      handoffConfig,
+      sessionHandoff,
+      handoffIncoming,
+      handoffOutgoing,
       permissionMode,
       recentError,
       activeThinkingLevel,
@@ -3765,6 +3854,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       clearQueue,
       compactContext,
       updateCompactionConfig,
+      updateHandoffConfig,
+      cancelHandoff,
+      proceedHandoff,
       updatePermissionMode,
       updateOrchestratorConfig,
       selectOrchestrator,
