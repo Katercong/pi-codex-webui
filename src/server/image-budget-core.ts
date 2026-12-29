@@ -128,8 +128,25 @@ export function getPinnedForSession(cfg: PersistedImageBudget, sessionId: string
   return new Set(Array.isArray(ids) ? ids : []);
 }
 
-const externalImage = /^(?:\/|https?:\/\/)/i;
-const emptyDataUri = /^data:[^,]*;base64,$/i;
+const EMPTY_DATA_URI_RE = /^data:[^,]*;base64,\s*$/i;
+const EXTERNAL_SCHEME_RE = /^(?:https?:\/\/|blob:|file:\/\/)/i;
+const BASE64_CHARS_RE = /^[A-Za-z0-9+/=\r\n\t ]+$/;
+const ALPHA_PATH_RE = /^\/[a-z]+(?:\/[a-z]+)*$/i;
+
+export function isExternalImageRef(data: string): boolean {
+  const trimmed = data.trim();
+  if (!trimmed) return false;
+  if (/^data:/i.test(trimmed)) return false;
+  if (EXTERNAL_SCHEME_RE.test(trimmed)) return true;
+  if (!trimmed.startsWith("/")) return false;
+  if (/^\/api\//i.test(trimmed)) return true;
+  if (trimmed.startsWith("/9j/")) return false;
+  if (!BASE64_CHARS_RE.test(trimmed)) return true;
+  const compact = trimmed.replace(/\s+/g, "");
+  if (ALPHA_PATH_RE.test(compact)) return true;
+  if (compact.length < 16 && compact.length % 4 !== 0) return true;
+  return false;
+}
 
 export function hasInlineImages(messages: readonly Message[]): boolean {
   for (const { role, content } of messages) {
@@ -137,15 +154,23 @@ export function hasInlineImages(messages: readonly Message[]): boolean {
     for (const block of content) {
       if (block?.type !== "image") continue;
       const data = block.data;
-      // Equivalent to checking rawData(data).length without slicing a large data URI.
-      if (typeof data === "string" && data.length && !externalImage.test(data) && !emptyDataUri.test(data)) return true;
+      if (typeof data !== "string" || !data.trim().length) continue;
+      if (isExternalImageRef(data) || EMPTY_DATA_URI_RE.test(data.trim())) continue;
+      return true;
     }
   }
   return false;
 }
 
 function rawData(data: string): string {
-  return data.replace(/^data:[^,]*;base64,/i, "");
+  return data.trim().replace(/^data:[^,]*;base64,/i, "");
+}
+
+function inferMimeType(raw: string, declared?: unknown): string {
+  if (typeof declared === "string" && declared.trim()) return declared;
+  if (raw.startsWith("/9j/")) return "image/jpeg";
+  if (raw.startsWith("UklGR")) return "image/webp";
+  return "image/png";
 }
 
 export function imageHash(base64Data: string): string {
@@ -167,6 +192,10 @@ export interface ImageBudgetOptions {
   cache?: Map<string, ImageCompressResult>;
   maxKeptImages?: number;
   maxCacheEntries?: number;
+  extraOverheadBytes?: number;
+  overrideBudgetBytes?: number;
+  overrideMaxKeptImages?: number;
+  degradedMode?: "backoff" | "emergency";
 }
 
 export interface ImageBudgetStats {
@@ -180,24 +209,35 @@ export interface ImageBudgetStats {
   budgetBytes: number;
   nonImageBytes?: number;
   ephemeralOmitted?: number;
+  degraded?: "backoff" | "emergency";
+  extraOverheadBytes?: number;
+  lastTurn?: number;
 }
 
 const MB = 1024 * 1024;
+export const DEFAULT_PROTOCOL_OVERHEAD_BYTES = 256 * 1024;
 function formatMb(bytes: number): string {
   return (bytes / MB).toFixed(1) + " MB";
 }
 
 export function formatImageBudgetStatus(stats: ImageBudgetStats): string {
+  if (stats.degraded === "emergency" && stats.keptImages === 0) {
+    return `已紧急省略 ${stats.omittedImages} 张图`;
+  }
   if (!stats.totalImages) return "";
   const status = `带图 ${stats.keptImages} 张 · 约 ${formatMb(stats.keptBytes)}`;
-  if (stats.unlimited) return status + " · 不限";
-  return stats.omittedImages ? status + ` · 已省略 ${stats.omittedImages} 张` : status;
+  if (stats.unlimited && !stats.degraded) return status + " · 不限";
+  const withOmitted = stats.omittedImages ? status + ` · 已省略 ${stats.omittedImages} 张` : status;
+  return stats.degraded === "backoff" ? withOmitted + " · 已降载" : withOmitted;
 }
 
 interface Message {
   role?: string;
   content?: unknown;
   toolCallId?: string;
+  summary?: unknown;
+  command?: unknown;
+  output?: unknown;
 }
 
 interface Candidate {
@@ -224,15 +264,54 @@ function toolPath(block: Record<string, unknown>): string | undefined {
   }
 }
 
+export function countUserTurns(messages: readonly Message[]): number {
+  let turn = -1;
+  for (const msg of messages) {
+    if (msg.role === "user") turn++;
+  }
+  return turn;
+}
+
+export function computeTurnSignature(messages: readonly Message[]): string {
+  let lastTurn = -1;
+  let hasCompaction = false;
+  let lastUserText = "";
+  for (const msg of messages) {
+    if (msg.role === "compactionSummary" || msg.role === "branchSummary") {
+      hasCompaction = true;
+    } else if (msg.role === "user") {
+      lastTurn += 1;
+      if (typeof msg.content === "string") {
+        lastUserText = msg.content;
+      } else if (Array.isArray(msg.content)) {
+        lastUserText = msg.content
+          .filter((b): b is { type?: string; text?: string } => Boolean(b && typeof b === "object"))
+          .filter((b) => b.type === "text" && typeof b.text === "string")
+          .map((b) => b.text!)
+          .join("\n");
+      } else {
+        lastUserText = "";
+      }
+    }
+  }
+  const digest = createHash("sha256").update(lastUserText).digest("hex").slice(0, 12);
+  return `${hasCompaction ? 1 : 0}:${lastTurn}:${digest}`;
+}
+
 function scan(messages: readonly Message[]) {
   let turn = -1;
   let assistantStep = -1;
+  let lastCompactionIndex = -1;
   const paths = new Map<string, string>();
   const images: Candidate[] = [];
   messages.forEach(({ role, content, toolCallId }, msgIndex) => {
     const user = role === "user";
     if (user) turn++;
     if (role === "assistant") assistantStep++;
+    if (role === "compactionSummary" || role === "branchSummary") {
+      lastCompactionIndex = msgIndex;
+      return;
+    }
     if (!Array.isArray(content)) return;
     if (role === "assistant") {
       for (const block of content) {
@@ -255,22 +334,28 @@ function scan(messages: readonly Message[]) {
     content.forEach((block, blockIndex) => {
       if (block?.type !== "image" || typeof block.data !== "string") return;
       const sourcePath = user ? uploads[ordinal++] : toolSource;
-      if (!block.data || externalImage.test(block.data)) return;
+      if (!block.data.trim() || isExternalImageRef(block.data)) return;
       const raw = rawData(block.data);
       if (!raw) return;
+      const declaredMime = typeof block.mimeType === "string" && block.mimeType.trim()
+        ? block.mimeType
+        : block.data.trim().match(/^data:([^;,]+)/i)?.[1];
       images.push({
         msgIndex, blockIndex, turn, assistantStep, user, sourcePath, raw,
         hash: imageHash(raw), bytes: Buffer.byteLength(raw),
-        mimeType: block.mimeType || block.data.match(/^data:([^;,]+)/i)?.[1] || "image/png",
+        mimeType: inferMimeType(raw, declaredMime),
       });
     });
   });
-  return { images, lastTurn: turn };
+  return { images, lastTurn: turn, lastCompactionIndex, hasCompactionSummary: lastCompactionIndex >= 0 };
 }
 
-function estimateNonImageBytes(messages: readonly Message[]): number {
+export function estimateNonImageBytes(messages: readonly Message[]): number {
   let bytes = 0;
   for (const msg of messages) {
+    if (typeof msg.summary === "string") bytes += Buffer.byteLength(msg.summary);
+    if (typeof msg.command === "string") bytes += Buffer.byteLength(msg.command);
+    if (typeof msg.output === "string") bytes += Buffer.byteLength(msg.output);
     if (typeof msg.content === "string") {
       bytes += Buffer.byteLength(msg.content);
       continue;
@@ -322,58 +407,118 @@ async function compress(img: Candidate, options: ImageBudgetOptions, maxDim: num
 export async function applyImageBudget<T extends Message>(
   messages: readonly T[], options: ImageBudgetOptions,
 ): Promise<{ messages: T[]; changed: boolean; stats: ImageBudgetStats }> {
-  const { images, lastTurn } = scan(messages);
+  const { images, lastTurn, lastCompactionIndex, hasCompactionSummary } = scan(messages);
   const nonImageBytes = estimateNonImageBytes(messages);
+  const extraOverheadBytes = Math.max(0, Math.floor(options.extraOverheadBytes ?? 0));
   const originalBytes = images.reduce((n, img) => n + img.bytes, 0);
-  if (options.budgetMb === null) {
+  const hasOverride = options.overrideBudgetBytes !== undefined;
+
+  if (!hasOverride && options.budgetMb === null) {
     return {
       messages: messages as T[], changed: false,
       stats: {
         totalImages: images.length, keptImages: images.length, omittedImages: 0,
         keptBytes: originalBytes, originalBytes, compressedCount: 0, budgetBytes: Number.POSITIVE_INFINITY,
-        nonImageBytes, ephemeralOmitted: 0, unlimited: true,
+        nonImageBytes, extraOverheadBytes, ephemeralOmitted: 0, unlimited: true, lastTurn,
       },
     };
   }
-  const rawBudgetBytes = options.budgetMb * MB;
-  // 扣减文本/工具参数请求体余量，避免超长文本叠加图片意外撞上网关上限。
+
+  const emergencyZero = hasOverride && (
+    Math.max(0, Math.floor(options.overrideBudgetBytes!)) === 0 ||
+    options.overrideMaxKeptImages === 0
+  );
+  if (emergencyZero) {
+    const degraded = options.degradedMode ?? "emergency";
+    let next = messages as T[];
+    for (const img of images) {
+      const { msgIndex, blockIndex, sourcePath } = img;
+      if (next === messages) next = messages.slice();
+      if (next[msgIndex] === messages[msgIndex]) {
+        next[msgIndex] = { ...messages[msgIndex], content: (messages[msgIndex].content as unknown[]).slice() };
+      }
+      const blocks = next[msgIndex].content as Record<string, unknown>[];
+      blocks[blockIndex] = {
+        type: "text",
+        text: sourcePath
+          ? `[图片因请求体超限已临时省略 · 路径: ${sourcePath} · 如需细看请重新 read]`
+          : "[图片因请求体超限已临时省略 · 如需细看请重新读取原文件]",
+      };
+    }
+    return {
+      messages: next, changed: next !== messages,
+      stats: {
+        totalImages: images.length, keptImages: 0, omittedImages: images.length,
+        keptBytes: 0, originalBytes, compressedCount: 0, budgetBytes: 0,
+        nonImageBytes, extraOverheadBytes, ephemeralOmitted: 0, degraded, lastTurn,
+      },
+    };
+  }
+
+  const totalNonImage = nonImageBytes + extraOverheadBytes;
   const HEADROOM_STEP = 128 * 1024;
-  const reservedNonImageBytes = nonImageBytes > 0 ? Math.ceil(nonImageBytes / HEADROOM_STEP) * HEADROOM_STEP : 0;
-  const budgetBytes = Math.max(512 * 1024, rawBudgetBytes - reservedNonImageBytes);
+  const reservedNonImageBytes = totalNonImage > 0 ? Math.ceil(totalNonImage / HEADROOM_STEP) * HEADROOM_STEP : 0;
+  const configuredRawBudgetBytes = options.budgetMb === null ? Number.POSITIVE_INFINITY : options.budgetMb * MB;
+  const configuredRemainingBytes = options.budgetMb === null
+    ? Number.POSITIVE_INFINITY
+    : Math.max(0, configuredRawBudgetBytes - reservedNonImageBytes);
+  const rawBudgetBytes = hasOverride
+    ? Math.max(0, Math.floor(options.overrideBudgetBytes!))
+    : configuredRawBudgetBytes;
+  const budgetBytes = hasOverride
+    ? Math.min(rawBudgetBytes, configuredRemainingBytes)
+    : configuredRemainingBytes;
+  const degraded = hasOverride ? (options.degradedMode ?? "backoff") : options.degradedMode;
 
   function tier(img: Candidate) {
     const pins = options.pinnedIds;
     if (pins?.has(img.hash) || (img.sourcePath && pins?.has(img.sourcePath))) return 3;
     if (img.turn >= Math.max(0, lastTurn - 1)) return 2;
-    return img.turn === 0 && img.user ? 1 : 0;
+    return !hasCompactionSummary && img.turn === 0 && img.user ? 1 : 0;
   }
 
-  // 同一轮内的新批次也会替代已读的临时图片。
-  const temporary = images.filter((img) => !img.user && tier(img) < 3);
+  // 压缩边界前的未固定图片与过期临时看图均立即淘汰。
+  const omitted = new Set<Candidate>();
+  for (const img of images) {
+    if (hasCompactionSummary && img.msgIndex < lastCompactionIndex && tier(img) < 3) {
+      omitted.add(img);
+    }
+  }
+  const temporary = images.filter((img) => !img.user && tier(img) < 3 && !omitted.has(img));
   const latestToolImageStep = temporary.reduce((step, img) => Math.max(step, img.assistantStep), -1);
   const recentCutoff = Math.max(0, lastTurn - 1);
-  const omitted = new Set(temporary.filter((img) => img.turn < recentCutoff ||
-    (latestToolImageStep >= 0 && img.assistantStep < latestToolImageStep)));
+  for (const img of temporary) {
+    if (img.turn < recentCutoff || (latestToolImageStep >= 0 && img.assistantStep < latestToolImageStep)) {
+      omitted.add(img);
+    }
+  }
   const ephemeralOmitted = omitted.size;
 
   const active = images.filter((img) => !omitted.has(img));
-  const preset = IMAGE_BUDGET_OPTIONS.find(value => value === options.budgetMb);
-  const maxKeptImages = options.maxKeptImages ??
-    (preset === undefined ? Number.POSITIVE_INFINITY : { 2: 6, 4: 8, 8: 12 }[preset]);
+  const preset = hasOverride ? undefined : IMAGE_BUDGET_OPTIONS.find(value => value === options.budgetMb);
+  const maxKeptImages = hasOverride
+    ? (options.overrideMaxKeptImages ?? options.maxKeptImages ?? 4)
+    : (options.maxKeptImages ??
+      (preset === undefined ? Number.POSITIVE_INFINITY : { 2: 6, 4: 8, 8: 12 }[preset]));
   const crowded = preset !== undefined && active.length >= 6;
-  if (options.compressImage) {
+  if (options.compressImage && budgetBytes > 0) {
+    const proactiveThreshold = hasOverride ? 160 * 1024 : (crowded ? 220 : 300) * 1024;
+    const proactiveMaxDim = hasOverride || crowded ? 1280 : 1536;
+    const proactiveTarget = hasOverride ? 180 * 1024 : (crowded ? 200 : 280) * 1024;
     for (const img of active) {
-      if (img.bytes > (crowded ? 220 : 300) * 1024) {
-        await compress(img, options, crowded ? 1280 : 1536, (crowded ? 200 : 280) * 1024);
+      if (img.bytes > proactiveThreshold) {
+        await compress(img, options, proactiveMaxDim, proactiveTarget);
       }
     }
   }
 
   const total = () => active.reduce((n, img) => n + img.bytes, 0);
   let keptBytes = total();
-  if (options.compressImage && keptBytes > budgetBytes) {
+  if (options.compressImage && keptBytes > budgetBytes && budgetBytes > 0) {
     const count = Math.max(1, Math.min(active.length, maxKeptImages));
-    const tightTarget = Math.max(96 * 1024, Math.floor((budgetBytes / count) * 0.85));
+    const minTarget = hasOverride ? 64 * 1024 : 96 * 1024;
+    const factor = hasOverride ? 0.8 : 0.85;
+    const tightTarget = Math.max(minTarget, Math.floor((budgetBytes / count) * factor));
     for (const img of active) {
       if (img.bytes > tightTarget) await compress(img, options, 1024, tightTarget);
     }
@@ -382,7 +527,9 @@ export async function applyImageBudget<T extends Message>(
 
   if (keptBytes > budgetBytes || active.length > maxKeptImages) {
     let keptCount = 0;
-    const targetBytes = Math.max(512 * 1024, Math.floor(budgetBytes * 0.75));
+    const targetBytes = hasOverride
+      ? budgetBytes
+      : Math.min(budgetBytes, Math.max(256 * 1024, Math.floor(budgetBytes * 0.75)));
     active.sort((a, b) => tier(b) - tier(a) || Number(b.user) - Number(a.user)
       || b.msgIndex - a.msgIndex || b.blockIndex - a.blockIndex);
     keptBytes = 0;
@@ -393,7 +540,14 @@ export async function applyImageBudget<T extends Message>(
         keptBytes += img.bytes;
       } else omitted.add(img);
     }
-    if (!keptBytes && active.length && active[0].bytes <= Math.floor(budgetBytes * 1.25)) {
+    if (
+      !hasOverride &&
+      !keptBytes &&
+      budgetBytes > 0 &&
+      active.length &&
+      active[0].bytes <= Math.floor(budgetBytes * 1.25) &&
+      totalNonImage + active[0].bytes <= rawBudgetBytes
+    ) {
       omitted.delete(active[0]);
       keptBytes = active[0].bytes;
     }
@@ -413,8 +567,12 @@ export async function applyImageBudget<T extends Message>(
     blocks[blockIndex] = omitted.has(img) ? {
       type: "text",
       text: sourcePath
-        ? `[历史图片已省流省略 · 路径: ${sourcePath} · 如需细看请重新 read]`
-        : "[历史图片已省流省略 · 如需细看请重新读取原文件]",
+        ? (hasOverride
+          ? `[图片因请求体超限已临时省略 · 路径: ${sourcePath} · 如需细看请重新 read]`
+          : `[历史图片已省流省略 · 路径: ${sourcePath} · 如需细看请重新 read]`)
+        : (hasOverride
+          ? "[图片因请求体超限已临时省略 · 如需细看请重新读取原文件]"
+          : "[历史图片已省流省略 · 如需细看请重新读取原文件]"),
     } : { ...blocks[blockIndex], ...compressed };
   }
   return {
@@ -422,7 +580,408 @@ export async function applyImageBudget<T extends Message>(
     stats: {
       totalImages: images.length, keptImages: images.length - omitted.size,
       omittedImages: omitted.size, keptBytes, originalBytes, compressedCount,
-      budgetBytes, nonImageBytes, ephemeralOmitted,
+      budgetBytes, nonImageBytes, extraOverheadBytes, ephemeralOmitted, lastTurn,
+      ...(degraded ? { degraded } : {}),
     },
   };
+}
+
+export function isPayloadFailureStatus(status: number | undefined): boolean {
+  return status === 413 || status === 502;
+}
+
+const PAYLOAD_TOO_LARGE_RE = /\b413\b|payload too large|request entity too large|entity too large|body too large|content too large/i;
+const BAD_GATEWAY_RE = /\b502\b|bad gateway/i;
+
+export function isPayloadFailureErrorMessage(
+  errorMessage: string | undefined,
+): { matched: boolean; status?: number } {
+  if (!errorMessage) return { matched: false };
+  if (PAYLOAD_TOO_LARGE_RE.test(errorMessage)) return { matched: true, status: 413 };
+  if (BAD_GATEWAY_RE.test(errorMessage)) return { matched: true, status: 502 };
+  return { matched: false };
+}
+
+export interface InspectedPayloadStats {
+  payloadBytes: number;
+  imageCount: number;
+  imageBase64Bytes: number;
+}
+
+export function inspectProviderPayload(payload: unknown): InspectedPayloadStats {
+  let payloadBytes = 0;
+  try {
+    const serialized = JSON.stringify(payload);
+    payloadBytes = typeof serialized === "string" ? Buffer.byteLength(serialized, "utf8") : 0;
+  } catch {
+    payloadBytes = 0;
+  }
+
+  let imageCount = 0;
+  let imageBase64Bytes = 0;
+  const seen = new WeakSet<object>();
+
+  const countImage = (value: unknown) => {
+    if (typeof value !== "string") return;
+    const trimmed = value.trim();
+    if (!trimmed || isExternalImageRef(trimmed) || EMPTY_DATA_URI_RE.test(trimmed)) return;
+    const raw = rawData(trimmed);
+    if (!raw) return;
+    imageCount += 1;
+    imageBase64Bytes += Buffer.byteLength(raw, "utf8");
+  };
+
+  const walk = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    if (seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+    if (rec.type === "image_url" || rec.type === "input_image") {
+      const iu = rec.image_url;
+      if (typeof iu === "string") countImage(iu);
+      else if (record(iu) && typeof iu.url === "string") countImage(iu.url);
+    } else if (rec.type === "image") {
+      if (typeof rec.data === "string") countImage(rec.data);
+      else if (record(rec.source) && rec.source.type === "base64" && typeof rec.source.data === "string") {
+        countImage(rec.source.data);
+      }
+    }
+    if (record(rec.inlineData) && typeof rec.inlineData.data === "string") {
+      countImage(rec.inlineData.data);
+    }
+    if (record(rec.inline_data) && typeof rec.inline_data.data === "string") {
+      countImage(rec.inline_data.data);
+    }
+    for (const value of Object.values(rec)) {
+      if (value && typeof value === "object") walk(value);
+    }
+  };
+
+  walk(payload);
+  return { payloadBytes, imageCount, imageBase64Bytes };
+}
+
+export interface RecoveryAttemptSnapshot {
+  seq: number;
+  configKey: string;
+  configuredBudgetMb: ImageBudgetMb;
+  imageCount: number;
+  imageBytes: number;
+  omittedImages: number;
+  compressedCount: number;
+  nonImageBytes: number;
+  extraOverheadBytes: number;
+  effectiveBudgetBytes: number;
+  lastTurn: number;
+  turnSignature?: string;
+  degraded?: "backoff" | "emergency";
+  startedAt: number;
+  wirePayloadBytes?: number;
+  wireImageCount?: number;
+  wireImageBytes?: number;
+  failedRecorded: boolean;
+  succeededRecorded: boolean;
+}
+
+export interface RecoveryFailureResult {
+  escalated: boolean;
+  backoffLevel: number;
+  status: number;
+  notifyText?: string;
+  attempt?: RecoveryAttemptSnapshot;
+}
+
+export interface RecoveryContextOverrides {
+  extraOverheadBytes: number;
+  overrideBudgetBytes?: number;
+  overrideMaxKeptImages?: number;
+  degradedMode?: "backoff" | "emergency";
+}
+
+const MAX_OBSERVED_OVERHEAD_BYTES = 4 * MB;
+
+export class ImagePayloadRecoveryState {
+  private readonly now: () => number;
+  private lastConfigKey: string | null = null;
+  private observedOverheadBytes = DEFAULT_PROTOCOL_OVERHEAD_BYTES;
+  private backoffLevel = 0;
+  private overrideBudgetBytes: number | undefined;
+  private overrideMaxKeptImages: number | undefined;
+  private safeCeilingBytes: number | undefined;
+  private safeCeilingMaxImages: number | undefined;
+  private emergencyZeroTurn: number | null = null;
+  private emergencyTurnSignature: string | undefined;
+  private seq = 0;
+  private currentAttempt: RecoveryAttemptSnapshot | null = null;
+
+  constructor(options?: { now?: () => number }) {
+    this.now = options?.now ?? (() => Date.now());
+  }
+
+  getAttempt(): RecoveryAttemptSnapshot | null {
+    return this.currentAttempt;
+  }
+
+  getBackoffLevel(): number {
+    return this.backoffLevel;
+  }
+
+  getObservedOverheadBytes(): number {
+    return this.observedOverheadBytes;
+  }
+
+  getSafeCeiling(): { bytes?: number; maxImages?: number } {
+    return { bytes: this.safeCeilingBytes, maxImages: this.safeCeilingMaxImages };
+  }
+
+  syncConfig(configKey: string): boolean {
+    if (this.lastConfigKey === null) {
+      this.lastConfigKey = configKey;
+      return false;
+    }
+    if (this.lastConfigKey === configKey) return false;
+    this.lastConfigKey = configKey;
+    this.backoffLevel = 0;
+    this.overrideBudgetBytes = undefined;
+    this.overrideMaxKeptImages = undefined;
+    this.safeCeilingBytes = undefined;
+    this.safeCeilingMaxImages = undefined;
+    this.emergencyZeroTurn = null;
+    this.emergencyTurnSignature = undefined;
+    return true;
+  }
+
+  getContextOverrides(
+    currentTurn: number,
+    configuredBudgetMb: ImageBudgetMb,
+    turnSignature?: string,
+  ): RecoveryContextOverrides {
+    const emergencyChanged =
+      this.emergencyZeroTurn !== null &&
+      (currentTurn !== this.emergencyZeroTurn ||
+        (turnSignature !== undefined &&
+          this.emergencyTurnSignature !== undefined &&
+          turnSignature !== this.emergencyTurnSignature));
+    if (emergencyChanged) {
+      this.safeCeilingBytes = configuredBudgetMb === null
+        ? 2 * MB
+        : Math.min(2 * MB, Math.floor(configuredBudgetMb * MB * 0.6));
+      this.safeCeilingMaxImages = 2;
+      this.backoffLevel = 0;
+      this.overrideBudgetBytes = undefined;
+      this.overrideMaxKeptImages = undefined;
+      this.emergencyZeroTurn = null;
+      this.emergencyTurnSignature = undefined;
+    }
+
+    if (this.overrideBudgetBytes !== undefined) {
+      return {
+        extraOverheadBytes: this.observedOverheadBytes,
+        overrideBudgetBytes: this.overrideBudgetBytes,
+        overrideMaxKeptImages: this.overrideMaxKeptImages,
+        degradedMode: this.overrideBudgetBytes === 0 ? "emergency" : "backoff",
+      };
+    }
+
+    if (this.safeCeilingBytes !== undefined) {
+      const configuredBytes = configuredBudgetMb === null ? Number.POSITIVE_INFINITY : configuredBudgetMb * MB;
+      if (this.safeCeilingBytes < configuredBytes) {
+        return {
+          extraOverheadBytes: this.observedOverheadBytes,
+          overrideBudgetBytes: this.safeCeilingBytes,
+          overrideMaxKeptImages: this.safeCeilingMaxImages,
+          ...(this.backoffLevel > 0 ? { degradedMode: "backoff" as const } : {}),
+        };
+      }
+    }
+
+    return { extraOverheadBytes: this.observedOverheadBytes };
+  }
+
+  beginAttempt(params: {
+    configKey: string;
+    configuredBudgetMb: ImageBudgetMb;
+    stats: ImageBudgetStats;
+    lastTurn: number;
+    turnSignature?: string;
+  }): RecoveryAttemptSnapshot {
+    this.seq += 1;
+    const attempt: RecoveryAttemptSnapshot = {
+      seq: this.seq,
+      configKey: params.configKey,
+      configuredBudgetMb: params.configuredBudgetMb,
+      imageCount: params.stats.keptImages,
+      imageBytes: params.stats.keptBytes,
+      omittedImages: params.stats.omittedImages,
+      compressedCount: params.stats.compressedCount,
+      nonImageBytes: params.stats.nonImageBytes ?? 0,
+      extraOverheadBytes: params.stats.extraOverheadBytes ?? this.observedOverheadBytes,
+      effectiveBudgetBytes: params.stats.budgetBytes,
+      lastTurn: params.lastTurn,
+      turnSignature: params.turnSignature,
+      degraded: params.stats.degraded,
+      startedAt: this.now(),
+      failedRecorded: false,
+      succeededRecorded: false,
+    };
+    this.currentAttempt = attempt;
+    return attempt;
+  }
+
+  beginTextOnlyAttempt(params?: {
+    configKey?: string;
+    configuredBudgetMb?: ImageBudgetMb;
+    nonImageBytes?: number;
+    lastTurn?: number;
+  }): RecoveryAttemptSnapshot {
+    this.seq += 1;
+    const attempt: RecoveryAttemptSnapshot = {
+      seq: this.seq,
+      configKey: params?.configKey ?? this.lastConfigKey ?? "",
+      configuredBudgetMb: params?.configuredBudgetMb ?? null,
+      imageCount: 0,
+      imageBytes: 0,
+      omittedImages: 0,
+      compressedCount: 0,
+      nonImageBytes: params?.nonImageBytes ?? 0,
+      extraOverheadBytes: this.observedOverheadBytes,
+      effectiveBudgetBytes: Number.POSITIVE_INFINITY,
+      lastTurn: params?.lastTurn ?? -1,
+      startedAt: this.now(),
+      failedRecorded: false,
+      succeededRecorded: false,
+    };
+    this.currentAttempt = attempt;
+    return attempt;
+  }
+
+  recordProviderPayload(payload: unknown): InspectedPayloadStats {
+    const inspected = inspectProviderPayload(payload);
+    const attempt = this.currentAttempt;
+    if (attempt) {
+      attempt.wirePayloadBytes = inspected.payloadBytes;
+      attempt.wireImageCount = inspected.imageCount;
+      attempt.wireImageBytes = inspected.imageBase64Bytes;
+      if (inspected.payloadBytes > 0) {
+        const wireNonImage = Math.max(0, inspected.payloadBytes - inspected.imageBase64Bytes);
+        const delta = Math.max(0, wireNonImage - attempt.nonImageBytes);
+        const observed = Math.min(
+          MAX_OBSERVED_OVERHEAD_BYTES,
+          Math.max(DEFAULT_PROTOCOL_OVERHEAD_BYTES, delta + 64 * 1024),
+        );
+        this.observedOverheadBytes = observed;
+      }
+    }
+    return inspected;
+  }
+
+  recordProviderResponse(status: number | undefined): RecoveryFailureResult {
+    if (typeof status === "number" && status >= 200 && status < 300) {
+      this.recordSuccess();
+      return { escalated: false, backoffLevel: this.backoffLevel, status, attempt: this.currentAttempt ?? undefined };
+    }
+    if (isPayloadFailureStatus(status)) {
+      return this.recordFailure(status!);
+    }
+    return {
+      escalated: false,
+      backoffLevel: this.backoffLevel,
+      status: status ?? 0,
+      attempt: this.currentAttempt ?? undefined,
+    };
+  }
+
+  recordAssistantMessageEnd(message: { role?: string; stopReason?: string; errorMessage?: string } | undefined): RecoveryFailureResult {
+    if (!message || message.role !== "assistant") {
+      return { escalated: false, backoffLevel: this.backoffLevel, status: 0 };
+    }
+    if (message.stopReason === "error") {
+      const hit = isPayloadFailureErrorMessage(message.errorMessage);
+      if (hit.matched && hit.status) {
+        return this.recordFailure(hit.status);
+      }
+      return { escalated: false, backoffLevel: this.backoffLevel, status: 0, attempt: this.currentAttempt ?? undefined };
+    }
+    if (message.stopReason !== "aborted") {
+      this.recordSuccess();
+    }
+    return { escalated: false, backoffLevel: this.backoffLevel, status: 200, attempt: this.currentAttempt ?? undefined };
+  }
+
+  recordFailure(status: number): RecoveryFailureResult {
+    const attempt = this.currentAttempt;
+    if (!attempt || attempt.failedRecorded) {
+      return { escalated: false, backoffLevel: this.backoffLevel, status, attempt: attempt ?? undefined };
+    }
+    const sentImageCount = Math.max(attempt.imageCount, attempt.wireImageCount ?? 0);
+    if (sentImageCount <= 0) {
+      return { escalated: false, backoffLevel: this.backoffLevel, status, attempt };
+    }
+    attempt.failedRecorded = true;
+    const sentImageBytes = Math.max(attempt.imageBytes, attempt.wireImageBytes ?? 0);
+    const nextLevel = Math.min(3, this.backoffLevel + 1);
+    this.backoffLevel = nextLevel;
+
+    if (nextLevel === 1 && sentImageBytes > 256 * 1024) {
+      this.overrideBudgetBytes = Math.max(256 * 1024, Math.min(4 * MB, Math.floor(sentImageBytes * 0.5)));
+      this.overrideMaxKeptImages = Math.max(1, Math.min(4, Math.ceil(sentImageCount / 2)));
+      return {
+        escalated: true,
+        backoffLevel: this.backoffLevel,
+        status,
+        notifyText: `上游网关返回 ${status}，下次请求将自动压缩并缩减历史图片`,
+        attempt,
+      };
+    }
+
+    if (nextLevel <= 2) {
+      const nextBytes = Math.min(MB, Math.floor(sentImageBytes * 0.4));
+      if (nextBytes >= 192 * 1024 && sentImageCount > 1) {
+        this.backoffLevel = 2;
+        this.overrideBudgetBytes = nextBytes;
+        this.overrideMaxKeptImages = Math.min(2, Math.max(1, Math.min(sentImageCount - 1, 2)));
+        return {
+          escalated: true,
+          backoffLevel: this.backoffLevel,
+          status,
+          notifyText: `上游网关返回 ${status}，下次请求将自动压缩并缩减历史图片`,
+          attempt,
+        };
+      }
+    }
+
+    this.backoffLevel = 3;
+    this.overrideBudgetBytes = 0;
+    this.overrideMaxKeptImages = 0;
+    this.emergencyZeroTurn = attempt.lastTurn;
+    this.emergencyTurnSignature = attempt.turnSignature;
+    return {
+      escalated: true,
+      backoffLevel: this.backoffLevel,
+      status,
+      notifyText: `上游网关持续返回 ${status}，下次请求将临时省略图片以恢复会话`,
+      attempt,
+    };
+  }
+
+  recordSuccess(): void {
+    const attempt = this.currentAttempt;
+    if (!attempt || attempt.succeededRecorded) return;
+    attempt.succeededRecorded = true;
+    if (this.backoffLevel > 0 && this.backoffLevel < 3) {
+      const ceilingBytes = Math.max(256 * 1024, this.overrideBudgetBytes ?? attempt.imageBytes);
+      this.safeCeilingBytes = ceilingBytes;
+      this.safeCeilingMaxImages = Math.max(1, this.overrideMaxKeptImages ?? attempt.imageCount);
+      this.backoffLevel = 0;
+      this.overrideBudgetBytes = undefined;
+      this.overrideMaxKeptImages = undefined;
+    } else if (this.backoffLevel >= 3) {
+      this.backoffLevel = 0;
+      // 保持 emergencyZeroTurn 直至下一用户轮自动松绑，避免当前轮重发原图再次撞墙。
+    }
+  }
 }

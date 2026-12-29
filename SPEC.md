@@ -636,6 +636,10 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
 
 - 图片上下文预算：`GET /api/system/image-budget` 返回 `{ budgetMb: number | null }`；`POST /api/system/image-budget` 接收 `{ budgetMb: 2 | 4 | 8 }`（预设，默认 `4 MB`）、`{ budgetMb: <number >= 0.5> }`（自定义上限，不设张数硬顶且不触发预设 `crowded` 收紧）或 `{ budgetMb: null }`（不限制，跳过图片压缩、Read-Once 过期与淘汰），原子写入 `<agentDir>/webui-image-budget.json`（`0o600`），配置文件损坏时拒绝覆写，实时生效无需重启 Worker。
 - Worker 自动挂载：交互会话启动 `pi --mode rpc` 时自动附加 `-e image-budget-extension.js` 与 `PI_WEBUI_AGENT_DIR` / `PI_WEBUI_SESSION_ID`。扩展在 `context` 钩子内执行二段压缩（优先调用 `pi` 内置 `image-resize-core`，回退 `python3` + `PIL`）与分级淘汰（固定参考图 > 最近 1–2 轮 > 首轮参考图 > 更早 `read` 临时图），不改写磁盘 JSONL 原图；被省略图片替换为带文件路径的文本占位，状态经 `setStatus("image-budget", ...)` 展示。
+- JPEG `/9j/` 兼容、真实开销核算与 `413/502` 自适应降载（v0.19.0）：
+  - 外链判断（`isExternalImageRef`）区分 `/9j/` 等合法 Base64 与 `/api/`、`https://`、`blob:`、`file://` 及纯路径，避免 JPEG 绕过图片预算。
+  - 非图片字节核算补全 `compactionSummary`、`branchSummary`、`bashExecution` 与实时协议开销（默认 `256 KiB`，按 `before_provider_request` 实测动态修正，兼容 OpenAI Chat `image_url`、OpenAI Responses `input_image`、Anthropic `image.source.base64` 与 Gemini `inlineData` / `inline_data`）；有限预算移除会超额的硬下限与溢出兜底；存在压缩摘要时剔除压缩边界前的未固定旧图，且不再将压缩后首条用户消息误提升为首轮参考图。
+  - 全档位（含 `null`「不限」与自定义上限）接入 `ImagePayloadRecoveryState`：通过 `before_provider_request`、`after_provider_response` 与 `message_end` 识别 `413`/`502`（单次尝试幂等去重、纯文本请求不触发），按三级阶梯（缩半预算/张数 → 进一步收紧 → 当轮紧急零图）为下次请求自动降载并通知（`budgetBytes` 仍受有限配置剩余预算约束）；成功恢复后锁定安全上限，配置变更或切换新用户轮/压缩重置时自动解除；同时以 `0o600` 轮转写入脱敏数值诊断日志 `<agentDir>/cache/image-budget.log`（上限 `256 KiB`，保留 1 份备份，不含 Base64/路径/正文/密钥）。
 - 双通道图片上传：模型支持图像输入时，上传/粘贴图片（`<= 50 MB`）并行走两条通道：无损原图落盘至 `<agentDir>/uploads/<sessionId>/` 并在消息附带路径供工作流读取与原图灯箱查看；前端 Canvas 自动压缩轻量看图版（长边 `<= 1536px`、目标 `<= 320 KB`）发给模型。移除附件同步清理磁盘原图。
 - 历史图片懒加载：`GET /api/sessions/:id/history` 启用 `lazyImages: true`，将内联 base64 替换为 `/api/sessions/:id/images/:imageId` 引用；新增 `GET/HEAD /api/sessions/:id/images/:imageId` 按需读取活动分支单个图片块并支持 `ETag` / `304`，SVG 附加 `Content-Security-Policy: sandbox` 与 `X-Content-Type-Options: nosniff`。
 
