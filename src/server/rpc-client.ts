@@ -9,6 +9,9 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 
+import { compareSemver, parseVersion } from "./webui-update-service.js";
+import { PI_MIN_VERSION, type PiAvailabilityReason } from "../shared/system.js";
+
 const DEFAULT_MAX_STDERR_LINES = 64;
 const DEFAULT_MAX_STDERR_BYTES = 16 * 1024;
 const DEFAULT_COMMAND_TIMEOUT_MS = 30_000;
@@ -734,4 +737,22 @@ export class PiRpcClient extends EventEmitter {
       this.emit("error", err);
     }
   }
+}
+
+export function extractSemver(raw: string | null | undefined): string | null {
+  for (const token of raw?.split(/[\s/]+/) ?? []) {
+    if (parseVersion(token)) return token.replace(/^v/, "");
+  }
+  return null;
+}
+
+export function evaluatePiCompatibility(
+  availability: { piAvailable: boolean; piVersion: string | null },
+  minVersion = PI_MIN_VERSION,
+) {
+  const { piAvailable } = availability;
+  const piVersion = piAvailable ? extractSemver(availability.piVersion) : null;
+  const reason: PiAvailabilityReason = !piAvailable ? "missing" : !piVersion ? "error"
+    : compareSemver(piVersion, minVersion) < 0 ? "outdated" : "ok";
+  return { piAvailable, piCompatible: reason === "ok", piVersion, reason };
 }

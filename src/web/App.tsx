@@ -11,6 +11,7 @@ import {
   FeedbackModal,
   ModelManagerModal,
   NewSessionModal,
+  PiRuntimeBanner,
   PluginsModal,
   ReconnectBanner,
   RewindModal,
@@ -194,7 +195,12 @@ function Workbench() {
         <ChatPane
           onOpenModelManager={openModelManager}
           onOpenExtUi={openExtUi}
-          bannerSlot={<ReconnectBanner />}
+          bannerSlot={
+            <>
+              <ReconnectBanner />
+              <PiRuntimeBanner onOpenRuntimeModal={() => setWebUiUpdateOpen(true)} />
+            </>
+          }
           composerSlot={
             <Composer
               onOpenModelManager={openModelManager}

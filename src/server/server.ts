@@ -61,7 +61,10 @@ import { ModelsService } from "./models-service.js";
 import { readCompactionConfig, writeCompactionConfig } from "./compaction-config.js";
 import { readPermissionConfig, writePermissionConfig } from "./permission-guard.js";
 import { getMimeType, PathGuard, ServerApiError, toApiError } from "./path-guard.js";
-import { checkPiAvailability } from "./rpc-client.js";
+import { PiRuntimeService, type PiRuntimeOptions } from "./pi-runtime-service.js";
+import { GeminiPurgeService } from "./gemini-purge-service.js";
+import { PI_MIN_VERSION } from "../shared/system.js";
+import { checkPiAvailability, evaluatePiCompatibility } from "./rpc-client.js";
 import { UploadsService } from "./uploads-service.js";
 import { SessionIndex } from "./session-index.js";
 import { CheckpointService } from "./checkpoint-service.js";
@@ -110,7 +113,7 @@ export function buildInteractiveWorkerArgs(extensionPaths?: string | string[]): 
   return args;
 }
 
-const DEFAULT_VERSION = "0.17.1";
+const DEFAULT_VERSION = "0.18.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -152,6 +155,7 @@ export interface WebUiServerOptions {
   piBin?: string;
   workerPool?: WorkerPool;
   version?: string;
+  piRuntimeOptions?: Omit<PiRuntimeOptions, "agentDir">;
   webUiUpdateOptions?: Omit<WebUiUpdateOptions, "agentDir" | "currentVersion">;
   enableAutoUpdateTimer?: boolean;
   resourcesOptions?: ResourcesOptions;
@@ -509,7 +513,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   const sessionIndex = new SessionIndex(agentDir);
   const uploadsService = new UploadsService(agentDir);
   const feedbackService = new FeedbackService(agentDir);
-  const resources = new Resources(agentDir, pathGuard, options.resourcesOptions);
+  const resources = new Resources(agentDir, pathGuard, { piBin: options.piBin, ...options.resourcesOptions });
   const modelsService = new ModelsService({ agentDir });
   const gitService = new GitService(pathGuard);
   const workerPool =
@@ -1137,6 +1141,23 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     }
   };
 
+  const runtimeOptions = options.piRuntimeOptions;
+  const piBin = runtimeOptions?.piBin ?? options.piBin;
+  const runtime = new PiRuntimeService({
+    ...runtimeOptions, agentDir, piBin,
+    canApplyNow: async () => workerPool.getSystemMetrics().workers.every(w => w.status === "idle" && !w.pendingUiCount)
+      && (await runtimeOptions?.canApplyNow?.() ?? true),
+    onUpdatedFn: async () => {
+      piAvailabilityCache = null;
+      piAvailabilityInFlight = null;
+      await reloadIdle();
+      await runtimeOptions?.onUpdatedFn?.();
+    },
+  });
+  const purge = new GeminiPurgeService(agentDir, resources, async () => {
+    await mcpPool.disposeAll();
+    await reloadIdle(undefined, false);
+  });
   let piAvailabilityCache: {
     value: { piAvailable: boolean; piVersion: string | null };
     expiresAt: number;
@@ -1151,17 +1172,18 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     if (piAvailabilityInFlight) {
       return piAvailabilityInFlight;
     }
-    piAvailabilityInFlight = checkPiAvailability(options.piBin)
+    const pending = (runtimeOptions?.checkAvailabilityFn ?? checkPiAvailability)(piBin)
       .then((value) => {
-        piAvailabilityCache = {
+        if (pending === piAvailabilityInFlight) piAvailabilityCache = {
           value,
           expiresAt: Date.now() + (value.piAvailable ? 60_000 : 10_000),
         };
         return value;
       })
       .finally(() => {
-        piAvailabilityInFlight = null;
+        if (pending === piAvailabilityInFlight) piAvailabilityInFlight = null;
       });
+    piAvailabilityInFlight = pending;
     return piAvailabilityInFlight;
   };
 
@@ -1178,7 +1200,11 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         getCachedPiAvailability(),
         modelsService.hasConfiguredProvider(),
       ]);
+      const compatibility = evaluatePiCompatibility(availability);
       const health: HealthResponse = {
+        piMinVersion: PI_MIN_VERSION,
+        piCompatible: compatibility.piCompatible,
+        piReason: compatibility.reason,
         version,
         piAvailable: availability.piAvailable,
         piVersion: availability.piVersion,
@@ -2121,6 +2147,30 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       return;
     }
 
+    if (method === "GET" && pathname === "/api/system/pi-runtime") {
+      return sendJson(res, 200, await runtime.getStatus());
+    }
+    if (method === "POST" && pathname === "/api/system/pi-runtime/check") {
+      piAvailabilityCache = null;
+      piAvailabilityInFlight = null;
+      return sendJson(res, 200, await runtime.checkForUpdates());
+    }
+    if (method === "GET" && pathname === "/api/extensions/gemini-purge") {
+      return sendJson(res, 200, await purge.getStatus());
+    }
+    if (method === "POST" && (pathname === "/api/system/pi-runtime/install" || pathname === "/api/extensions/gemini-purge")) {
+      if (req.headers["x-webui-action"] !== "confirm")
+        throw new ServerApiError("BAD_REQUEST", "请确认操作", 400);
+      const { version, action } = await readJsonBody<Record<string, unknown>>(req);
+      if (pathname === "/api/system/pi-runtime/install") {
+        if (version !== undefined && typeof version !== "string")
+          throw new ServerApiError("BAD_REQUEST", "版本必须为字符串", 400);
+        return sendJson(res, 200, await runtime.installOrUpgrade(version));
+      }
+      if (action !== "mount" && action !== "enable" && action !== "disable" && action !== "uninstall")
+        throw new ServerApiError("BAD_REQUEST", "无效的扩展操作", 400);
+      return sendJson(res, 200, await purge.applyAction(action));
+    }
     if (method === "GET" && pathname === "/api/extensions/auto-update") {
       sendJson(res, 200, await resources.getAutoUpdateConfig());
       return;

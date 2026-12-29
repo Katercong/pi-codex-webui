@@ -30,6 +30,8 @@ function printHelp() {
   --max-workers <n>       最大并发 Worker 数（覆盖内存档位默认值）
   --idle-timeout <sec>    Worker 空闲自动回收时间，单位秒
   --agent-dir <path>      pi 配置与会话目录（默认 ~/.pi/agent）
+  --install-pi            缺少 pi 或版本过低时自动安装最新版
+  --skip-pi-check         跳过启动前的 pi 检查
   --no-open               不自动打开系统浏览器
   -h, --help              显示帮助信息
 `);
@@ -59,6 +61,10 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "-h" || arg === "--help") {
       opts.help = true;
+    } else if (arg === "--install-pi") {
+      opts.installPi = true;
+    } else if (arg === "--skip-pi-check") {
+      opts.skipPiCheck = true;
     } else if (arg === "--no-open") {
       opts.noOpen = true;
     } else if (arg === "--port") {
@@ -102,6 +108,34 @@ function isHeadlessLinux() {
   return process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
 }
 
+async function checkRuntime(server, install) {
+  const probe = async () => server.evaluatePiCompatibility(await server.checkPiAvailability());
+  const current = await probe();
+  if (current.piCompatible) return;
+  const reason = current.reason === "missing" ? "未检测到 pi" :
+    current.reason === "outdated" ? "pi 版本低于 1.12.0" : "无法识别 pi 版本";
+  console.warn(reason);
+  if (!install && process.stdin.isTTY && process.stdout.isTTY) {
+    const { createInterface } = await import("node:readline/promises");
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      install = /^(y|yes)$/i.test((await prompt.question("是否立即安装或升级 pi？[y/N] ")).trim());
+    } finally {
+      prompt.close();
+    }
+  }
+  if (install) {
+    try {
+      await server.installPi("latest");
+      if ((await probe()).piCompatible) return;
+      console.warn("安装后仍未检测到兼容版本，请检查 PI_BIN 和 PATH");
+    } catch (error) {
+      console.warn(server.formatPiInstallError(error));
+    }
+  }
+  console.warn("将继续启动 WebUI。可手动执行 npm install -g @earendil-works/pi-coding-agent@latest --no-audit --no-fund");
+}
+
 function openBrowser(url) {
   try {
     if (process.platform === "win32") {
@@ -140,7 +174,9 @@ async function main() {
     return;
   }
 
-  const { createWebUiServer } = await import(pathToFileURL(serverEntry).href);
+  const server = await import(pathToFileURL(serverEntry).href);
+  const { createWebUiServer } = server;
+  if (!opts.skipPiCheck) await checkRuntime(server, opts.installPi);
   const started = await createWebUiServer({
     host: opts.host,
     port: opts.port,

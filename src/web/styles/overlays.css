@@ -669,6 +669,38 @@
   animation: none;
 }
 
+/* ============================== PiRuntimeBanner / PurgeCard ============================== */
+
+.pi-runtime-banner {
+  flex-wrap: wrap;
+}
+
+.pi-runtime-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.pi-cmd-box {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+  color: var(--ink-1);
+  font-family: var(--font-mono);
+  font-size: var(--text-num);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.pi-purge-card {
+  gap: 8px;
+}
+
 @keyframes ov-reconnect-pulse {
   0%,
   100% {

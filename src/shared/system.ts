@@ -54,6 +54,21 @@ export interface WorkerSummary {
   pendingUiCount: number;
 }
 
+/** 官方 pi 运行时包名与兼容下限。 */
+export const PI_PACKAGE_NAME = "@earendil-works/pi-coding-agent";
+export const PI_MIN_VERSION = "1.12.0";
+
+/** 官方 pi-gemini-purge 生态常量。 */
+export const PI_GEMINI_PURGE_REPO = "Katercong/pi-gemini-purge";
+export const PI_GEMINI_PURGE_SOURCE = "git:github.com/Katercong/pi-gemini-purge";
+export const PI_GEMINI_PURGE_ALLOW_KEY = "pi-gemini-purge";
+
+/** pi 内核可用性状态原因。 */
+export type PiAvailabilityReason = "ok" | "missing" | "outdated" | "error";
+
+/** pi 内核运行时操作状态。 */
+export type PiRuntimeOperation = "idle" | "checking" | "installing" | "upgrading";
+
 /** 健康检查返回（SPEC §8.3 GET /api/health）。 */
 export interface HealthResponse {
   version: string;
@@ -61,6 +76,66 @@ export interface HealthResponse {
   piVersion: string | null;
   authRequired: boolean;
   hasConfiguredProvider: boolean;
+  piMinVersion?: string;
+  piCompatible?: boolean;
+  piReason?: PiAvailabilityReason;
+}
+
+/** pi 内核运行时状态（GET /api/system/pi-runtime）。 */
+export interface PiRuntimeStatus {
+  packageName: string;
+  minVersion: string;
+  piAvailable: boolean;
+  piCompatible: boolean;
+  piVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  reason: PiAvailabilityReason;
+  launchLabel: string | null;
+  operation: PiRuntimeOperation;
+  lastCheckedAt: string | null;
+  lastUpdatedAt: string | null;
+  lastError: string | null;
+  hint: string | null;
+  recommendedCommand: string;
+}
+
+/** pi 内核安装或升级请求（POST /api/system/pi-runtime/install）。 */
+export interface PiRuntimeInstallRequest {
+  /** 仅允许 "latest" 或严格 semver 版本号，省略时默认 "latest"。 */
+  version?: string;
+}
+
+/** pi 内核安装或升级返回（POST /api/system/pi-runtime/install）。 */
+export interface PiRuntimeActionResponse {
+  ok: boolean;
+  status: PiRuntimeStatus;
+  message: string;
+  rolledBack?: boolean;
+  previousVersion?: string | null;
+}
+
+/** pi-gemini-purge 全局挂载状态（GET /api/extensions/gemini-purge）。 */
+export interface GeminiPurgeStatus {
+  repo: string;
+  installed: boolean;
+  enabled: boolean;
+  inSwarmAllowlist: boolean;
+  itemId: string | null;
+  source: string | null;
+  description: string | null;
+}
+
+/** pi-gemini-purge 一键操作请求（POST /api/extensions/gemini-purge）。 */
+export interface GeminiPurgeActionRequest {
+  action: "mount" | "enable" | "disable" | "uninstall";
+}
+
+/** pi-gemini-purge 一键操作返回。 */
+export interface GeminiPurgeActionResponse {
+  ok: boolean;
+  status: GeminiPurgeStatus;
+  message: string;
 }
 
 /** 图片上下文预算档位（MB）。 */

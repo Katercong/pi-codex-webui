@@ -37,3 +37,6 @@ export { ModelsService, type ModelsServiceOptions } from "./models-service.js";
 export { McpClientPool, sanitizePanelCsp } from "./mcp-client.js";
 export { PanelsService, normalizePanelCspOrigin } from "./panels-service.js";
 export type * from "../shared/index.js";
+export { resolvePiLaunch, evaluatePiCompatibility, extractSemver } from "./rpc-client.js";
+export * from "./pi-runtime-service.js";
+export { GeminiPurgeService } from "./gemini-purge-service.js";

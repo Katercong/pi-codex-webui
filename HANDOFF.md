@@ -1,4 +1,4 @@
-# v0.17.1 开发交接
+# v0.18.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,15 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **轻量一体产品化：`pi` 内核引导升级、`pi-gemini-purge` 一键挂载与容器化（v0.18.0）**：
+  - **分支与原则**：基于 `feat/pi-runtime-onboarding` 开发（未直接 push 至受保护 `main`，未发 Release、未部署 VPS）。不拷贝、不修改 `pi` 内核源码，保持零 npm 运行时依赖与 `pi --mode rpc` 按需懒启动架构。
+  - **启动检测与兼容性评估（`rpc-client.ts`、`bin/pi-codex-webui.mjs`）**：保持 `resolvePiLaunch` / `checkPiAvailability` 签名兼容，新增 `extractSemver` 与 `evaluatePiCompatibility`（复用 `compareSemver` 与 `PI_MIN_VERSION = "1.12.0"`）；CLI 新增 `--install-pi` 与 `--skip-pi-check`，TTY 交互询问 `[y/N]`，非交互环境仅打印简体中文指引并继续启动 WebUI。
+  - **`pi` 内核版本管理服务与接口（`pi-runtime-service.ts`、`server.ts`）**：新增 `GET /api/system/pi-runtime`、`POST /api/system/pi-runtime/check`、`POST /api/system/pi-runtime/install`（要求 `X-Webui-Action: confirm`）；锁定官方包 `@earendil-works/pi-coding-agent` 与参数数组 `shell: false`，校验 `validatePiTargetVersion` 严防注入；并发锁与活跃/待确认会话拦截（`409 CONFLICT`）；升级失败自动按原版本回退重装（`details.rolledBack`），识别权限/超时/网络/缺 `npm` 给出可操作简体中文提示；`/api/health` 向后兼容新增 `piMinVersion`、`piCompatible`、`piReason`。
+  - **`pi-gemini-purge` 一键挂载与兼容性保护（`gemini-purge-service.ts`、`resources.ts`、`server.ts`）**：`Resources` 统一复用 `resolvePiLaunch`（兼容 `PI_BIN`）；新增 `GET/POST /api/extensions/gemini-purge`（写操作需 `X-Webui-Action: confirm`），`mount` 安装至个人全局并自动写入 `webui-swarm.json` 的 `allowedExtensions`（去重且不覆写 `blockedModels` 等字段），`disable` / `enable` / `uninstall` 均保留白名单不变，保持 `PI_WEBUI_*` 透传、`/api/system/swarm/extensions` 与扩展启停向后兼容。
+  - **前端 UI（`PiRuntimeBanner.tsx`、`WebUiUpdateModal.tsx`、`PluginsModal.tsx`、`SystemCapsule.tsx`、`AppProvider.tsx`）**：主对话区顶部新增缺失/过低可操作引导条；`SystemCapsule` 合并入口至「WebUI 与 `pi` 内核」双卡片弹窗；`PluginsModal` 顶部新增个人全局 `pi-gemini-purge` 一键挂载/启停/卸载卡片（零原生 `<select>`、无 `transition: all`）。
+  - **安装脚本与 Docker 打包**：新增 `scripts/install.sh`（Linux/macOS，检查 Node `>= 22.5`、支持 `--with-gemini-purge`）、`Dockerfile`（`node:22-slim`，可选 `INSTALL_OPTIONAL_TOOLS=1` 安装 `poppler-utils` 与 `unzip`）、`.dockerignore` 与 `docker-compose.yml`。
+  - **验证**：`npm run typecheck`、前端/服务端构建、全量 **168/168** 单测与集成测试（含新增 `test/pi-runtime.test.ts`）及隔离实例浏览器回归通过。
 
 - **内联斜杠命令令牌保护与热更新源码/文档同步（v0.17.1）**：
   - **发布包附带文档（`package.json`）**：`files` 补充 `SPEC.md` 与 `HANDOFF.md`，使 `releases/<ver>/` 与运行代码保持文档一致。

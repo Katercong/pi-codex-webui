@@ -16,6 +16,30 @@ node bin/pi-codex-webui.mjs --host 127.0.0.1 --port 5174 --no-open
 
 在开发时可另开终端执行 `pnpm dev`。开发页面使用 5173，API 和 WebSocket 代理到 5174。运行 `npm pack --ignore-scripts` 可打包已构建产物。目标机安装该压缩包后使用 `pi-codex-webui` 启动。也可将构建后的包安装为 pi 扩展，通过 `pi --web` 启动。
 
+### 可选一键安装与 Docker 部署（v0.18.0）
+
+本项目不拷贝、不修改 `pi` 内核源码，保持零 npm 运行时依赖与 `pi --mode rpc` 按需懒启动架构（兼容 1GB 内存 VPS）。
+
+- **一键安装脚本（Linux / macOS）**：
+  ```sh
+  # 检查 Node >= 22.5，安装官方 @earendil-works/pi-coding-agent 与 pi-codex-webui
+  bash scripts/install.sh
+
+  # 可选：同时挂载 Katercong/pi-gemini-purge 到个人全局并加入 Swarm 白名单
+  bash scripts/install.sh --with-gemini-purge
+  ```
+- **CLI 启动参数**：
+  - `pi-codex-webui --install-pi`：缺少 `pi` 或版本低于 `1.12.0` 时显式触发安装/升级。
+  - `pi-codex-webui --skip-pi-check`：跳过启动前 `pi` 探测。
+  - 交互终端缺 `pi` 或版本过低时会询问 `[y/N]` 确认；非交互环境（systemd / Docker / CI）仅打印指引并继续启动 WebUI。
+- **Docker 轻量镜像**：
+  ```sh
+  # 默认仅监听回环；对外暴露时务必传入强令牌
+  WEBUI_TOKEN="请替换为强随机令牌" docker compose up -d --build
+  ```
+  - 基于 `node:22-slim`，内置预编译产物与官方 `@earendil-works/pi-coding-agent` CLI，持久化挂载 `~/.pi`。
+  - 如需 PDF / 压缩包解析增强工具，构建时传入 `--build-arg INSTALL_OPTIONAL_TOOLS=1` 安装 `poppler-utils` 与 `unzip`。
+
 ### 可选系统依赖（文档解析增强）
 
 `pi-codex-webui` 本身保持零 npm 运行时依赖。如需 Agent 在上传 PDF 或 Office/压缩包后更准确地提取正文与清单，建议在运行机安装轻量的 `poppler-utils`（提供 `pdftotext`）与 `unzip`：
@@ -73,6 +97,10 @@ brew install poppler unzip
 - 内联斜杠命令高亮保护与热更新源码/文档同步（v0.17.1）：
   - **内联斜杠命令令牌（Command Token）**：从 `/` 菜单选中指令后，输入框内自动显示蓝色高亮并受保护；尾部按 `Backspace` 或头部按 `Delete` 可整块原子删除，移入指令内部编辑或粘连字符则自动退化为普通文本（兼容中文输入法与 `/rewind` 回填）。已发送用户气泡同步蓝色高亮合法前导 `/command`，不会误判 `/Users/...` 等路径。
   - **发布包与热更新同步源码/文档**：发布包内直接附带 `SPEC.md` 与 `HANDOFF.md`；托管热更新完成后自动对干净且位于 `main` 分支的同名源码仓库执行安全 `--ff-only` 同步（遇到未提交改动、非 `main` 分支或无关仓库自动跳过，不破坏本地现场）。
+- 轻量一体产品化：`pi` 内核引导升级、`pi-gemini-purge` 一键挂载与容器化（v0.18.0）：
+  - **启动检测与顶部引导**：CLI 与 WebUI 均会检测 `pi` 是否可用且满足 `>= 1.12.0`；缺失或版本过低时允许继续打开 WebUI，并在对话区顶部提供可操作引导条（安装/升级、重新检测、查看详情）。
+  - **系统面板「WebUI 与 `pi` 内核」弹窗**：统一查看 WebUI 与 `pi` 内核当前版本、上游 npm 最新版与兼容下限，支持一键检查更新与升级 `@earendil-works/pi-coding-agent`（并发互斥锁、活跃会话拦截、失败自动尝试回退旧版本，权限不足/网络超时提供简体中文排查提示）。
+  - **一键挂载 `pi-gemini-purge`**：在「插件与扩展」顶部提供个人全局 `Katercong/pi-gemini-purge` 一键挂载/启停/卸载卡片；一键挂载自动加入 `webui-swarm.json` 的 `allowedExtensions` 白名单，停用/卸载保留白名单配置，兼容 `PI_WEBUI_*` 环境变量透传且支持随时回退原生 `pi`。
 - WebUI 自更新、工作区体验升级与 GPU 平滑图片灯箱（v0.14.0）：
   - **WebUI 本体检查更新与自动更新**：左下角系统状态浮层展示当前版本与新版提醒，点击「检查更新」打开更新弹窗，支持查询 GitHub Release、自动更新频率（`6/12/24 小时`）、托管 `systemd --user` 布局下的 SHA256 校验与完整包核验后一键/空闲自动升级及自动回滚备份。
   - **工作区重命名、3 条近期会话折叠与资源管理器建项目**：支持工作区行内重命名显示别名（留空恢复默认目录名，不改磁盘路径）；同一工作区默认仅展示最近 3 条近期对话（支持「展开全部」与收起）；「新建会话」弹窗内嵌类资源管理器目录浏览器（面包屑 + 行内「新建文件夹」回车即创建进入 + 一步「在此目录新建会话」），手动路径输入收进折叠项。

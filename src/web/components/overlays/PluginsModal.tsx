@@ -7,6 +7,8 @@ import type {
   ExtensionItem,
   ExtensionItemGroup,
   ExtensionUpdateItem,
+  GeminiPurgeActionRequest,
+  GeminiPurgeStatus,
   ProjectTrustStatus,
   ResourceChange,
 } from "@shared/index";
@@ -62,6 +64,8 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
   const [updatesById, setUpdatesById] = useState<Record<string, ExtensionUpdateItem>>({});
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [applyingUpdates, setApplyingUpdates] = useState(false);
+  const [purgeStatus, setPurgeStatus] = useState<GeminiPurgeStatus | null>(null);
+  const [purgeBusy, setPurgeBusy] = useState(false);
   const cwd = global ? undefined : activeSession?.cwd;
   const [addGroup, setAddGroup] = useState<ExtensionItemGroup>("ext");
   const [addName, setAddName] = useState("");
@@ -120,6 +124,12 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
       .getExtensionAutoUpdate()
       .then((cfg) => {
         if (current) setAutoUpdate(cfg);
+      })
+      .catch(() => {});
+    transport
+      .getGeminiPurgeStatus()
+      .then((next) => {
+        if (current) setPurgeStatus(next);
       })
       .catch(() => {});
     if (!global && !cwd) {
@@ -238,6 +248,41 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
       pushToast("已保存自动更新设置");
     } catch (e) {
       setFormError(e instanceof Error ? e.message : "保存自动更新设置失败");
+    }
+  }
+
+  async function handlePurgeAction(action: GeminiPurgeActionRequest["action"]) {
+    if (!transport || purgeBusy || busyId || trustBusy) return;
+    if (
+      action === "uninstall" &&
+      !window.confirm("确定卸载 pi-gemini-purge？Swarm 白名单将保留，随时可重新挂载。")
+    ) {
+      return;
+    }
+    if (
+      action === "mount" &&
+      !window.confirm("确定将 pi-gemini-purge 挂载到个人全局并加入 Swarm 白名单？")
+    ) {
+      return;
+    }
+    setPurgeBusy(true);
+    setFormError(null);
+    try {
+      const res = await transport.applyGeminiPurgeAction(action);
+      setPurgeStatus(res.status);
+      pushToast(res.message, "ok");
+      if (global || cwd) {
+        await reloadScopeList(cwd);
+      } else {
+        await refreshExtensions();
+        await refreshPanels();
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "操作失败";
+      setFormError(msg);
+      pushToast(msg, "err");
+    } finally {
+      setPurgeBusy(false);
     }
   }
 
@@ -590,7 +635,57 @@ export function PluginsModal({ open, onClose }: PluginsModalProps) {
         </div>
       }
     >
-      <div className="ov-stack" inert={!!busyId || trustBusy}>
+      <div className="ov-stack" inert={!!busyId || trustBusy || purgeBusy}>
+        {purgeStatus && (
+          <section className="ov-card pi-purge-card">
+            <div className="ov-section-head">
+              <div className="ov-row-title">
+                <span>pi-gemini-purge</span>
+                <span className="ov-badge">个人全局</span>
+                {purgeStatus.installed ? (
+                  <span className={`ov-badge ${purgeStatus.enabled ? "ok" : "warn"}`}>
+                    {purgeStatus.enabled ? "已启用" : "已停用"}
+                  </span>
+                ) : (
+                  <span className="ov-badge">未安装</span>
+                )}
+                {purgeStatus.inSwarmAllowlist && <span className="ov-badge ok">Swarm 白名单</span>}
+              </div>
+              <div className="ov-row-actions">
+                {!purgeStatus.installed ? (
+                  <button
+                    type="button"
+                    className="text-btn primary"
+                    disabled={purgeBusy || !!busyId || trustBusy}
+                    onClick={() => void handlePurgeAction("mount")}
+                  >
+                    {purgeBusy ? "挂载中…" : "一键挂载"}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="text-btn bordered"
+                      disabled={purgeBusy || !!busyId || trustBusy}
+                      onClick={() => void handlePurgeAction(purgeStatus.enabled ? "disable" : "enable")}
+                    >
+                      {purgeStatus.enabled ? "停用" : "启用"}
+                    </button>
+                    <button
+                      type="button"
+                      className="text-btn"
+                      disabled={purgeBusy || !!busyId || trustBusy}
+                      onClick={() => void handlePurgeAction("uninstall")}
+                    >
+                      卸载
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            <div className="ov-row-meta mono">{purgeStatus.repo}</div>
+          </section>
+        )}
         <div className="ov-seg-wrap">
           {["当前项目", "个人全局"].map((s, i) => (
             <button
