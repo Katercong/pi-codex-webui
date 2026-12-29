@@ -1,19 +1,72 @@
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
+import { appendFile, mkdir, rename, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
-  applyImageBudget, formatImageBudgetStatus, getPinnedForSession, hasInlineImages, readImageBudgetConfigCached,
-  type ImageCompressor, type ImageCompressResult,
+  applyImageBudget,
+  computeTurnSignature,
+  countUserTurns,
+  estimateNonImageBytes,
+  formatImageBudgetStatus,
+  getPinnedForSession,
+  hasInlineImages,
+  ImagePayloadRecoveryState,
+  readImageBudgetConfigCached,
+  type ImageCompressor,
+  type ImageCompressResult,
+  type RecoveryAttemptSnapshot,
 } from "./image-budget-core.js";
 
-type Message = { role?: string; content?: unknown; toolCallId?: string };
+type Message = {
+  role?: string;
+  content?: unknown;
+  toolCallId?: string;
+  stopReason?: string;
+  errorMessage?: string;
+  summary?: unknown;
+  command?: unknown;
+  output?: unknown;
+};
+
+interface ExtensionHookCtx {
+  ui?: {
+    setStatus?: (key: string, value: string) => void;
+    notify?: (message: string, level?: "info" | "warning" | "error") => void;
+  };
+}
+
 interface PiExtensionApi {
-  on(name: "context", handler: (
-    event: { messages: Message[] },
-    ctx?: { ui?: { setStatus?: (key: string, value: string) => void } },
-  ) => Promise<{ messages: Message[] } | undefined>): void;
+  on(
+    name: "before_provider_request",
+    handler: (
+      event: { type?: "before_provider_request"; payload: unknown },
+      ctx?: ExtensionHookCtx,
+    ) => Promise<unknown> | unknown,
+  ): void;
+  on(
+    name: "after_provider_response",
+    handler: (
+      event: { type?: "after_provider_response"; status: number; headers?: Record<string, string> },
+      ctx?: ExtensionHookCtx,
+    ) => Promise<void> | void,
+  ): void;
+  on(
+    name: "message_end",
+    handler: (
+      event: { type?: "message_end"; message: Message },
+      ctx?: ExtensionHookCtx,
+    ) => Promise<void> | void,
+  ): void;
+  // Keep "context" overload last for backwards compatibility with mock hook capturers.
+  on(
+    name: "context",
+    handler: (
+      event: { messages: Message[] },
+      ctx?: ExtensionHookCtx,
+    ) => Promise<{ messages: Message[] } | undefined>,
+  ): void;
 }
 
 type Resize = (
@@ -102,10 +155,150 @@ const defaultCompressor: ImageCompressor = async (base64, mimeType, { maxDim, ta
   return compressWithPillow(input, maxDim, targetMaxBytes).catch(() => null);
 };
 
+const TELEMETRY_MAX_BYTES = 256 * 1024;
+let telemetryQueue: Promise<void> = Promise.resolve();
+
+export interface ImageBudgetTelemetryEntry {
+  at: string;
+  sessionId: string | null;
+  event: "request" | "response" | "backoff";
+  payloadBytes: number | null;
+  imageCount: number;
+  imageBase64Bytes: number;
+  omittedImages: number;
+  compressedCount: number;
+  nonImageBytes: number;
+  extraOverheadBytes: number;
+  effectiveBudgetBytes: number | null;
+  configuredBudgetMb: number | null;
+  degraded: "backoff" | "emergency" | null;
+  upstreamStatus: number | null;
+  elapsedMs: number | null;
+  backoffLevel: number;
+}
+
+export function appendImageBudgetTelemetry(
+  agentDir: string | undefined,
+  entry: ImageBudgetTelemetryEntry,
+): void {
+  if (!agentDir) return;
+  const line = JSON.stringify(entry) + "\n";
+  telemetryQueue = telemetryQueue
+    .then(async () => {
+      const cacheDir = join(agentDir, "cache");
+      const logFile = join(cacheDir, "image-budget.log");
+      await mkdir(cacheDir, { recursive: true, mode: 0o700 });
+      try {
+        const st = await stat(logFile);
+        if (st.size + Buffer.byteLength(line, "utf8") > TELEMETRY_MAX_BYTES) {
+          await rename(logFile, logFile + ".1");
+        }
+      } catch {
+        // 日志文件尚不存在时忽略。
+      }
+      await appendFile(logFile, line, { encoding: "utf8", mode: 0o600 });
+    })
+    .catch(() => {
+      // 诊断日志异常不得影响主请求链路。
+    });
+}
+
+function buildTelemetryEntry(
+  event: ImageBudgetTelemetryEntry["event"],
+  attempt: RecoveryAttemptSnapshot | null,
+  backoffLevel: number,
+  upstreamStatus: number | null,
+  sessionId: string | undefined,
+): ImageBudgetTelemetryEntry {
+  const effectiveBudget = attempt?.effectiveBudgetBytes;
+  return {
+    at: new Date().toISOString(),
+    sessionId: sessionId ?? null,
+    event,
+    payloadBytes: attempt?.wirePayloadBytes ?? null,
+    imageCount: attempt?.wireImageCount ?? attempt?.imageCount ?? 0,
+    imageBase64Bytes: attempt?.wireImageBytes ?? attempt?.imageBytes ?? 0,
+    omittedImages: attempt?.omittedImages ?? 0,
+    compressedCount: attempt?.compressedCount ?? 0,
+    nonImageBytes: attempt?.nonImageBytes ?? 0,
+    extraOverheadBytes: attempt?.extraOverheadBytes ?? 0,
+    effectiveBudgetBytes:
+      typeof effectiveBudget === "number" && Number.isFinite(effectiveBudget) ? effectiveBudget : null,
+    configuredBudgetMb: attempt?.configuredBudgetMb ?? null,
+    degraded: attempt?.degraded ?? null,
+    upstreamStatus,
+    elapsedMs: attempt ? Math.max(0, Date.now() - attempt.startedAt) : null,
+    backoffLevel,
+  };
+}
+
 export default function registerWebUiImageBudget(pi: PiExtensionApi) {
   let lastStatus = "";
+  const recovery = new ImagePayloadRecoveryState();
+
+  const handleEscalation = (
+    ctx: ExtensionHookCtx | undefined,
+    notifyText: string | undefined,
+    attempt: RecoveryAttemptSnapshot | undefined,
+    status: number,
+    backoffLevel: number,
+  ) => {
+    if (notifyText) {
+      try {
+        ctx?.ui?.notify?.(notifyText, "warning");
+      } catch {}
+    }
+    appendImageBudgetTelemetry(
+      process.env.PI_WEBUI_AGENT_DIR,
+      buildTelemetryEntry("backoff", attempt ?? recovery.getAttempt(), backoffLevel, status, process.env.PI_WEBUI_SESSION_ID),
+    );
+  };
+
+  pi.on("before_provider_request", (event) => {
+    recovery.recordProviderPayload(event?.payload);
+    const attempt = recovery.getAttempt();
+    if (attempt && (attempt.imageCount > 0 || (attempt.wireImageCount ?? 0) > 0 || attempt.degraded)) {
+      appendImageBudgetTelemetry(
+        process.env.PI_WEBUI_AGENT_DIR,
+        buildTelemetryEntry("request", attempt, recovery.getBackoffLevel(), null, process.env.PI_WEBUI_SESSION_ID),
+      );
+    }
+    return undefined;
+  });
+
+  pi.on("after_provider_response", (event, ctx) => {
+    const status = event?.status;
+    const res = recovery.recordProviderResponse(status);
+    const attempt = res.attempt ?? recovery.getAttempt();
+    if (res.escalated) {
+      handleEscalation(ctx, res.notifyText, attempt ?? undefined, res.status, res.backoffLevel);
+    } else if (
+      attempt &&
+      (attempt.imageCount > 0 || (attempt.wireImageCount ?? 0) > 0 || attempt.degraded || status === 413 || status === 502)
+    ) {
+      appendImageBudgetTelemetry(
+        process.env.PI_WEBUI_AGENT_DIR,
+        buildTelemetryEntry("response", attempt, res.backoffLevel, status ?? null, process.env.PI_WEBUI_SESSION_ID),
+      );
+    }
+  });
+
+  pi.on("message_end", (event, ctx) => {
+    const res = recovery.recordAssistantMessageEnd(event?.message);
+    if (res.escalated) {
+      handleEscalation(ctx, res.notifyText, res.attempt, res.status, res.backoffLevel);
+    }
+  });
+
+  // Keep "context" registered last for backwards compatibility with mock hook capturers.
   pi.on("context", async (event, ctx) => {
+    const agentDir = process.env.PI_WEBUI_AGENT_DIR;
+    const sessionId = process.env.PI_WEBUI_SESSION_ID;
     if (!hasInlineImages(event.messages)) {
+      recovery.beginTextOnlyAttempt({
+        nonImageBytes: estimateNonImageBytes(event.messages),
+        lastTurn: countUserTurns(event.messages),
+      });
       if (lastStatus !== "") {
         try {
           ctx?.ui?.setStatus?.("image-budget", "");
@@ -114,15 +307,31 @@ export default function registerWebUiImageBudget(pi: PiExtensionApi) {
       }
       return undefined;
     }
-    const agentDir = process.env.PI_WEBUI_AGENT_DIR;
     if (!agentDir) return undefined;
-    const sessionId = process.env.PI_WEBUI_SESSION_ID;
     const cfg = readImageBudgetConfigCached(agentDir);
+    const configKey = JSON.stringify(cfg.budgetMb);
+    recovery.syncConfig(configKey);
+    const currentTurn = countUserTurns(event.messages);
+    const turnSignature = computeTurnSignature(event.messages);
+    const overrides = recovery.getContextOverrides(currentTurn, cfg.budgetMb, turnSignature);
     const result = await applyImageBudget(event.messages, {
       budgetMb: cfg.budgetMb,
-      pinnedIds: cfg.budgetMb === null ? undefined : getPinnedForSession(cfg, sessionId),
+      pinnedIds: cfg.budgetMb === null && overrides.overrideBudgetBytes === undefined
+        ? undefined
+        : getPinnedForSession(cfg, sessionId),
       compressImage: defaultCompressor,
       cache,
+      extraOverheadBytes: overrides.extraOverheadBytes,
+      overrideBudgetBytes: overrides.overrideBudgetBytes,
+      overrideMaxKeptImages: overrides.overrideMaxKeptImages,
+      degradedMode: overrides.degradedMode,
+    });
+    recovery.beginAttempt({
+      configKey,
+      configuredBudgetMb: cfg.budgetMb,
+      stats: result.stats,
+      lastTurn: result.stats.lastTurn ?? currentTurn,
+      turnSignature,
     });
     const nextStatus = formatImageBudgetStatus(result.stats);
     if (nextStatus !== lastStatus) {
