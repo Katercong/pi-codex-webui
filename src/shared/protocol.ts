@@ -1,3 +1,4 @@
+import type { OrchestratorRuntimeState } from "./orchestrator.js";
 /**
  * 通信契约：WebSocket 双向消息（SPEC §8.4）与 HTTP REST 请求/响应类型（SPEC §8.3）。
  * 字段统一 camelCase。
@@ -104,8 +105,38 @@ export interface RetryNotice {
   startedAt: string;
 }
 
+/** 实时运行阶段标识。 */
+export type LiveActivityStage =
+  | "connecting"
+  | "starting"
+  | "waiting"
+  | "submitting_tools"
+  | "model_connected"
+  | "thinking"
+  | "tool_preparing"
+  | "tools"
+  | "retrying"
+  | "answering"
+  | "compacting"
+  | "waiting_ui"
+  | "stopping";
+
+/** 服务端维护的实时运行态细粒度快照（随 ThreadSnapshot 下发）。 */
+export interface LiveActivitySnapshot {
+  stage: LiveActivityStage;
+  stageStartedAt: string;
+  toolName?: string | null;
+  toolTarget?: string | null;
+  toolArgBytes?: number;
+  turnCount?: number;
+  thinkingChars?: number;
+  activeModel?: string | null;
+  activeProvider?: string | null;
+}
+
 /** 订阅活跃会话下发的运行态全量快照（SPEC §3.4 / §8.4）。 */
 export interface ThreadSnapshot {
+  orchestratorState?: OrchestratorRuntimeState | null;
   sessionId: string;
   seq: number;
   runId?: string;
@@ -114,6 +145,7 @@ export interface ThreadSnapshot {
   isCompacting: boolean;
   compactionReason?: "manual" | "threshold" | "overflow" | null;
   retryState?: RetryNotice | null;
+  liveActivity?: LiveActivitySnapshot | null;
   model: unknown | null;
   thinkingLevel: string | null;
   availableThinkingLevels: string[];
@@ -577,4 +609,53 @@ export interface WebSearchTestResponse {
   latencyMs: number;
   resultCount: number;
   error?: string;
+}
+
+/* -------------------------------------------------------------------------- */
+/* REST：对话与代码回滚（SPEC §8.3 /api/sessions/:id/rewind*）                    */
+/* -------------------------------------------------------------------------- */
+
+export type RewindMode = "conversation_only" | "conversation_and_code";
+
+export interface RewindDiffFile {
+  path: string;
+  status: "M" | "A" | "D";
+}
+
+export interface RewindPreviewRequest {
+  entryId: string;
+}
+
+export interface RewindPreviewResponse {
+  sessionId: string;
+  entryId: string;
+  previewText: string;
+  removedMessageCount: number;
+  hasCodeCheckpoint: boolean;
+  isGitRepo: boolean;
+  codeFiles: RewindDiffFile[];
+  truncated: boolean;
+}
+
+export interface RewindRequest {
+  entryId: string;
+  mode: RewindMode;
+}
+
+export interface RewindResponse {
+  session: SessionSummary;
+  restoredText: string;
+  restoredImages: ImageAttachment[];
+  restoredCode: boolean;
+  undoToken: string;
+  checkpointId: string | null;
+}
+
+export interface RewindUndoRequest {
+  undoToken: string;
+}
+
+export interface RewindUndoResponse {
+  session: SessionSummary;
+  restoredCode: boolean;
 }

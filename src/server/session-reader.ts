@@ -1,3 +1,5 @@
+import type { OrchestratorRuntimeState } from "../shared/orchestrator.js";
+import { isOrchestratorModel, orchestratorEntryState, phaseBoundary } from "./orchestrator-core.js";
 import { extractSwarmSnapshotFromToolResult, type SwarmSessionSnapshot } from "../shared/swarm.js";
 import { latestSnapshot, PLAN_CUSTOM_ENTRY_TYPE } from "./task-plan-core.js";
 import { extractPlanSnapshotFromToolResult, parseTaskPlanSnapshot, type TaskPlanSnapshot } from "../shared/plan.js";
@@ -648,6 +650,7 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
   let firstUserSnippet: string | null = null;
   const search: string[] = [];
   let messageCount = 0;
+  let virtual = false;
   let lastModel: string | null = null;
   let lastThinkingLevel: string | null = null;
 
@@ -665,6 +668,7 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
     }
 
     if (entry.type === "model_change") {
+      virtual = isOrchestratorModel(entry);
       const modelId = asNonEmptyString(entry.modelId) ?? asNonEmptyString(entry.model);
       if (modelId) {
         lastModel = modelId;
@@ -704,7 +708,7 @@ export async function readSessionIndexEntry(filePath: string): Promise<SessionIn
             if (block?.type === "text" && typeof block.text === "string") search.push(block.text);
           }
         const msgModel = asNonEmptyString(msg.model);
-        if (msgModel) {
+        if (!virtual && msgModel) {
           lastModel = msgModel;
         }
       }
@@ -776,6 +780,9 @@ function projectHistory(
   let latestUsageTokens: number | null = null;
   let leafEntryId: string | null = null;
 
+  let virtual = false;
+  let orchestratorState: OrchestratorRuntimeState | null = null;
+  let role: OrchestratorRuntimeState["activeRole"] = "planner";
   let latestSwarm: SwarmSessionSnapshot | null = null;
   let latestPlan: TaskPlanSnapshot | null = null;
   const messages: ChatMessage[] = [];
@@ -790,6 +797,15 @@ function projectHistory(
     const timestamp = normalizeTimestamp(entry.timestamp, updatedAt);
     updatedAt = timestamp;
 
+    if (virtual) {
+      const state = orchestratorEntryState(entry);
+      if (state !== undefined) {
+        orchestratorState = state;
+        if (state) role = state.activeRole;
+      }
+      const boundary = entry.type === "message" && phaseBoundary(entry.message);
+      if (boundary) role = boundary === "execute" ? "executor" : "planner";
+    }
     if (entry.type === "custom" && entry.customType === PLAN_CUSTOM_ENTRY_TYPE) {
       latestPlan = latestSnapshot(latestPlan, parseTaskPlanSnapshot(entry.data));
       continue;
@@ -803,6 +819,11 @@ function projectHistory(
     }
 
     if (entry.type === "model_change") {
+      virtual = isOrchestratorModel(entry);
+      if (!virtual) {
+        orchestratorState = null;
+        role = "planner";
+      }
       const nextProvider = asNonEmptyString(entry.provider);
       const nextModel = asNonEmptyString(entry.modelId) ?? asNonEmptyString(entry.model);
       if (nextProvider) {
@@ -892,10 +913,10 @@ function projectHistory(
       if (msg.role === "assistant") {
         const msgModel = asNonEmptyString(msg.model);
         const msgProvider = asNonEmptyString(msg.provider);
-        if (msgModel) {
+        if (!virtual && msgModel) {
           model = msgModel;
         }
-        if (msgProvider) {
+        if (!virtual && msgProvider) {
           provider = msgProvider;
         }
 
@@ -984,6 +1005,7 @@ function projectHistory(
           role: "assistant",
           entryId,
           timestamp: msgTimestamp,
+          ...(virtual ? { orchestratorRole: role } : {}),
           model: msgModel ?? model,
           provider: msgProvider ?? provider,
           thinking: thinkingParts.join("\n"),
@@ -1070,6 +1092,7 @@ function projectHistory(
     cwd,
     title: explicitTitle ?? firstUserSnippet ?? DEFAULT_TITLE,
     messages,
+    ...(virtual ? { orchestratorState } : {}),
     swarm: latestSwarm,
     latestPlan,
     model,
@@ -1314,6 +1337,180 @@ export async function forkSessionFile(
     throw new Error(`Failed to read forked session file: ${newFilePath}`);
   }
   return entry;
+}
+
+export const REWIND_CUSTOM_ENTRY_TYPE = "webui-rewind";
+
+/**
+ * 读取会话当前活跃分支的叶节点 ID。
+ */
+export async function getSessionLeafEntryId(filePath: string): Promise<string | null> {
+  const buf = await fs.readFile(filePath).catch(() => null);
+  if (!buf) return null;
+  const { branch } = extractActiveBranch(parseJsonlRecords(buf));
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    const id = branch[i]?.id;
+    if (typeof id === "string" && id.length > 0) return id;
+  }
+  return null;
+}
+
+/**
+ * 兜底绑定：查找紧邻 `preLeafEntryId` 之后的第一条用户消息 entryId。
+ */
+export async function findUserEntryAfterLeaf(
+  filePath: string,
+  preLeafEntryId: string | null,
+): Promise<string | null> {
+  const buf = await fs.readFile(filePath).catch(() => null);
+  if (!buf) return null;
+  const { branch } = extractActiveBranch(parseJsonlRecords(buf));
+  let seenPreLeaf = preLeafEntryId === null;
+  for (const entry of branch) {
+    if (!seenPreLeaf) {
+      if (entry.id === preLeafEntryId) seenPreLeaf = true;
+      continue;
+    }
+    if (
+      entry.type === "message" &&
+      entry.message &&
+      typeof entry.message === "object" &&
+      (entry.message as Record<string, unknown>).role === "user" &&
+      typeof entry.id === "string" &&
+      entry.id.length > 0
+    ) {
+      return entry.id;
+    }
+  }
+  return null;
+}
+
+export interface RewindTargetInfo {
+  entryId: string;
+  parentId: string | null;
+  previousLeafId: string | null;
+  text: string;
+  images: ImageAttachment[];
+  removedMessageCount: number;
+  preserveTitle: string | null;
+}
+
+/**
+ * 读取指定用户消息用于原地回滚：返回其文本、图片、父节点、待移除消息数以及需保留的自定义标题。
+ */
+export async function readUserEntryForRewind(
+  filePath: string,
+  entryId: string,
+): Promise<RewindTargetInfo> {
+  const buf = await fs.readFile(filePath);
+  const { branch } = extractActiveBranch(parseJsonlRecords(buf));
+
+  const targetIdx = branch.findIndex((rec) => rec.id === entryId);
+  if (targetIdx < 0) {
+    throw new Error("未在当前分支找到指定消息，请刷新后重试");
+  }
+  const target = branch[targetIdx]!;
+  if (
+    target.type !== "message" ||
+    !target.message ||
+    typeof target.message !== "object" ||
+    (target.message as Record<string, unknown>).role !== "user"
+  ) {
+    throw new Error("只能回滚到用户消息");
+  }
+
+  const parentId = typeof target.parentId === "string" && target.parentId.length > 0 ? target.parentId : null;
+  let previousLeafId: string | null = null;
+  for (let i = branch.length - 1; i >= 0; i -= 1) {
+    const id = branch[i]?.id;
+    if (typeof id === "string" && id.length > 0) {
+      previousLeafId = id;
+      break;
+    }
+  }
+
+  const msg = target.message as Record<string, unknown>;
+  const { text, images } = extractUserContent(msg.content);
+
+  let removedMessageCount = 0;
+  let preserveTitle: string | null = null;
+  for (let i = targetIdx; i < branch.length; i += 1) {
+    const item = branch[i]!;
+    if (item.type === "message" && item.message && typeof item.message === "object") {
+      const role = (item.message as Record<string, unknown>).role;
+      if (role === "user" || role === "assistant") removedMessageCount += 1;
+    }
+    if (item.type === "session_info") {
+      const name = asNonEmptyString(item.name);
+      if (name) preserveTitle = name.trim();
+    }
+  }
+
+  return {
+    entryId,
+    parentId,
+    previousLeafId,
+    text,
+    images,
+    removedMessageCount,
+    preserveTitle,
+  };
+}
+
+/**
+ * 向会话 JSONL 追加一条原生 `custom` 回滚节点（不删改任何历史行），原地切换活跃分支。
+ */
+export async function appendSessionRewind(
+  filePath: string,
+  opts: {
+    parentId: string | null;
+    targetEntryId: string;
+    previousLeafId: string | null;
+    restoredCode: boolean;
+    checkpointId: string | null;
+    undoToken: string;
+    preserveTitle?: string | null;
+    isUndo?: boolean;
+  },
+): Promise<string> {
+  const { size } = await fs.stat(filePath);
+  const nowIso = new Date().toISOString();
+  const rewindEntryId = randomUUID().slice(0, 8);
+  const lines: string[] = [
+    JSON.stringify({
+      type: "custom",
+      customType: REWIND_CUSTOM_ENTRY_TYPE,
+      id: rewindEntryId,
+      parentId: opts.parentId,
+      timestamp: nowIso,
+      data: {
+        version: 1,
+        targetEntryId: opts.targetEntryId,
+        previousLeafId: opts.previousLeafId,
+        restoredCode: opts.restoredCode,
+        checkpointId: opts.checkpointId,
+        undoToken: opts.undoToken,
+        ...(opts.isUndo ? { isUndo: true } : {}),
+      },
+    }),
+  ];
+
+  if (opts.preserveTitle?.trim()) {
+    lines.push(
+      JSON.stringify({
+        type: "session_info",
+        id: randomUUID().slice(0, 8),
+        parentId: rewindEntryId,
+        timestamp: nowIso,
+        name: opts.preserveTitle.trim(),
+      }),
+    );
+  }
+
+  const needsLeadingLf = size > 0 && (await readRange(filePath, size - 1, 1))[0] !== 10;
+  await fs.appendFile(filePath, `${needsLeadingLf ? "\n" : ""}${lines.join("\n")}\n`, "utf8");
+  invalidateSessionFileCache(filePath);
+  return rewindEntryId;
 }
 
 /**

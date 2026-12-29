@@ -1,3 +1,6 @@
+import { parseOrchestratorRuntimeState, type OrchestratorRuntimeState } from "../shared/orchestrator.js";
+import { readOrchestratorConfigCached } from "./orchestrator-config.js";
+import { deriveOrchestratorPhaseFromMessages, deriveOrchestratorPhaseFromBranch, injectOrchestratorContext, isOrchestratorModel, isOrchestratorPlanReadOnlyAllowed } from "./orchestrator-core.js";
 import { evaluateToolCallPermission, readPermissionConfigCached } from "./permission-guard.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +28,7 @@ import { webFetch, webSearch } from "./web-tools-core.js";
 import type { AskQuestionAnswer } from "../shared/index.js";
 
 interface PiUiContext {
+  setStatus?(key: string, text: string | undefined): void;
   confirm?: (title: string, message: string, opts?: { signal?: AbortSignal; timeout?: number }) => Promise<boolean>;
   input?: (title: string, placeholder?: string, opts?: { signal?: AbortSignal }) => Promise<string | undefined>;
   select?: (title: string, options: string[], opts?: { signal?: AbortSignal }) => Promise<string | undefined>;
@@ -45,7 +49,7 @@ interface PiToolResult {
   isError?: boolean;
 }
 
-type ContextHandler = (event: { messages: Array<{ role?: string; content?: unknown }> }) =>
+type ContextHandler = (event: { messages: Array<{ role?: string; content?: unknown }> }, ctx?: PiToolContext) =>
   { messages: Array<{ role?: string; content?: unknown }> } | undefined;
 type ToolCallHandler = (event: { toolName: string; input?: Record<string, unknown> }, ctx: PiToolContext) =>
   Promise<{ block: boolean; reason: string } | undefined>;
@@ -55,6 +59,7 @@ interface PiExtensionApi {
   on(name: "context", handler: ContextHandler): void;
   appendEntry?: (customType: string, data?: unknown) => void;
   registerTool(tool: {
+    defaultActive?: boolean;
     name: string;
     label: string;
     description: string;
@@ -231,15 +236,174 @@ async function runAskQuestionCliFallback(
   return { cancelled: false, answers };
 }
 
+const agentDirectory = () =>
+  process.env.PI_WEBUI_AGENT_DIR || join(homedir(), ".pi", "agent");
+interface RouterApi {
+  registerVirtualModel?: (definition: {
+    provider: string;
+    id: string;
+    name: string;
+    thinkingLevels: string[];
+    contextWindow: number;
+    maxTokens: number;
+    input: string[];
+    route: (
+      request: {
+        reason: string;
+        messages: readonly unknown[];
+        state?: OrchestratorRuntimeState;
+        thinkingLevel: string;
+        failed?: { model: unknown; thinkingLevel?: string };
+      },
+      ctx: PiToolContext & {
+        modelRegistry: { find(provider: string, id: string): unknown };
+      },
+    ) => unknown;
+  }) => void;
+  getActiveTools?(): string[];
+  setActiveTools?(tools: string[]): void;
+  on(
+    event: string,
+    handler: (event: unknown, ctx: PiToolContext) => void,
+  ): void;
+}
+function registerOrchestration(api: PiExtensionApi | ContextApi) {
+  const pi = api as unknown as RouterApi;
+  pi.registerVirtualModel?.({
+    provider: "orchestrator",
+    id: "orchestrator",
+    name: "Orchestrator 编排",
+    thinkingLevels: ["off", "low", "medium", "high"],
+    contextWindow: 262144,
+    maxTokens: 65536,
+    input: ["text", "image"],
+    route(request, ctx) {
+      const { planner, executor } =
+        readOrchestratorConfigCached(agentDirectory());
+      if (!planner || !executor)
+        throw new Error("请先在模型选择器中配置 Orchestrator 的主模与底模");
+      const primary = ctx.modelRegistry.find(planner.provider, planner.modelId),
+        secondary = ctx.modelRegistry.find(executor.provider, executor.modelId);
+      if (!primary || !secondary)
+        throw new Error(
+          "Orchestrator 的" +
+            (!primary ? "主模" : "底模") +
+            "不可用，请重新配置",
+        );
+      if (request.reason === "direct")
+        return { model: secondary, thinkingLevel: executor.thinkingLevel };
+      if (request.reason === "retry" && request.failed?.model)
+        return {
+          model: request.failed.model,
+          thinkingLevel: request.failed.thinkingLevel ?? request.thinkingLevel,
+        };
+      const phase = deriveOrchestratorPhaseFromMessages(request.messages);
+      const executing = phase === "execute",
+        role = executing ? executor : planner;
+      const old = parseOrchestratorRuntimeState(request.state);
+      const state: OrchestratorRuntimeState = {
+        phase,
+        activeRole: executing ? "executor" : "planner",
+        activeProvider: role.provider,
+        activeModelId: role.modelId,
+        handoffCount:
+          (old?.handoffCount ?? 0) + (old && old.phase !== phase ? 1 : 0),
+      };
+      ctx.ui?.setStatus?.(
+        "orchestrator",
+        { plan: "主模规划", execute: "底模执行", review: "主模复核" }[phase] +
+          " · " +
+          role.modelId,
+      );
+      return {
+        model: executing ? secondary : primary,
+        thinkingLevel: role.thinkingLevel,
+        state:
+          old &&
+          Object.entries(state).every(
+            ([k, v]) => old[k as keyof OrchestratorRuntimeState] === v,
+          )
+            ? request.state
+            : state,
+      };
+    },
+  });
+  const names = ["exit_plan_mode", "hand_back_to_planner"];
+  for (const name of names) {
+    const forward = name === "exit_plan_mode",
+      label = forward ? "移交底模执行" : "回交主模复核",
+      str = { type: "string", minLength: 1 };
+    api.registerTool({
+      name,
+      label,
+      defaultActive: false,
+      description: forward
+        ? "提交完整方案并移交底模执行"
+        : "提交执行结果或待决事项并回交主模复核",
+      parameters: {
+        type: "object",
+        required: forward ? ["plan"] : ["reason", "summary"],
+        properties: forward
+          ? { plan: str, summary: str }
+          : { reason: str, summary: str, needsDecision: { type: "boolean" } },
+      },
+      async execute(_id, { plan, reason, summary, needsDecision }) {
+        const details = forward
+          ? { kind: "orchestratorHandoff", to: "executor", plan, summary }
+          : {
+              kind: "orchestratorHandoff",
+              to: "planner",
+              reason,
+              summary,
+              needsDecision,
+            };
+        return {
+          content: [
+            {
+              type: "text",
+              text:
+                label +
+                "。" +
+                (forward ? plan : reason) +
+                "\n" +
+                (summary ?? "") +
+                (needsDecision ? "\n需要主模决策。" : ""),
+            },
+          ],
+          details,
+        };
+      },
+    });
+  }
+  if (pi.registerVirtualModel || pi.getActiveTools)
+    for (const event of [
+      "session_start",
+      "model_select",
+      "before_agent_start",
+    ]) {
+      pi.on(event, (_, ctx) => {
+        const active = isOrchestratorModel(ctx.model);
+        if (!active) ctx.ui?.setStatus?.("orchestrator", undefined);
+        const current = pi.getActiveTools?.();
+        if (current && names.some((n) => current.includes(n) !== active))
+          pi.setActiveTools?.(
+            active
+              ? [...new Set([...current, ...names])]
+              : current.filter((n) => !names.includes(n)),
+          );
+      });
+    }
+}
+
 type ContextApi = Omit<PiExtensionApi, "on"> & { on(name: "context", handler: ContextHandler): void };
 
 export default function registerWebUiTools(pi: ContextApi): void;
 export default function registerWebUiTools(pi: PiExtensionApi): void;
 export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): void {
+  registerOrchestration(pi);
   (pi as PiExtensionApi).on("tool_call", async (event, ctx) => {
     const agentDir = process.env.PI_WEBUI_AGENT_DIR || join(homedir(), ".pi", "agent");
     const mode = readPermissionConfigCached(agentDir).mode;
-    if (mode === "unrestricted") return;
     const res = evaluateToolCallPermission({
       mode, cwd: ctx.cwd || process.cwd(), toolName: event.toolName,
       args: event.input ?? {}, agentDir, interactive: Boolean(ctx.ui?.confirm),
@@ -249,11 +413,22 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
       const ok = await ctx.ui!.confirm!(res.title || "需要确认高风险操作", res.detail || res.reason || "是否继续？");
       if (!ok) return { block: true, reason: "用户已拒绝执行该操作" };
     }
+    if (!isOrchestratorModel(ctx.model)) return;
+    const phase = deriveOrchestratorPhaseFromBranch(ctx.sessionManager?.getBranch?.() ?? []);
+    if (phase === "execute") {
+      if (event.toolName === "exit_plan_mode") return { block: true, reason: "当前已在底模执行阶段" };
+      return;
+    }
+    if (event.toolName === "hand_back_to_planner") return { block: true, reason: "当前已在主模阶段" };
+    if (!isOrchestratorPlanReadOnlyAllowed(event.toolName, event.input ?? {}, ctx.cwd, agentDir))
+      return { block: true, reason: "主模阶段只读，请完成方案后调用 exit_plan_mode 移交底模" };
   });
-  pi.on("context", (event) => {
+  pi.on("context", (event, ctx) => {
     const res = expandGrillMeUserMessages(event.messages);
     const expanded = expandPlanUserMessages(res.messages);
     const swarm = expandSwarmUserMessages(expanded.messages);
+    if (isOrchestratorModel(ctx?.model)) return { messages: injectOrchestratorContext(
+      swarm.messages, deriveOrchestratorPhaseFromMessages(event.messages), readOrchestratorConfigCached(agentDirectory())) };
     return res.changed || expanded.changed || swarm.changed ? { messages: swarm.messages } : undefined;
   });
 
@@ -573,7 +748,10 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
       signal?.throwIfAborted();
       const env = process.env;
       const sessionId = (env.PI_WEBUI_SESSION_ID || ctx.sessionManager?.getSessionId?.() || "cli").split(":")[0]!;
-      const parentModel = ctx.model?.provider ? ctx.model.provider + "/" + ctx.model.id : ctx.model?.id;
+      const executor = isOrchestratorModel(ctx.model) ? readOrchestratorConfigCached(agentDirectory()).executor : null;
+      const parentModel = isOrchestratorModel(ctx.model)
+        ? executor ? executor.provider + "/" + executor.modelId : undefined
+        : ctx.model?.provider ? ctx.model.provider + "/" + ctx.model.id : ctx.model?.id;
       const action = String(params.action);
       const body: SwarmRequest = { sessionId, cwd: ctx.cwd || process.cwd(), parentModel, action, params };
       let result;

@@ -85,7 +85,7 @@ try {
   await p.waitForFunction(() => document.querySelector(".live-activity-bar")?.textContent?.includes("启动会话中"));
   assert.ok(await p.getByRole("button", { name: "停止生成" }).isVisible());
   start();
-  await p.waitForFunction(() => document.querySelector(".live-activity-bar")?.textContent?.includes("等待模型响应"));
+  await p.waitForFunction(() => document.querySelector(".live-activity-bar")?.textContent?.includes("已连接模型，等待首包"));
   assert.equal(await p.locator(".process-trigger").count(), 0);
   // Test auto_retry_start -> amber warn banner with attempt & reason -> auto_retry_end
   emit("auto_retry_start", { attempt: 2, maxAttempts: 3, delayMs: 4000, errorMessage: "502 Bad Gateway" });
@@ -119,6 +119,32 @@ try {
   const panel = p.locator(".process-trigger");
   for (let i = 0; i < 8; i++) {
     start();
+    if (i === 1) {
+      await p.waitForFunction(() => document.querySelector(".process-trigger")?.textContent?.includes("已连接模型"));
+      emit("message_update", { assistantMessageEvent: { type: "thinking_start", contentIndex: 0 } });
+      await p.waitForFunction(() => document.querySelector(".process-trigger")?.textContent?.includes("深度思考中"));
+      emit("message_update", {
+        assistantMessageEvent: {
+          type: "toolcall_start",
+          contentIndex: 1,
+          partial: { content: [{ type: "thinking", thinking: "" }, { type: "toolCall", id: "prep-1", name: "write", arguments: {} }] },
+        },
+      });
+      await p.waitForFunction(() => document.querySelector(".process-trigger")?.textContent?.includes("准备调用工具"));
+      emit("message_update", {
+        assistantMessageEvent: {
+          type: "toolcall_delta",
+          contentIndex: 1,
+          delta: "x".repeat(1200),
+          partial: { content: [{ type: "thinking", thinking: "" }, { type: "toolCall", id: "prep-1", name: "write", arguments: { path: "src/out.ts" } }] },
+        },
+      });
+      await p.waitForFunction(() => {
+        const text = document.querySelector(".process-trigger")?.textContent || "";
+        return text.includes("正在生成工具参数") && text.includes("out.ts") && text.includes("1.2 KB");
+      });
+      assert.equal(await p.locator("[role='timer']").count(), 1);
+    }
     delta("准备检查文件");
     emit("message_end", { message: { role: "assistant", stopReason: "toolUse" } });
     const toolCallId = "tool" + i;
@@ -133,7 +159,7 @@ try {
     }
     emit("tool_execution_end", { toolCallId, isError: i === 1, result: "sample ".repeat(5000) });
     if (i === 0) {
-      await p.waitForFunction(() => document.querySelector(".process-trigger")?.textContent?.includes("等待模型响应"));
+      await p.waitForFunction(() => document.querySelector(".process-trigger")?.textContent?.includes("回传工具结果"));
     }
   }
   // Completed earlier stages are auto-collapsed into single-line .stage-row entries

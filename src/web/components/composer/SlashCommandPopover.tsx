@@ -25,6 +25,12 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandItem[] = [
     argumentHint: "任务目标",
   },
   {
+    name: "rewind",
+    source: "builtin",
+    description: "回滚到历史对话或代码检查点",
+    argumentHint: null,
+  },
+  {
     name: "compact",
     source: "builtin",
     description: "压缩当前会话上下文",

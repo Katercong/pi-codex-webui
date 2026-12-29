@@ -37,6 +37,8 @@ import type {
   ImageBudgetMb,
   MaskedWebSearchConfig,
   MkdirWorkspaceResponse,
+  OrchestratorConfig,
+  OrchestratorConfigUpdateRequest,
   WebSearchConfigUpdateRequest,
   WebSearchTestResponse,
   WebUiUpdateApplyResponse,
@@ -52,6 +54,10 @@ import type {
   ProviderUpsertRequest,
   ProvidersResponse,
   RenameSessionRequest,
+  RewindMode,
+  RewindPreviewResponse,
+  RewindResponse,
+  RewindUndoResponse,
   ScheduledTask,
   ServerWsMessage,
   SessionHistoryResponse,
@@ -865,6 +871,53 @@ export class LiveTransport implements CodexTransport {
       headers: { "X-Webui-Action": "confirm" },
       body: JSON.stringify({ mode }),
     });
+  }
+
+  /* ------------------------------ Orchestrator 编排配置 ------------------------------ */
+
+  getOrchestratorConfig(): Promise<OrchestratorConfig> {
+    return this.request<OrchestratorConfig>("/api/system/orchestrator");
+  }
+
+  setOrchestratorConfig(body: OrchestratorConfigUpdateRequest): Promise<OrchestratorConfig> {
+    return this.request<OrchestratorConfig>("/api/system/orchestrator", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  /* ------------------------------ 对话与代码回滚 ------------------------------ */
+
+  previewRewind(sessionId: string, entryId: string): Promise<RewindPreviewResponse> {
+    return this.request<RewindPreviewResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/rewind/preview`,
+      {
+        method: "POST",
+        body: JSON.stringify({ entryId }),
+      },
+    );
+  }
+
+  rewindSession(sessionId: string, entryId: string, mode: RewindMode): Promise<RewindResponse> {
+    return this.request<RewindResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/rewind`,
+      {
+        method: "POST",
+        headers: mode === "conversation_and_code" ? { "X-Webui-Action": "confirm" } : undefined,
+        body: JSON.stringify({ entryId, mode }),
+      },
+    );
+  }
+
+  undoRewind(sessionId: string, undoToken: string): Promise<RewindUndoResponse> {
+    return this.request<RewindUndoResponse>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/rewind/undo`,
+      {
+        method: "POST",
+        headers: { "X-Webui-Action": "confirm" },
+        body: JSON.stringify({ undoToken }),
+      },
+    );
   }
 }
 

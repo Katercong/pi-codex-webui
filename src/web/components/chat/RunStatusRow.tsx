@@ -60,20 +60,38 @@ export function LiveActivityBar({ onJumpToActive }: LiveActivityBarProps) {
     messages,
     runStage,
     runStartedAt,
+    stageStartedAt,
     retryState,
     preparingToolName,
+    preparingToolTarget,
+    preparingToolBytes,
+    thinkingChars,
+    turnCount,
+    activePhysicalModel,
+    orchestratorState,
+    pendingUi,
     compactionReason,
     streamingStatus,
     connectionState,
   } = useApp();
 
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [perfNow, setPerfNow] = useState(() => performance.now());
+  const needsSilentTick =
+    runStage === "model_connected" ||
+    runStage === "submitting_tools" ||
+    runStage === "waiting" ||
+    (runStage === "thinking" && thinkingChars === 0);
   useEffect(() => {
-    if (!retryState) return;
+    if (!retryState && !needsSilentTick) return;
     setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 500);
+    setPerfNow(performance.now());
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+      setPerfNow(performance.now());
+    }, retryState ? 500 : 1000);
     return () => window.clearInterval(id);
-  }, [retryState]);
+  }, [retryState, needsSilentTick, stageStartedAt]);
 
   const runningTools = useMemo<ToolExecutionItem[]>(() => {
     const out: ToolExecutionItem[] = [];
@@ -96,15 +114,25 @@ export function LiveActivityBar({ onJumpToActive }: LiveActivityBarProps) {
     return Math.max(0, Math.ceil(leftMs / 1000));
   }, [retryState, nowMs]);
 
+  const stageElapsedMs = stageStartedAt !== null ? Math.max(0, perfNow - stageStartedAt) : 0;
+
   const activity = describeLiveActivity({
     connectionState,
     runStage,
     streamingStatus,
     retryState,
     preparingToolName,
+    preparingToolTarget,
+    preparingToolBytes,
     compactionReason,
     runningTools,
     retryRemainingSec,
+    thinkingChars,
+    stageElapsedMs,
+    turnCount,
+    waitingUiTitle: pendingUi[0]?.title ?? null,
+    activePhysicalModel,
+    orchestratorState,
   });
 
   const busy =

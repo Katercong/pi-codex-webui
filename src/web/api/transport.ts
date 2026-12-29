@@ -30,11 +30,17 @@ import type {
   HealthResponse,
   MaskedWebSearchConfig,
   MkdirWorkspaceResponse,
+  OrchestratorConfig,
+  OrchestratorConfigUpdateRequest,
   ProbeProviderRequest,
   ProbeProviderResponse,
   ProviderUpsertRequest,
   ProvidersResponse,
   RenameSessionRequest,
+  RewindMode,
+  RewindPreviewResponse,
+  RewindResponse,
+  RewindUndoResponse,
   ServerWsMessage,
   SessionMutationResponse,
   SwarmAgentDetailResponse,
@@ -133,6 +139,9 @@ export interface CodexTransport {
   cloneSession(sessionId: string): Promise<SessionMutationResponse>;
   renameSession(sessionId: string, body: RenameSessionRequest): Promise<SessionMutationResponse>;
   deleteSession(sessionId: string): Promise<void>;
+  previewRewind(sessionId: string, entryId: string): Promise<RewindPreviewResponse>;
+  rewindSession(sessionId: string, entryId: string, mode: RewindMode): Promise<RewindResponse>;
+  undoRewind(sessionId: string, undoToken: string): Promise<RewindUndoResponse>;
 
   /* ------------------------------ Worker ------------------------------ */
 
@@ -243,6 +252,10 @@ export interface CodexTransport {
   /** 全局 Agent 分级权限模式。 */
   getPermissionConfig(): Promise<AgentPermissionStatus>;
   setPermissionConfig(mode: AgentPermissionMode): Promise<AgentPermissionStatus>;
+
+  /** Orchestrator 编排模式配置（主模/底模与思考档位）。 */
+  getOrchestratorConfig(): Promise<OrchestratorConfig>;
+  setOrchestratorConfig(body: OrchestratorConfigUpdateRequest): Promise<OrchestratorConfig>;
 
   /* ------------------------------ Swarm 多代理协同 ------------------------------ */
 

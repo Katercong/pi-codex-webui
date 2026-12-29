@@ -12,13 +12,14 @@ import {
   type KeyboardEvent,
 } from "react";
 
-import type {
-  ImageAttachment,
-  MaskedProviderConfig,
-  ProviderModelConfig,
-  SlashCommandItem,
-  ThinkingLevel,
-  WorkspaceFileHint,
+import {
+  ORCHESTRATOR_MODEL_ID,
+  type ImageAttachment,
+  type MaskedProviderConfig,
+  type ProviderModelConfig,
+  type SlashCommandItem,
+  type ThinkingLevel,
+  type WorkspaceFileHint,
 } from "@shared/index";
 
 import { useApp, type PendingAttachment } from "../../state/AppProvider";
@@ -134,6 +135,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     stopGeneration,
     clearQueue,
     compactContext,
+    openRewindModal,
     sessionContextUsage,
     compactionConfig,
     updateCompactionConfig,
@@ -143,6 +145,11 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     activeModelId,
     selectedModelId,
     activeThinkingLevel,
+    orchestratorConfig,
+    orchestratorState,
+    activePhysicalModel,
+    updateOrchestratorConfig,
+    selectOrchestrator,
     setModel,
     setThinkingLevel,
     messages,
@@ -186,10 +193,65 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   const isStreaming = streamingStatus === "running" || streamingStatus === "compacting";
   const isStopping = runStage === "stopping";
   const effectiveModelId = activeModelId ?? selectedModelId;
-  const activeModel = useMemo(
-    () => findModelDisplay(providers, effectiveModelId),
-    [providers, effectiveModelId],
+  const isOrchestratorActive = effectiveModelId === ORCHESTRATOR_MODEL_ID;
+  const orchPlannerModel = useMemo(
+    () =>
+      orchestratorConfig.planner
+        ? (providers
+            .find((p) => p.id === orchestratorConfig.planner?.provider)
+            ?.models.find((m) => m.id === orchestratorConfig.planner?.modelId) ?? null)
+        : null,
+    [providers, orchestratorConfig.planner],
   );
+  const orchExecutorModel = useMemo(
+    () =>
+      orchestratorConfig.executor
+        ? (providers
+            .find((p) => p.id === orchestratorConfig.executor?.provider)
+            ?.models.find((m) => m.id === orchestratorConfig.executor?.modelId) ?? null)
+        : null,
+    [providers, orchestratorConfig.executor],
+  );
+  const activeModel = useMemo(() => {
+    if (isOrchestratorActive) {
+      const physicalId = activePhysicalModel ?? orchestratorState?.activeModelId ?? null;
+      if (physicalId) {
+        const hit = findModelDisplay(providers, physicalId);
+        if (hit && hit.id === physicalId) return hit;
+      }
+      return orchExecutorModel ?? orchPlannerModel ?? findModelDisplay(providers, effectiveModelId);
+    }
+    return findModelDisplay(providers, effectiveModelId);
+  }, [
+    isOrchestratorActive,
+    activePhysicalModel,
+    orchestratorState?.activeModelId,
+    orchExecutorModel,
+    orchPlannerModel,
+    providers,
+    effectiveModelId,
+  ]);
+  const pillLabel = useMemo(() => {
+    if (!isOrchestratorActive) return activeModel?.name ?? effectiveModelId ?? "Model";
+    const pName = orchPlannerModel?.name ?? orchestratorConfig.planner?.modelId;
+    const eName = orchExecutorModel?.name ?? orchestratorConfig.executor?.modelId;
+    if (pName && eName) return `编排 · ${pName} → ${eName}`;
+    return "编排 · 待配置";
+  }, [
+    isOrchestratorActive,
+    activeModel?.name,
+    effectiveModelId,
+    orchPlannerModel?.name,
+    orchExecutorModel?.name,
+    orchestratorConfig.planner?.modelId,
+    orchestratorConfig.executor?.modelId,
+  ]);
+  const modelSupportsImage = useMemo(() => {
+    if (isOrchestratorActive) {
+      return Boolean(orchPlannerModel?.input.includes("image") || orchExecutorModel?.input.includes("image"));
+    }
+    return Boolean(activeModel?.input.includes("image"));
+  }, [isOrchestratorActive, orchPlannerModel, orchExecutorModel, activeModel]);
   const thinkingLevel = normalizeThinkingLevel(activeThinkingLevel);
   const hasUploadingAttachment = composerAttachments.some(
     (item) =>
@@ -460,7 +522,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
         pushToast("单次最多上传 10 个文件，已自动截断", "warn");
       }
 
-      const supportsImage = Boolean(activeModel?.input.includes("image"));
+      const supportsImage = modelSupportsImage;
       for (const file of batch) {
         if (file.size > MAX_UPLOAD_FILE_BYTES) {
           pushToast(`单个文件不能超过 50 MB：${file.name}`, "warn");
@@ -519,7 +581,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     },
     [
       composerAttachments.length,
-      activeModel,
+      modelSupportsImage,
       activeSession,
       addAttachment,
       startFileUpload,
@@ -634,7 +696,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
       const images: ImageAttachment[] = composerAttachments
         .filter((item): item is Extract<PendingAttachment, { kind: "image" }> => item.kind === "image")
         .map((item) => item.attachment);
-      if (images.length && !activeModel?.input.includes("image")) {
+      if (images.length && !modelSupportsImage) {
         pushToast("请换用支持图片的模型", "warn");
         return;
       }
@@ -646,6 +708,12 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
         )
         .map((item) => item.uploaded!);
       const trimmed = composerText.trim();
+      if (trimmed === "/rewind" && composerAttachments.length === 0) {
+        setComposerText("");
+        setCaretPos(-1);
+        openRewindModal(null);
+        return;
+      }
       const outgoingText =
         readyFiles.length > 0
           ? `${formatUploadedFilesPrefix(readyFiles)}\n\n${trimmed || "请查看以上已上传文件。"}`
@@ -659,8 +727,10 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
       composerAttachments,
       composerText,
       sendPrompt,
-      activeModel,
+      modelSupportsImage,
       pushToast,
+      openRewindModal,
+      setComposerText,
     ],
   );
 
@@ -1009,8 +1079,8 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
                   setPermOpen(false);
                 }}
               >
-                <span className="mt-pill-model">{activeModel?.name ?? effectiveModelId ?? "Model"}</span>
-                {(!activeModel || activeModel.reasoning) && (
+                <span className="mt-pill-model">{pillLabel}</span>
+                {!isOrchestratorActive && (!activeModel || activeModel.reasoning) && (
                   <>
                     <span className="mt-pill-sep" aria-hidden="true">
                       ·
@@ -1026,8 +1096,11 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
                   providers={providers}
                   activeModelId={effectiveModelId}
                   activeThinkingLevel={thinkingLevel}
+                  orchestratorConfig={orchestratorConfig}
                   onSelectModel={(providerId, modelId) => void setModel(providerId, modelId)}
                   onSelectThinking={(level) => void setThinkingLevel(level)}
+                  onSaveOrchestrator={updateOrchestratorConfig}
+                  onSelectOrchestrator={selectOrchestrator}
                   onOpenModelManager={onOpenModelManager}
                   onClose={() => setMtOpen(false)}
                 />

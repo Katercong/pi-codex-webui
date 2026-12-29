@@ -3,6 +3,7 @@ import type {
   ChatMessage,
   ConnectionState,
   GeneratedImageAsset,
+  OrchestratorRuntimeState,
   RetryNotice,
   ToolExecutionItem,
   WorkerStatus,
@@ -228,6 +229,28 @@ export function classifyTool(tool: ToolExecutionItem): ToolClassification {
       shortTarget: action,
     };
   }
+  if (lower === "exit_plan_mode") {
+    const summary = typeof tool.args.summary === "string" ? tool.args.summary.trim() : "";
+    return {
+      kind: "other",
+      verb: "移交底模",
+      activeLabel: "正在移交底模执行",
+      doneVerb: "已移交底模执行",
+      target: summary,
+      shortTarget: summary.length > 48 ? summary.slice(0, 46) + "…" : summary,
+    };
+  }
+  if (lower === "hand_back_to_planner") {
+    const reason = typeof tool.args.reason === "string" ? tool.args.reason.trim() : "";
+    return {
+      kind: "other",
+      verb: "回交主模",
+      activeLabel: "正在回交主模复核",
+      doneVerb: "已回交主模复核",
+      target: reason,
+      shortTarget: reason.length > 48 ? reason.slice(0, 46) + "…" : reason,
+    };
+  }
   if (lower === "web_search") {
     return {
       kind: "grep",
@@ -283,6 +306,8 @@ export function classifyToolName(toolName: string | null | undefined): string {
   if (lower === "plan_set") return "制定执行计划";
   if (lower === "plan_update") return "更新计划进度";
   if (lower === "swarm") return "多代理协同";
+  if (lower === "exit_plan_mode") return "移交底模执行";
+  if (lower === "hand_back_to_planner") return "回交主模复核";
   if (lower === "web_search") return "联网搜索";
   if (lower === "web_fetch") return "读取网页";
   const mcp = parseMcpToolName(toolName);
@@ -308,6 +333,24 @@ export function formatStageDuration(ms: number | null | undefined): string | nul
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return null;
   if (ms < 1000) return `${Math.round(ms)}ms`;
   return `${(ms / 1000).toFixed(1)}s`;
+}
+
+export function formatCompactBytes(bytes: number | null | undefined): string | null {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 512) return null;
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatCompactChars(chars: number | null | undefined): string | null {
+  if (chars === null || chars === undefined || !Number.isFinite(chars) || chars <= 0) return null;
+  if (chars < 1000) return `约 ${Math.round(chars)} 字`;
+  return `约 ${(chars / 1000).toFixed(1)}k 字`;
+}
+
+export function extractLiveToolTarget(raw: string | null | undefined, toolName?: string | null): string | null {
+  if (!raw || !raw.trim()) return null;
+  return compactTarget(raw.trim(), toolName ?? "");
 }
 
 function stageDurationMs(part: AssistantMessage): number | null {
@@ -472,26 +515,76 @@ export function summarizeTurnProcess(stages: TurnStage[]): {
   return { label: "思考已完成", toolCount: 0, imageCount, errorCount };
 }
 
-export function describeLiveActivity(params: {
+export interface DescribeLiveActivityParams {
   connectionState: ConnectionState;
   runStage: string | null;
   streamingStatus: WorkerStatus | null;
   retryState: RetryNotice | null;
   preparingToolName: string | null;
+  preparingToolTarget?: string | null;
+  preparingToolBytes?: number | null;
   compactionReason: "manual" | "threshold" | "overflow" | null;
   runningTools: ToolExecutionItem[];
   retryRemainingSec?: number | null;
-}): LiveActivitySummary {
+  thinkingChars?: number | null;
+  stageElapsedMs?: number | null;
+  turnCount?: number | null;
+  waitingUiTitle?: string | null;
+  activePhysicalModel?: string | null;
+  orchestratorState?: OrchestratorRuntimeState | null;
+}
+
+const ORCHESTRATOR_PHASE_LABEL: Record<OrchestratorRuntimeState["phase"], string> = {
+  plan: "主模规划",
+  execute: "底模执行",
+  review: "主模复核",
+};
+
+export function formatOrchestratorPrefix(
+  state: OrchestratorRuntimeState | null | undefined,
+  activePhysicalModel?: string | null,
+): string | null {
+  if (!state) return null;
+  const roleLabel = ORCHESTRATOR_PHASE_LABEL[state.phase];
+  const model = activePhysicalModel?.trim() || state.activeModelId?.trim() || null;
+  return model ? `${roleLabel} · ${model}` : roleLabel;
+}
+
+function applyOrchestratorPrefix(
+  summary: LiveActivitySummary,
+  state: OrchestratorRuntimeState | null | undefined,
+  activePhysicalModel?: string | null,
+): LiveActivitySummary {
+  const prefix = formatOrchestratorPrefix(state, activePhysicalModel);
+  if (!prefix) return summary;
+  return {
+    ...summary,
+    detail: [prefix, summary.detail].filter(Boolean).join(" · "),
+  };
+}
+
+export function describeLiveActivity(params: DescribeLiveActivityParams): LiveActivitySummary {
   const {
     connectionState,
     runStage,
     streamingStatus,
     retryState,
     preparingToolName,
+    preparingToolTarget,
+    preparingToolBytes,
     compactionReason,
     runningTools,
     retryRemainingSec,
+    thinkingChars,
+    stageElapsedMs,
+    turnCount,
+    waitingUiTitle,
+    activePhysicalModel,
+    orchestratorState,
   } = params;
+
+  const silentMs = typeof stageElapsedMs === "number" && Number.isFinite(stageElapsedMs) ? stageElapsedMs : 0;
+  const decorate = (s: LiveActivitySummary) => applyOrchestratorPrefix(s, orchestratorState, activePhysicalModel);
 
   if (connectionState !== "connected") {
     return {
@@ -503,6 +596,14 @@ export function describeLiveActivity(params: {
   }
   if (runStage === "stopping") {
     return { tone: "normal", label: "正在停止…", target: null, detail: null };
+  }
+  if (runStage === "waiting_ui" || streamingStatus === "waitingUi") {
+    return {
+      tone: "warn",
+      label: "等待你的确认",
+      target: waitingUiTitle?.trim() || null,
+      detail: null,
+    };
   }
   if (retryState) {
     const kindLabel = retryState.kind === "summarization" ? "摘要重试" : "接口重试";
@@ -526,35 +627,66 @@ export function describeLiveActivity(params: {
   }
   if (runningTools.length > 1) {
     const verbs = [...new Set(runningTools.map((t) => classifyTool(t).verb))].slice(0, 3).join(" / ");
-    return {
+    return decorate({
       tone: "normal",
       label: `正在并行执行 ${runningTools.length} 项工具`,
       target: verbs || null,
       detail: null,
-    };
+    });
   }
   if (runningTools.length === 1) {
     const cls = classifyTool(runningTools[0]!);
-    return {
+    return decorate({
       tone: "normal",
       label: cls.activeLabel,
       target: cls.shortTarget || null,
       detail: null,
-    };
+    });
   }
   if (runStage === "tool_preparing") {
-    return {
+    const toolLabel = preparingToolName ? classifyToolName(preparingToolName) : null;
+    const bytesLabel = formatCompactBytes(preparingToolBytes);
+    const shortTarget = extractLiveToolTarget(preparingToolTarget, preparingToolName);
+    return decorate({
       tone: "normal",
-      label: "准备调用工具",
-      target: preparingToolName ? classifyToolName(preparingToolName) : null,
-      detail: null,
-    };
+      label: bytesLabel ? "正在生成工具参数" : "准备调用工具",
+      target: shortTarget || toolLabel || null,
+      detail: shortTarget && toolLabel && bytesLabel
+        ? `${toolLabel} · 已生成 ${bytesLabel}`
+        : bytesLabel
+          ? `已生成 ${bytesLabel}`
+          : null,
+    });
   }
   if (runStage === "thinking") {
-    return { tone: "normal", label: "思考中…", target: null, detail: null };
+    const charsLabel = formatCompactChars(thinkingChars);
+    const detail = charsLabel ?? (silentMs >= 5000 ? "缓冲中" : null);
+    return decorate({ tone: "normal", label: "深度思考中…", target: null, detail });
   }
   if (runStage === "answering") {
-    return { tone: "subtle", label: "生成回复中…", target: null, detail: null };
+    return decorate({ tone: "subtle", label: "生成回复中…", target: null, detail: null });
+  }
+  if (runStage === "submitting_tools") {
+    const stepDetail = typeof turnCount === "number" && turnCount > 1 ? `第 ${turnCount} 步` : null;
+    return decorate({
+      tone: "normal",
+      label: silentMs >= 15_000 ? "等待模型分析工具结果…" : "回传工具结果，准备下一轮…",
+      target: null,
+      detail: stepDetail,
+    });
+  }
+  if (runStage === "model_connected") {
+    return decorate({
+      tone: "normal",
+      label:
+        silentMs >= 35_000
+          ? "模型持续思考中，请稍候…"
+          : silentMs >= 12_000
+            ? "模型深度推理中，等待首包…"
+            : "已连接模型，等待首包…",
+      target: null,
+      detail: null,
+    });
   }
   if (runStage === "starting") {
     return { tone: "normal", label: "启动会话中…", target: null, detail: null };
@@ -562,7 +694,92 @@ export function describeLiveActivity(params: {
   if (runStage === "connecting") {
     return { tone: "normal", label: "连接中…", target: null, detail: null };
   }
-  return { tone: "normal", label: "等待模型响应…", target: null, detail: null };
+  return decorate({
+    tone: "normal",
+    label: silentMs >= 15_000 ? "上游排队或深度思考中…" : "等待模型响应…",
+    target: null,
+    detail: null,
+  });
+}
+
+export function describeProcessHeaderStatus(params: {
+  aborted: boolean;
+  processRunning: boolean;
+  runStage: string | null;
+  retryState: RetryNotice | null;
+  activeTool: ToolExecutionItem | null;
+  preparingToolName: string | null;
+  preparingToolTarget?: string | null;
+  preparingToolBytes?: number | null;
+  thinkingChars?: number | null;
+  stageElapsedMs?: number | null;
+  turnCount?: number | null;
+  hasThinking: boolean;
+  hasTools: boolean;
+  turnSummaryLabel: string;
+  orchestratorState?: OrchestratorRuntimeState | null;
+  activePhysicalModel?: string | null;
+}): { label: string; target: string | null; detail: string | null } {
+  const {
+    aborted,
+    processRunning,
+    runStage,
+    retryState,
+    activeTool,
+    preparingToolName,
+    preparingToolTarget,
+    preparingToolBytes,
+    thinkingChars,
+    stageElapsedMs,
+    turnCount,
+    hasThinking,
+    hasTools,
+    turnSummaryLabel,
+    orchestratorState,
+    activePhysicalModel,
+  } = params;
+
+  if (aborted) return { label: "过程已中止", target: null, detail: null };
+  if (!processRunning) return { label: turnSummaryLabel, target: null, detail: null };
+
+  if (runStage === "stopping") return { label: "正在停止…", target: null, detail: null };
+  if (retryState) {
+    const info = describeLiveActivity({
+      connectionState: "connected",
+      runStage: "retrying",
+      streamingStatus: "running",
+      retryState,
+      preparingToolName,
+      compactionReason: null,
+      runningTools: [],
+    });
+    return { label: info.label, target: info.target, detail: info.detail };
+  }
+  if (activeTool) {
+    const cls = classifyTool(activeTool);
+    const prefix = formatOrchestratorPrefix(orchestratorState, activePhysicalModel);
+    return { label: cls.activeLabel, target: getToolTarget(activeTool) || null, detail: prefix };
+  }
+
+  const effectiveStage =
+    runStage ?? (hasThinking && !hasTools ? "thinking" : "waiting");
+  const info = describeLiveActivity({
+    connectionState: "connected",
+    runStage: effectiveStage,
+    streamingStatus: "running",
+    retryState: null,
+    preparingToolName,
+    preparingToolTarget,
+    preparingToolBytes,
+    compactionReason: null,
+    runningTools: [],
+    thinkingChars,
+    stageElapsedMs,
+    turnCount,
+    orchestratorState,
+    activePhysicalModel,
+  });
+  return { label: info.label, target: info.target, detail: info.detail };
 }
 
 export interface LiveActivityVisibilityInput {

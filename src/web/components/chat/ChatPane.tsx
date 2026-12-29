@@ -89,7 +89,14 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
     streamingStatus,
     runStage,
     runStartedAt,
+    stageStartedAt,
     preparingToolName,
+    preparingToolTarget,
+    preparingToolBytes,
+    thinkingChars,
+    turnCount,
+    activePhysicalModel,
+    orchestratorState,
     retryState,
     connectionState,
     sessionLatestPlan,
@@ -333,7 +340,15 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
                     processUserToggled={processUserToggled}
                     runStage={isStreamingAssistant ? runStage : null}
                     runStartedAt={isStreamingAssistant ? runStartedAt : null}
+                    stageStartedAt={isStreamingAssistant ? stageStartedAt : null}
+                    retryState={isStreamingAssistant ? retryState : null}
                     preparingToolName={isStreamingAssistant ? preparingToolName : null}
+                    preparingToolTarget={isStreamingAssistant ? preparingToolTarget : null}
+                    preparingToolBytes={isStreamingAssistant ? preparingToolBytes : 0}
+                    thinkingChars={isStreamingAssistant ? thinkingChars : 0}
+                    turnCount={isStreamingAssistant ? turnCount : 0}
+                    activePhysicalModel={isStreamingAssistant ? activePhysicalModel : null}
+                    orchestratorState={isStreamingAssistant ? orchestratorState : null}
                     promoteTimerRole={isStreamingAssistant && !showLiveActivityBar}
                     isLiveTurn={isStreamingAssistant || (busy && start === latestAssistantStart)}
                     steps={steps}

@@ -1,3 +1,5 @@
+import { isOrchestratorModel } from "./orchestrator-core.js";
+import { readOrchestratorConfig, writeOrchestratorConfig } from "./orchestrator-config.js";
 import { SwarmService, dispatchSwarm, type SwarmRequest } from "./swarm-service.js";
 import { readSwarmConfig, writeSwarmConfig } from "./swarm-config.js";
 import { listSwarmAvailableExtensions } from "./swarm-extensions.js";
@@ -40,6 +42,12 @@ import type {
   ProbeProviderRequest,
   ProviderUpsertRequest,
   RenameSessionRequest,
+  RewindPreviewRequest,
+  RewindPreviewResponse,
+  RewindRequest,
+  RewindResponse,
+  RewindUndoRequest,
+  RewindUndoResponse,
   ScheduledTask,
   SystemMetrics,
   WebSearchConfigUpdateRequest,
@@ -56,7 +64,15 @@ import { getMimeType, PathGuard, ServerApiError, toApiError } from "./path-guard
 import { checkPiAvailability } from "./rpc-client.js";
 import { UploadsService } from "./uploads-service.js";
 import { SessionIndex } from "./session-index.js";
-import { readSessionHistory, readSessionImage } from "./session-reader.js";
+import { CheckpointService } from "./checkpoint-service.js";
+import {
+  appendSessionRewind,
+  findUserEntryAfterLeaf,
+  getSessionLeafEntryId,
+  readSessionHistory,
+  readSessionImage,
+  readUserEntryForRewind,
+} from "./session-reader.js";
 import {
   isValidImageBudgetMb,
   readImageBudgetConfig,
@@ -94,7 +110,7 @@ export function buildInteractiveWorkerArgs(extensionPaths?: string | string[]): 
   return args;
 }
 
-const DEFAULT_VERSION = "0.16.0";
+const DEFAULT_VERSION = "0.17.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -592,12 +608,34 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       return null;
     }
   }
+  const checkpointService = new CheckpointService(agentDir);
+  const tryFallbackBindCheckpoint = async (sessionId: string): Promise<void> => {
+    const pending = checkpointService.getPending(sessionId);
+    if (!pending) return;
+    const session = sessionIndex.getSession(sessionId);
+    if (!session?.filePath) return;
+    const entryId = await findUserEntryAfterLeaf(session.filePath, pending.preLeafEntryId);
+    if (entryId && checkpointService.getPending(sessionId)?.id === pending.id) {
+      await checkpointService.bindPendingToEntry(sessionId, entryId).catch(() => undefined);
+    }
+  };
   const onRpcEvent = (payload: {
     sessionId: string;
     seq: number;
     runId: string;
     event: Record<string, unknown>;
   }) => {
+    if (payload.event.type === "entry_appended") {
+      const entry = payload.event.entry as { type?: unknown; id?: unknown; message?: { role?: unknown } } | undefined;
+      if (
+        entry?.type === "message" &&
+        entry.message?.role === "user" &&
+        typeof entry.id === "string" &&
+        entry.id.length > 0
+      ) {
+        void checkpointService.bindPendingToEntry(payload.sessionId, entry.id).catch(() => undefined);
+      }
+    }
     const task = activeTasks.get(payload.sessionId);
     if (task) {
       const m = payload.event.message as { role?: string; stopReason?: string } | undefined;
@@ -606,6 +644,9 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       if (payload.event.type === "agent_settled") finishTask(payload.sessionId);
     }
     if (payload.event.type === "agent_settled" || payload.event.type === "compaction_end") {
+      if (payload.event.type === "agent_settled") {
+        void tryFallbackBindCheckpoint(payload.sessionId);
+      }
       void sessionIndex
         .refreshSession(payload.sessionId)
         .then((session) => {
@@ -818,7 +859,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     command: string,
     payload?: Record<string, unknown>,
     optionsArg?: { lazySpawn?: boolean },
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     try {
       if (optionsArg?.lazySpawn) {
         await ensureWorkerForSession(sessionId);
@@ -854,26 +895,40 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
           },
         });
       }
+      return Boolean(res.success);
     } catch (err) {
       sendCommandResultError(conn, requestId, sessionId, err);
+      return false;
     }
   };
 
   // Wait for prompt preflight (not generation) before steering or queueing another input.
   // Also serialize model changes and their get_state readback. Stop and UI responses bypass this.
-  const commandTails = new Map<string, Promise<void>>();
-  const orderedCommand = async (...args: Parameters<typeof forwardWorkerCommand>) => {
-    const sessionId = args[2];
-    const apply = () => forwardWorkerCommand(...args);
+  const commandTails = new Map<string, Promise<unknown>>();
+  const workspaceTails = new Map<string, Promise<unknown>>();
+  async function runSerializedSessionCommand<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
     const previous = commandTails.get(sessionId);
-    const current = previous ? previous.then(apply, apply) : apply();
+    const current = previous ? previous.then(fn, fn) : fn();
     commandTails.set(sessionId, current);
     try {
-      await current;
+      return await current;
     } finally {
       if (commandTails.get(sessionId) === current) commandTails.delete(sessionId);
     }
-  };
+  }
+  async function runSerializedWorkspace<T>(workspaceKey: string, fn: () => Promise<T>): Promise<T> {
+    const previous = workspaceTails.get(workspaceKey);
+    const current = previous ? previous.then(fn, fn) : fn();
+    workspaceTails.set(workspaceKey, current);
+    try {
+      return await current;
+    } finally {
+      if (workspaceTails.get(workspaceKey) === current) workspaceTails.delete(workspaceKey);
+    }
+  }
+
+  const orderedCommand = (...args: Parameters<typeof forwardWorkerCommand>) =>
+    runSerializedSessionCommand(args[2], () => forwardWorkerCommand(...args));
 
   const handleWsMessage = async (
     conn: WsConnection,
@@ -941,7 +996,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       case "prompt":
       case "steer":
       case "followUp": {
-        await orderedCommand(
+        const args: Parameters<typeof forwardWorkerCommand> = [
           conn,
           msg.requestId,
           msg.sessionId,
@@ -954,7 +1009,30 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
               : {}),
           },
           { lazySpawn: true },
-        );
+        ];
+        if (msg.type !== "prompt") {
+          await orderedCommand(...args);
+          return;
+        }
+        await runSerializedSessionCommand(msg.sessionId, async () => {
+          let pending = null;
+          const targetSession = sessionIndex.getSession(msg.sessionId);
+          if (targetSession?.cwd && targetSession.filePath) {
+            try {
+              const allowedCwd = await pathGuard.assertAllowedWorkspace(targetSession.cwd);
+              const preLeaf = await getSessionLeafEntryId(targetSession.filePath);
+              pending = await checkpointService.captureBeforePrompt(msg.sessionId, allowedCwd, preLeaf);
+            } catch {
+              // 快照失败不阻塞用户发送消息
+            }
+          }
+          let success = false;
+          try {
+            success = await forwardWorkerCommand(...args);
+          } finally {
+            if (!success && pending) await checkpointService.discardPendingById(msg.sessionId, pending.id);
+          }
+        });
         return;
       }
       case "abort": {
@@ -1138,6 +1216,10 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       return;
     }
 
+    if (pathname === "/api/system/orchestrator" && (method === "GET" || method === "POST")) {
+      return sendJson(res, 200, method === "GET" ? readOrchestratorConfig(agentDir)
+        : writeOrchestratorConfig(agentDir, await readJsonBody(req)));
+    }
     if (pathname === "/api/system/swarm" && (method === "GET" || method === "POST")) {
       sendJson(res, 200, method === "GET" ? await readSwarmConfig(agentDir)
         : await writeSwarmConfig(agentDir, await readJsonBody(req)));
@@ -1482,7 +1564,9 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         if (!session) {
           throw new ServerApiError("NOT_FOUND", "会话不存在", 404);
         }
+        await tryFallbackBindCheckpoint(sessionId);
         const history = await readSessionHistory(session.filePath, session.id, { lazyImages: true });
+        history.checkpointEntryIds = await checkpointService.listCheckpointEntryIds(sessionId);
         const swarm = await swarmService.getSnapshot(sessionId);
         if (swarm && (!history.swarm || history.swarm.sessionId !== sessionId ||
           swarm.revision >= history.swarm.revision)) history.swarm = swarm;
@@ -1493,7 +1577,14 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         if (snapshot) {
           if (snapshot.thinkingLevel) history.thinkingLevel = snapshot.thinkingLevel;
           const liveModel = snapshot.model as { id?: string } | null;
-          if (liveModel?.id) history.model = liveModel.id;
+          if (isOrchestratorModel(liveModel)) {
+            history.provider = history.model = "orchestrator";
+            history.orchestratorState = snapshot.orchestratorState ?? history.orchestratorState;
+          } else if (liveModel?.id) {
+            history.model = liveModel.id;
+            history.provider = (liveModel as { provider?: string }).provider ?? history.provider;
+            delete history.orchestratorState;
+          }
           sendHistory(req, res, {
             ...history,
             pendingUiRequests: snapshot.pendingUiRequests,
@@ -1551,8 +1642,201 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         throw new ServerApiError("NOT_FOUND", "会话不存在", 404);
       }
       await swarmService.cleanupSession(sessionId);
+      await checkpointService.cleanupSession(sessionId);
       await uploadsService.deleteSessionUploads(sessionId);
       sendNoContent(res);
+      return;
+    }
+
+    const rewindRouteMatch = /^\/api\/sessions\/([^/]+)\/rewind(?:\/(preview|undo))?$/.exec(pathname);
+    if (rewindRouteMatch && method === "POST") {
+      const sessionId = decodeSegment(rewindRouteMatch[1]!);
+      const subAction = rewindRouteMatch[2];
+      const session = sessionIndex.getSession(sessionId);
+      if (!session?.filePath || !session.cwd) {
+        throw new ServerApiError("NOT_FOUND", "会话不存在", 404);
+      }
+      const cwd = await pathGuard.assertAllowedWorkspace(session.cwd);
+
+      if (subAction === "preview") {
+        const body = await readJsonBody<RewindPreviewRequest & Record<string, unknown>>(req);
+        if (typeof body.entryId !== "string" || !body.entryId.trim()) {
+          throw new ServerApiError("BAD_REQUEST", "缺少回滚目标 entryId", 400);
+        }
+        await tryFallbackBindCheckpoint(sessionId);
+        let target;
+        try {
+          target = await readUserEntryForRewind(session.filePath, body.entryId.trim());
+        } catch (err) {
+          throw new ServerApiError("BAD_REQUEST", err instanceof Error ? err.message : "无效的回滚目标", 400);
+        }
+        const diff = await checkpointService.previewDiff(sessionId, cwd, target.entryId);
+        const payload: RewindPreviewResponse = {
+          sessionId,
+          entryId: target.entryId,
+          previewText: target.text,
+          removedMessageCount: target.removedMessageCount,
+          hasCodeCheckpoint: diff.hasCodeCheckpoint,
+          isGitRepo: diff.isGitRepo,
+          codeFiles: diff.files,
+          truncated: diff.truncated,
+        };
+        sendJson(res, 200, payload);
+        return;
+      }
+
+      if (subAction === "undo") {
+        const body = await readJsonBody<RewindUndoRequest & Record<string, unknown>>(req);
+        if (typeof body.undoToken !== "string" || !body.undoToken.trim()) {
+          throw new ServerApiError("BAD_REQUEST", "缺少撤销令牌", 400);
+        }
+        await runSerializedWorkspace(cwd, () => runSerializedSessionCommand(sessionId, async () => {
+          const undo = checkpointService.getUndoRecord(sessionId, body.undoToken.trim());
+          if (!undo) {
+            throw new ServerApiError("NOT_FOUND", "撤销记录已失效或不存在", 404);
+          }
+          if (undo.restoredCode && req.headers["x-webui-action"] !== "confirm") {
+            throw new ServerApiError("BAD_REQUEST", "请确认恢复代码操作", 400);
+          }
+          const currentLeafId = await getSessionLeafEntryId(session.filePath);
+          if (currentLeafId !== undo.postRewindLeafId) {
+            checkpointService.consumeUndoRecord(sessionId, undo.token);
+            await checkpointService.deleteBackupRef(undo.repoRoot, undo.backupRefName);
+            throw new ServerApiError("CONFLICT", "回滚后会话已有新变化，撤销令牌已失效", 409);
+          }
+          if (undo.restoredCode && undo.postRewindTreeSha) {
+            const currentTreeSha = await checkpointService.captureWorkspaceTreeSha(cwd);
+            if (cwd !== undo.cwd || !currentTreeSha || currentTreeSha !== undo.postRewindTreeSha) {
+              throw new ServerApiError("CONFLICT", "回滚后工作区代码已有新修改，为避免覆盖已拒绝撤销", 409);
+            }
+          }
+          await checkpointService.discardPending(sessionId);
+          if (workerPool.hasWorker(sessionId)) {
+            await workerPool.stopInteractive(sessionId).catch(() => undefined);
+            await workerPool.stopWorker(sessionId, "rewind_undo");
+          }
+          let restoredCode = false;
+          if (undo.restoredCode && undo.repoRoot && undo.backupTreeSha) {
+            await checkpointService.restoreBackupTree(undo.repoRoot, cwd, undo.backupTreeSha);
+            restoredCode = true;
+          }
+          try {
+            await appendSessionRewind(session.filePath, {
+              parentId: undo.previousLeafId,
+              targetEntryId: undo.previousLeafId ?? "",
+              previousLeafId: currentLeafId,
+              restoredCode,
+              checkpointId: null,
+              undoToken: undo.token,
+              preserveTitle: undo.preserveTitle,
+              isUndo: true,
+            });
+          } catch (err) {
+            if (restoredCode && undo.repoRoot && undo.postRewindTreeSha) {
+              await checkpointService.restoreBackupTree(undo.repoRoot, cwd, undo.postRewindTreeSha);
+            }
+            throw err;
+          }
+          checkpointService.consumeUndoRecord(sessionId, undo.token);
+          await checkpointService.deleteBackupRef(undo.repoRoot, undo.backupRefName);
+          const updated = (await sessionIndex.refreshSession(sessionId)) ?? sessionIndex.getSession(sessionId)!;
+          const summary = { ...updated, workerStatus: workerPool.getWorkerStatus(sessionId) };
+          wsHub.broadcastAll({ type: "sessionUpdated", session: summary });
+          sendJson(res, 200, { session: summary, restoredCode } satisfies RewindUndoResponse);
+        }));
+        return;
+      }
+
+      // 执行原地回滚
+      const body = await readJsonBody<RewindRequest & Record<string, unknown>>(req);
+      if (typeof body.entryId !== "string" || !body.entryId.trim()) {
+        throw new ServerApiError("BAD_REQUEST", "缺少回滚目标 entryId", 400);
+      }
+      const mode = body.mode;
+      if (mode !== "conversation_only" && mode !== "conversation_and_code") {
+        throw new ServerApiError("BAD_REQUEST", "无效的回滚模式", 400);
+      }
+      if (mode === "conversation_and_code" && req.headers["x-webui-action"] !== "confirm") {
+        throw new ServerApiError("BAD_REQUEST", "请确认回滚对话与代码操作", 400);
+      }
+      await runSerializedWorkspace(cwd, () => runSerializedSessionCommand(sessionId, async () => {
+        await tryFallbackBindCheckpoint(sessionId);
+        let target;
+        try {
+          target = await readUserEntryForRewind(session.filePath, body.entryId.trim());
+        } catch (err) {
+          throw new ServerApiError("BAD_REQUEST", err instanceof Error ? err.message : "无效的回滚目标", 400);
+        }
+
+        if (workerPool.hasWorker(sessionId)) {
+          await workerPool.stopInteractive(sessionId).catch(() => undefined);
+          await workerPool.stopWorker(sessionId, "rewind");
+        }
+        await checkpointService.discardPending(sessionId);
+        await swarmService.abortAgent(sessionId).catch(() => undefined);
+
+        let restoredCode = false;
+        let checkpointId: string | null = null;
+        let backupInfo = null;
+        if (mode === "conversation_and_code") {
+          try {
+            backupInfo = await checkpointService.restoreCodeForEntry(sessionId, cwd, target.entryId);
+            restoredCode = true;
+            checkpointId = backupInfo.checkpointId;
+          } catch (err) {
+            throw new ServerApiError("BAD_REQUEST", err instanceof Error ? err.message : "代码快照恢复失败", 400);
+          }
+        }
+
+        const undoToken = crypto.randomUUID();
+        try {
+          await appendSessionRewind(session.filePath, {
+            parentId: target.parentId,
+            targetEntryId: target.entryId,
+            previousLeafId: target.previousLeafId,
+            restoredCode,
+            checkpointId,
+            undoToken,
+            preserveTitle: target.preserveTitle,
+          });
+        } catch (err) {
+          if (backupInfo) {
+            await checkpointService.restoreBackupTree(backupInfo.repoRoot, cwd, backupInfo.backupTreeSha);
+            await checkpointService.deleteBackupRef(backupInfo.repoRoot, backupInfo.backupRefName);
+          }
+          throw err;
+        }
+
+        const postRewindLeafId = await getSessionLeafEntryId(session.filePath);
+        await checkpointService.invalidateUndoForSession(sessionId);
+        checkpointService.registerUndoRecord({
+          token: undoToken,
+          postRewindLeafId,
+          postRewindTreeSha: backupInfo?.postRewindTreeSha ?? null,
+          sessionId,
+          previousLeafId: target.previousLeafId,
+          preserveTitle: target.preserveTitle,
+          restoredCode,
+          cwd,
+          repoRoot: backupInfo?.repoRoot ?? null,
+          backupTreeSha: backupInfo?.backupTreeSha ?? null,
+          backupRefName: backupInfo?.backupRefName ?? null,
+          createdAt: new Date().toISOString(),
+        });
+
+        const updated = (await sessionIndex.refreshSession(sessionId)) ?? sessionIndex.getSession(sessionId)!;
+        const summary = { ...updated, workerStatus: workerPool.getWorkerStatus(sessionId) };
+        wsHub.broadcastAll({ type: "sessionUpdated", session: summary });
+
+        sendJson(res, 200, {
+          session: summary,
+          restoredText: target.text,
+          restoredImages: target.images,
+          restoredCode,
+          undoToken,
+          checkpointId,
+        } satisfies RewindResponse);
+      }));
       return;
     }
 

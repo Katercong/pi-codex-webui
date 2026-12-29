@@ -6,8 +6,11 @@ import { resolveImageSrc } from "../components/chat/AgentImageCard";
 import { imageSources, extractLiveToolImages, extractLocalImageAssets } from "../components/chat/imagePaths";
 import { parseUploadedFilesFromMessage } from "../components/composer/uploadedFiles";
 import {
+  ORCHESTRATOR_MODEL_ID,
+  ORCHESTRATOR_PROVIDER_ID,
   extractPlanSnapshotFromToolResult,
   extractSwarmSnapshotFromToolResult,
+  parseOrchestratorRuntimeState,
   parseSwarmSessionSnapshot,
   parseTaskPlanSnapshot,
 } from "@shared/index";
@@ -37,8 +40,14 @@ import type {
   ImageAttachment,
   MaskedProviderConfig,
   MemoryTier,
+  OrchestratorConfig,
+  OrchestratorConfigUpdateRequest,
+  OrchestratorRuntimeState,
   PanelDescriptor,
   RetryNotice,
+  RewindMode,
+  RewindPreviewResponse,
+  RewindResponse,
   ScheduledTask,
   ServerWsMessage,
   SessionSummary,
@@ -67,13 +76,16 @@ export type RunStage =
   | "connecting"
   | "starting"
   | "waiting"
+  | "submitting_tools"
+  | "model_connected"
   | "thinking"
   | "tool_preparing"
   | "tools"
   | "retrying"
   | "answering"
   | "stopping"
-  | "compacting";
+  | "compacting"
+  | "waiting_ui";
 
 export interface ToastItem {
   id: string;
@@ -249,8 +261,14 @@ export interface AppState {
   streamingStatus: WorkerStatus | null;
   runStage: RunStage | null;
   runStartedAt: number | null;
+  stageStartedAt: number | null;
   retryState: RetryNotice | null;
   preparingToolName: string | null;
+  preparingToolTarget: string | null;
+  preparingToolBytes: number;
+  thinkingChars: number;
+  turnCount: number;
+  activePhysicalModel: string | null;
   compactionReason: "manual" | "threshold" | "overflow" | null;
   sessionContextUsage: ContextUsage | null;
   compactionConfig: CompactionConfigResponse | null;
@@ -258,9 +276,18 @@ export interface AppState {
   recentError: string | null;
   activeThinkingLevel: string | null;
   activeModelId: string | null;
+  orchestratorConfig: OrchestratorConfig;
+  orchestratorState: OrchestratorRuntimeState | null;
   sessionLatestPlan: TaskPlanSnapshot | null;
   sessionSwarm: SwarmSessionSnapshot | null;
   abortSwarmAgent: (agentId: string) => Promise<void>;
+  checkpointEntryIds: string[];
+  rewindModalState: { open: boolean; entryId: string | null };
+  openRewindModal: (entryId?: string | null) => void;
+  closeRewindModal: () => void;
+  previewRewind: (sessionId: string, entryId: string) => Promise<RewindPreviewResponse>;
+  executeRewind: (sessionId: string, entryId: string, mode: RewindMode) => Promise<RewindResponse>;
+  undoRewind: (sessionId: string, undoToken: string) => Promise<void>;
 
   widgets: Record<string, WidgetPayload>;
   statusItems: Record<string, string>;
@@ -288,6 +315,8 @@ export interface AppState {
   compactContext: (customInstructions?: string) => Promise<void>;
   updateCompactionConfig: (patch: CompactionConfigUpdateRequest) => Promise<CompactionConfigResponse>;
   updatePermissionMode: (mode: AgentPermissionMode) => Promise<void>;
+  updateOrchestratorConfig: (patch: OrchestratorConfigUpdateRequest) => Promise<OrchestratorConfig>;
+  selectOrchestrator: () => Promise<void>;
   setModel: (providerId: string, modelId: string) => Promise<void>;
   setThinkingLevel: (level: ThinkingLevel) => Promise<void>;
 
@@ -365,6 +394,7 @@ export type ChatActionsState = Pick<
   | "toggleProcess"
   | "openToolUiPanel"
   | "abortSwarmAgent"
+  | "openRewindModal"
 > & { activeCwd: string | null; isBusy: boolean };
 const ChatActionsContext = createContext<ChatActionsState | null>(null);
 export function useChatActions() {
@@ -563,8 +593,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [streamingStatus, setStreamingStatus] = useState<WorkerStatus | null>(null);
   const [runStage, setRunStage] = useState<RunStage | null>(null);
   const [runStartedAt, setRunStartedAt] = useState<number | null>(null);
+  const [stageStartedAt, setStageStartedAt] = useState<number | null>(null);
   const [retryState, setRetryState] = useState<RetryNotice | null>(null);
   const [preparingToolName, setPreparingToolName] = useState<string | null>(null);
+  const [preparingToolTarget, setPreparingToolTarget] = useState<string | null>(null);
+  const [preparingToolBytes, setPreparingToolBytes] = useState<number>(0);
+  const [thinkingChars, setThinkingChars] = useState<number>(0);
+  const [turnCount, setTurnCount] = useState<number>(0);
+  const [activePhysicalModel, setActivePhysicalModel] = useState<string | null>(null);
   const [compactionReason, setCompactionReason] = useState<"manual" | "threshold" | "overflow" | null>(null);
   const [sessionContextUsage, setSessionContextUsage] = useState<ContextUsage | null>(null);
   const [compactionConfig, setCompactionConfig] = useState<CompactionConfigResponse | null>(null);
@@ -572,15 +608,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [recentError, setRecentError] = useState<string | null>(null);
   const [activeThinkingLevel, setActiveThinkingLevel] = useState<string | null>("medium");
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
+  const [orchestratorConfig, setOrchestratorConfig] = useState<OrchestratorConfig>({
+    planner: null,
+    executor: null,
+  });
+  const [orchestratorState, setOrchestratorState] = useState<OrchestratorRuntimeState | null>(null);
   const [sessionLatestPlan, setSessionLatestPlan] = useState<TaskPlanSnapshot | null>(null);
   const livePlanEpochRef = useRef(0);
   const [sessionSwarm, setSessionSwarm] = useState<SwarmSessionSnapshot | null>(null);
   const liveSwarmEpochRef = useRef(0);
+  const [checkpointEntryIds, setCheckpointEntryIds] = useState<string[]>([]);
+  const [rewindModalState, setRewindModalState] = useState<{ open: boolean; entryId: string | null }>({
+    open: false,
+    entryId: null,
+  });
 
   const runStageBySessionRef = useRef(new Map<string, RunStage>());
   const runStartBySessionRef = useRef(new Map<string, number>());
+  const stageStartBySessionRef = useRef(new Map<string, number>());
   const retryBySessionRef = useRef(new Map<string, RetryNotice>());
   const preparingToolBySessionRef = useRef(new Map<string, string>());
+  const preparingToolTargetBySessionRef = useRef(new Map<string, string>());
+  const preparingToolBytesBySessionRef = useRef(new Map<string, number>());
+  const preparingToolPublishedBytesRef = useRef(new Map<string, number>());
+  const thinkingCharsBySessionRef = useRef(new Map<string, number>());
+  const thinkingPublishedCharsRef = useRef(new Map<string, number>());
+  const turnCountBySessionRef = useRef(new Map<string, number>());
+  const activePhysicalModelBySessionRef = useRef(new Map<string, string>());
   const compactionReasonBySessionRef = useRef(new Map<string, "manual" | "threshold" | "overflow">());
 
   const setSessionRetry = useCallback((sessionId: string, next: RetryNotice | null) => {
@@ -589,10 +643,71 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (activeSessionRef.current?.id === sessionId) setRetryState(next);
   }, []);
 
-  const setSessionPreparingTool = useCallback((sessionId: string, toolName: string | null) => {
-    if (toolName) preparingToolBySessionRef.current.set(sessionId, toolName);
-    else preparingToolBySessionRef.current.delete(sessionId);
-    if (activeSessionRef.current?.id === sessionId) setPreparingToolName(toolName);
+  const setSessionPreparingTool = useCallback(
+    (sessionId: string, toolName: string | null, toolTarget?: string | null, bytes?: number) => {
+      if (toolName) preparingToolBySessionRef.current.set(sessionId, toolName);
+      else {
+        preparingToolBySessionRef.current.delete(sessionId);
+        preparingToolTargetBySessionRef.current.delete(sessionId);
+        preparingToolBytesBySessionRef.current.delete(sessionId);
+        preparingToolPublishedBytesRef.current.delete(sessionId);
+      }
+      if (toolTarget !== undefined) {
+        if (toolTarget) preparingToolTargetBySessionRef.current.set(sessionId, toolTarget);
+        else preparingToolTargetBySessionRef.current.delete(sessionId);
+      }
+      if (bytes !== undefined) {
+        preparingToolBytesBySessionRef.current.set(sessionId, bytes);
+        preparingToolPublishedBytesRef.current.set(sessionId, bytes);
+      }
+      if (activeSessionRef.current?.id === sessionId) {
+        setPreparingToolName(toolName);
+        if (toolName === null) {
+          setPreparingToolTarget(null);
+          setPreparingToolBytes(0);
+        } else {
+          if (toolTarget !== undefined) setPreparingToolTarget(toolTarget ?? null);
+          if (bytes !== undefined) setPreparingToolBytes(bytes);
+        }
+      }
+    },
+    [],
+  );
+
+  const bumpSessionPreparingBytes = useCallback((sessionId: string, deltaBytes: number, toolTarget?: string | null) => {
+    const next = (preparingToolBytesBySessionRef.current.get(sessionId) ?? 0) + deltaBytes;
+    preparingToolBytesBySessionRef.current.set(sessionId, next);
+    let targetChanged = false;
+    if (toolTarget && preparingToolTargetBySessionRef.current.get(sessionId) !== toolTarget) {
+      preparingToolTargetBySessionRef.current.set(sessionId, toolTarget);
+      targetChanged = true;
+    }
+    const published = preparingToolPublishedBytesRef.current.get(sessionId) ?? 0;
+    if (activeSessionRef.current?.id === sessionId && (targetChanged || next - published >= 256 || (published === 0 && next >= 512))) {
+      preparingToolPublishedBytesRef.current.set(sessionId, next);
+      if (targetChanged && toolTarget) setPreparingToolTarget(toolTarget);
+      setPreparingToolBytes(next);
+    }
+  }, []);
+
+  const setSessionThinkingChars = useCallback((sessionId: string, next: number, force = false) => {
+    thinkingCharsBySessionRef.current.set(sessionId, next);
+    const published = thinkingPublishedCharsRef.current.get(sessionId) ?? 0;
+    if (activeSessionRef.current?.id === sessionId && (force || next === 0 || next - published >= 80)) {
+      thinkingPublishedCharsRef.current.set(sessionId, next);
+      setThinkingChars(next);
+    }
+  }, []);
+
+  const setSessionTurnCount = useCallback((sessionId: string, next: number) => {
+    turnCountBySessionRef.current.set(sessionId, next);
+    if (activeSessionRef.current?.id === sessionId) setTurnCount(next);
+  }, []);
+
+  const setSessionActivePhysicalModel = useCallback((sessionId: string, next: string | null) => {
+    if (next) activePhysicalModelBySessionRef.current.set(sessionId, next);
+    else activePhysicalModelBySessionRef.current.delete(sessionId);
+    if (activeSessionRef.current?.id === sessionId) setActivePhysicalModel(next);
   }, []);
 
   const setSessionCompactionReason = useCallback(
@@ -605,33 +720,54 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const setSessionRun = useCallback((sessionId: string, stage: RunStage, ensureStart = true) => {
+    const prevStage = runStageBySessionRef.current.get(sessionId);
     if (
-      stage === runStageBySessionRef.current.get(sessionId) &&
+      stage === prevStage &&
       activeSessionRef.current?.id === sessionId &&
-      runStartBySessionRef.current.has(sessionId)
+      runStartBySessionRef.current.has(sessionId) &&
+      stageStartBySessionRef.current.has(sessionId)
     ) return;
     runStageBySessionRef.current.set(sessionId, stage);
+    const nowPerf = performance.now();
+    if (stage !== prevStage || !stageStartBySessionRef.current.has(sessionId)) {
+      stageStartBySessionRef.current.set(sessionId, nowPerf);
+    }
     if (ensureStart && !runStartBySessionRef.current.has(sessionId)) {
-      runStartBySessionRef.current.set(sessionId, performance.now());
+      runStartBySessionRef.current.set(sessionId, nowPerf);
     }
     if (activeSessionRef.current?.id === sessionId) {
       setRunStage(stage);
       const started = runStartBySessionRef.current.get(sessionId) ?? null;
       if (started !== null) setRunStartedAt(started);
+      setStageStartedAt(stageStartBySessionRef.current.get(sessionId) ?? null);
     }
   }, []);
 
   const clearSessionRun = useCallback((sessionId: string) => {
     runStageBySessionRef.current.delete(sessionId);
     runStartBySessionRef.current.delete(sessionId);
+    stageStartBySessionRef.current.delete(sessionId);
     retryBySessionRef.current.delete(sessionId);
     preparingToolBySessionRef.current.delete(sessionId);
+    preparingToolTargetBySessionRef.current.delete(sessionId);
+    preparingToolBytesBySessionRef.current.delete(sessionId);
+    preparingToolPublishedBytesRef.current.delete(sessionId);
+    thinkingCharsBySessionRef.current.delete(sessionId);
+    thinkingPublishedCharsRef.current.delete(sessionId);
+    turnCountBySessionRef.current.delete(sessionId);
+    activePhysicalModelBySessionRef.current.delete(sessionId);
     compactionReasonBySessionRef.current.delete(sessionId);
     if (activeSessionRef.current?.id === sessionId) {
       setRunStage(null);
       setRunStartedAt(null);
+      setStageStartedAt(null);
       setRetryState(null);
       setPreparingToolName(null);
+      setPreparingToolTarget(null);
+      setPreparingToolBytes(0);
+      setThinkingChars(0);
+      setTurnCount(0);
+      setActivePhysicalModel(null);
       setCompactionReason(null);
     }
   }, []);
@@ -736,6 +872,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         void instance.listSchedules().then((items) => { if (!cancelled) setScheduleItems(items); }).catch(() => {});
         void instance.getCompactionConfig().then((cfg) => { if (!cancelled) setCompactionConfig(cfg); }).catch(() => {});
         void instance.getPermissionConfig().then((st) => { if (!cancelled) setPermissionMode(st.mode); }).catch(() => {});
+        void instance.getOrchestratorConfig().then((cfg) => { if (!cancelled) setOrchestratorConfig(cfg); }).catch(() => {});
         const [nextSessions, nextWorkspaces] = await Promise.all([sessions, workspaces]);
         if (cancelled) return;
         const last = recall("active");
@@ -869,6 +1006,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
         if (h.thinkingLevel && !latestLevel.current.has(id)) setActiveThinkingLevel(h.thinkingLevel);
         if (h.model) setActiveModelId(h.model);
+        setOrchestratorState(parseOrchestratorRuntimeState(h.orchestratorState) ?? null);
         setSessionContextUsage((prev) => {
           const next = h.contextUsage ?? null;
           if (next && typeof next.tokens === "number" && Number.isFinite(next.tokens) && next.tokens > 0) {
@@ -899,6 +1037,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (prev && historySwarm.revision < prev.revision) return prev;
           return historySwarm;
         });
+        setCheckpointEntryIds(Array.isArray(h.checkpointEntryIds) ? h.checkpointEntryIds : []);
         setPendingUi(normalizeClientUiRequests((h as typeof h & { pendingUiRequests?: unknown }).pendingUiRequests));
       } catch {
         if (activeSessionRef.current?.id === id) pushToast("历史加载失败，可重新连接", "err");
@@ -943,6 +1082,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setSessionLatestPlan(null);
     liveSwarmEpochRef.current = 0;
     setSessionSwarm(null);
+    setCheckpointEntryIds([]);
+    setRewindModalState({ open: false, entryId: null });
     if (activeSessionId) remember("active", activeSessionId);
     previousId.current = activeSessionId;
     const draft = activeSessionId ? drafts.current.get(activeSessionId) : null;
@@ -950,6 +1091,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setComposerAttachments(draft?.files ?? []);
     setActiveThinkingLevel(activeSessionRef.current?.lastThinkingLevel ?? "medium");
     setActiveModelId(activeSessionRef.current?.lastModel ?? null);
+    setOrchestratorState(null);
     setSessionContextUsage(null);
     setStreamingStatus(activeSessionRef.current?.workerStatus ?? null);
     if (activeSessionId) {
@@ -957,14 +1099,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const savedStart = runStartBySessionRef.current.get(activeSessionId) ?? null;
       setRunStage(savedStage);
       setRunStartedAt(savedStart);
+      setStageStartedAt(stageStartBySessionRef.current.get(activeSessionId) ?? null);
       setRetryState(retryBySessionRef.current.get(activeSessionId) ?? null);
       setPreparingToolName(preparingToolBySessionRef.current.get(activeSessionId) ?? null);
+      setPreparingToolTarget(preparingToolTargetBySessionRef.current.get(activeSessionId) ?? null);
+      setPreparingToolBytes(preparingToolBytesBySessionRef.current.get(activeSessionId) ?? 0);
+      setThinkingChars(thinkingCharsBySessionRef.current.get(activeSessionId) ?? 0);
+      setTurnCount(turnCountBySessionRef.current.get(activeSessionId) ?? 0);
+      setActivePhysicalModel(activePhysicalModelBySessionRef.current.get(activeSessionId) ?? null);
       setCompactionReason(compactionReasonBySessionRef.current.get(activeSessionId) ?? null);
     } else {
       setRunStage(null);
       setRunStartedAt(null);
+      setStageStartedAt(null);
       setRetryState(null);
       setPreparingToolName(null);
+      setPreparingToolTarget(null);
+      setPreparingToolBytes(0);
+      setThinkingChars(0);
+      setTurnCount(0);
+      setActivePhysicalModel(null);
       setCompactionReason(null);
     }
     if (!transport || !activeSessionId) return;
@@ -1124,7 +1278,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (change && message.success && message.sessionId === activeSessionId) {
           if (change.model) {
             setActiveModelId(change.model);
-            pushToast("已切换模型");
+            if (change.model !== ORCHESTRATOR_MODEL_ID) {
+              setOrchestratorState(null);
+            }
+            pushToast(change.model === ORCHESTRATOR_MODEL_ID ? "已启用 Orchestrator 编排" : "已切换模型");
           }
           const respUsage = (message.data as { contextUsage?: ContextUsage | null } | undefined)?.contextUsage;
           if (respUsage && typeof respUsage.tokens === "number" && Number.isFinite(respUsage.tokens) && respUsage.tokens > 0) {
@@ -1237,6 +1394,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const hasPendingPrompt = Array.from(pending.current.values()).some(
           (item) => item.sessionId === message.sessionId && item.bubble.delivery === "pending",
         );
+        const live = message.liveActivity;
+        if (live) {
+          if (live.toolName) {
+            setSessionPreparingTool(
+              message.sessionId,
+              live.toolName,
+              live.toolTarget ?? null,
+              live.toolArgBytes ?? 0,
+            );
+          } else {
+            setSessionPreparingTool(message.sessionId, null);
+          }
+          if (typeof live.thinkingChars === "number") {
+            setSessionThinkingChars(message.sessionId, live.thinkingChars, true);
+          }
+          if (typeof live.turnCount === "number") {
+            setSessionTurnCount(message.sessionId, live.turnCount);
+          }
+          if (live.activeModel !== undefined) {
+            setSessionActivePhysicalModel(message.sessionId, live.activeModel ?? null);
+          }
+        }
         if (message.isStreaming) {
           const tools = Object.values(message.activeTools)
             .filter(
@@ -1251,6 +1430,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
               return normalizedPlan ? { ...tool, planSnapshot: normalizedPlan } : tool;
             });
           const hasRunningTool = tools.some((t) => t.status === "running");
+          const fallbackStage: RunStage =
+            live?.stage ??
+            (message.retryState
+              ? "retrying"
+              : hasRunningTool
+                ? "tools"
+                : "waiting");
           if (message.partialAssistant) {
             const partial = message.partialAssistant as {
               text?: string;
@@ -1263,32 +1449,39 @@ export function AppProvider({ children }: { children: ReactNode }) {
             reply.tools = tools;
             reply.phase = hasRunningTool
               ? "tools"
-              : reply.text
-                ? "answering"
-                : reply.thinking
-                  ? "thinking"
-                  : "thinking";
+              : fallbackStage === "tool_preparing" || fallbackStage === "submitting_tools"
+                ? "tools"
+                : reply.text
+                  ? "answering"
+                  : reply.thinking
+                    ? "thinking"
+                    : "thinking";
             setMessagesState((ms) => [...ms.filter((m) => m.role !== "assistant" || !m.isStreaming), reply]);
             setSessionRun(
               message.sessionId,
-              message.retryState
-                ? "retrying"
-                : hasRunningTool
-                  ? "tools"
-                  : reply.text
-                    ? "answering"
-                    : reply.thinking
-                      ? "thinking"
-                      : "waiting",
+              live?.stage ??
+                (message.retryState
+                  ? "retrying"
+                  : hasRunningTool
+                    ? "tools"
+                    : reply.text
+                      ? "answering"
+                      : reply.thinking
+                        ? "thinking"
+                        : "waiting"),
               true,
             );
           } else {
             setMessagesState((ms) => ms.filter((m) => m.role !== "assistant" || !m.isStreaming));
-            setSessionRun(
-              message.sessionId,
-              message.retryState ? "retrying" : hasRunningTool ? "tools" : "waiting",
-              true,
-            );
+            setSessionRun(message.sessionId, fallbackStage, true);
+          }
+          if (live?.stageStartedAt) {
+            const parsedTs = Date.parse(live.stageStartedAt);
+            if (Number.isFinite(parsedTs)) {
+              const approxPerf = Math.max(0, performance.now() - Math.max(0, Date.now() - parsedTs));
+              stageStartBySessionRef.current.set(message.sessionId, approxPerf);
+              setStageStartedAt(approxPerf);
+            }
           }
         } else if (!hasPendingPrompt) {
           setMessagesState((ms) =>
@@ -1302,6 +1495,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         if (message.model && typeof message.model === "object" && "id" in message.model)
           setActiveModelId(String(message.model.id));
+        if (message.orchestratorState !== undefined) {
+          setOrchestratorState(parseOrchestratorRuntimeState(message.orchestratorState) ?? null);
+        }
         if (message.contextUsage) {
           const snapUsage = message.contextUsage;
           setSessionContextUsage((prev) => {
@@ -1327,6 +1523,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (message.type === "rpcEvent") {
         if (message.sessionId !== activeSessionId) return;
         const event = message.event as Record<string, unknown>;
+        if (event.type === "entry_appended") {
+          const entry = event.entry as { type?: unknown; customType?: unknown; data?: { provider?: unknown; modelId?: unknown; state?: unknown } } | undefined;
+          if (
+            entry?.type === "custom" &&
+            entry.customType === "pi.virtual-model-state" &&
+            entry.data?.provider === ORCHESTRATOR_PROVIDER_ID &&
+            entry.data?.modelId === ORCHESTRATOR_MODEL_ID
+          ) {
+            const parsed = parseOrchestratorRuntimeState(entry.data.state);
+            if (parsed) {
+              setOrchestratorState(parsed);
+              if (parsed.activeModelId) {
+                setSessionActivePhysicalModel(message.sessionId, parsed.activeModelId);
+              }
+            }
+          }
+          return;
+        }
         if (event.type === "compaction_start") {
           const reason =
             event.reason === "manual" || event.reason === "threshold" || event.reason === "overflow"
@@ -1395,9 +1609,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
           return;
         }
         if (event.type === "agent_start") {
+          setSessionTurnCount(message.sessionId, 0);
+          setSessionThinkingChars(message.sessionId, 0, true);
+          setSessionPreparingTool(message.sessionId, null);
           const cur = runStageBySessionRef.current.get(message.sessionId);
           if (!cur || cur === "connecting" || cur === "starting") {
             setSessionRun(message.sessionId, "waiting", true);
+          }
+          return;
+        }
+        if (event.type === "turn_start") {
+          const nextTurn = (turnCountBySessionRef.current.get(message.sessionId) ?? 0) + 1;
+          setSessionTurnCount(message.sessionId, nextTurn);
+          const cur = runStageBySessionRef.current.get(message.sessionId);
+          if (cur !== "retrying" && cur !== "compacting" && cur !== "tools" && cur !== "submitting_tools") {
+            setSessionRun(message.sessionId, nextTurn > 1 ? "submitting_tools" : "waiting", true);
           }
           return;
         }
@@ -1420,8 +1646,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
             liveRevealIdsRef.current.add(reply.id);
             reply.model = m.model ?? null;
             reply.provider = m.provider ?? null;
+            setSessionActivePhysicalModel(message.sessionId, m.model ?? null);
+            setSessionThinkingChars(message.sessionId, 0, true);
+            setSessionPreparingTool(message.sessionId, null);
             setMessagesState((ms) => [...ms, reply]);
-            setSessionRun(message.sessionId, "waiting", true);
+            setSessionRun(message.sessionId, "model_connected", true);
           }
           if (m?.role === "user") {
             const text =
@@ -1505,7 +1734,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         if (event.type === "extension_ui_resolved" && typeof event.id === "string") {
           const resolvedId = event.id;
-          setPendingUi((prev) => prev.filter((item) => item.id !== resolvedId));
+          setPendingUi((prev) => {
+            const next = prev.filter((item) => item.id !== resolvedId);
+            if (next.length === 0 && runStageBySessionRef.current.get(message.sessionId) === "waiting_ui") {
+              setSessionRun(message.sessionId, "waiting", true);
+            }
+            return next;
+          });
           return;
         }
         if (event.type === "extension_ui_request") {
@@ -1548,6 +1783,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
               setPendingUi((prev) =>
                 prev.some((item) => item.id === incoming.id) ? prev : [...prev, incoming],
               );
+              setSessionRun(message.sessionId, "waiting_ui", true);
               return;
             }
           }
@@ -1563,6 +1799,44 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const targetId = typeof event.messageId === "string" ? event.messageId : null;
           const field = update.field ?? update.type;
           const delta = typeof update.delta === "string" ? update.delta : "";
+          const contentIndex = typeof update.contentIndex === "number" ? update.contentIndex : 0;
+          const extractPreview = () => {
+            const toolCallObj =
+              update.toolCall && typeof update.toolCall === "object" && !Array.isArray(update.toolCall)
+                ? (update.toolCall as Record<string, unknown>)
+                : null;
+            const partialObj =
+              update.partial && typeof update.partial === "object" && !Array.isArray(update.partial)
+                ? (update.partial as Record<string, unknown>)
+                : null;
+            const contentArr = Array.isArray(partialObj?.content) ? partialObj.content : null;
+            const blockObj =
+              contentArr && contentArr[contentIndex] && typeof contentArr[contentIndex] === "object"
+                ? (contentArr[contentIndex] as Record<string, unknown>)
+                : null;
+            const name =
+              (typeof update.toolName === "string" && update.toolName.trim() ? update.toolName.trim() : null) ??
+              (typeof toolCallObj?.name === "string" && toolCallObj.name.trim() ? toolCallObj.name.trim() : null) ??
+              (typeof blockObj?.name === "string" && blockObj.name.trim() ? blockObj.name.trim() : null);
+            const argsObj =
+              (toolCallObj?.arguments && typeof toolCallObj.arguments === "object"
+                ? (toolCallObj.arguments as Record<string, unknown>)
+                : null) ??
+              (blockObj?.arguments && typeof blockObj.arguments === "object"
+                ? (blockObj.arguments as Record<string, unknown>)
+                : null);
+            let target: string | null = null;
+            if (argsObj) {
+              for (const key of ["path", "file", "filePath", "filename", "command", "query", "pattern", "url"]) {
+                const val = argsObj[key];
+                if (typeof val === "string" && val.trim()) {
+                  target = val.trim().slice(0, 120);
+                  break;
+                }
+              }
+            }
+            return { name, target };
+          };
           if (field === "text_end") {
             flush();
             const content = update.content;
@@ -1577,21 +1851,73 @@ export function AppProvider({ children }: { children: ReactNode }) {
             setSessionRun(message.sessionId, "answering");
             return;
           }
-          if (!delta && field !== "toolcall_start") return;
-          if (field !== "text_delta" && field !== "thinking_delta" && field !== "toolcall_start") return;
-          if (field === "toolcall_start") {
-            const name = typeof update.toolName === "string" ? update.toolName : null;
-            setSessionPreparingTool(message.sessionId, name);
-            setSessionRetry(message.sessionId, null);
-            setSessionRun(message.sessionId, "tool_preparing", true);
-          } else {
+          if (field === "thinking_start") {
+            flush();
             setSessionPreparingTool(message.sessionId, null);
             setSessionRetry(message.sessionId, null);
+            setSessionRun(message.sessionId, "thinking", true);
+            return;
+          }
+          if (field === "text_start") {
+            flush();
+            setSessionPreparingTool(message.sessionId, null);
+            setSessionRetry(message.sessionId, null);
+            setSessionRun(message.sessionId, "answering", true);
+            return;
+          }
+          if (field === "toolcall_start") {
+            flush();
+            const preview = extractPreview();
+            setSessionPreparingTool(message.sessionId, preview.name ?? "tool", preview.target, 0);
+            setSessionRetry(message.sessionId, null);
+            setSessionRun(message.sessionId, "tool_preparing", true);
+            if (pendingDelta && (pendingDelta.field !== field || pendingDelta.targetId !== targetId)) flush();
+            pendingDelta = { field, targetId, delta: "" };
+            flush();
+            return;
+          }
+          if (field === "toolcall_delta") {
+            const preview = extractPreview();
+            const curName = preparingToolBySessionRef.current.get(message.sessionId) ?? preview.name ?? "tool";
+            if (!preparingToolBySessionRef.current.has(message.sessionId) || (preview.name && curName === "tool")) {
+              setSessionPreparingTool(message.sessionId, preview.name ?? curName, preview.target);
+            }
+            const approxBytes = delta ? new TextEncoder().encode(delta).length : 0;
+            bumpSessionPreparingBytes(message.sessionId, approxBytes, preview.target);
+            setSessionRetry(message.sessionId, null);
+            setSessionRun(message.sessionId, "tool_preparing", true);
+            return;
+          }
+          if (field === "toolcall_end") {
+            const preview = extractPreview();
+            if (preview.name || preview.target) {
+              setSessionPreparingTool(
+                message.sessionId,
+                preview.name ?? preparingToolBySessionRef.current.get(message.sessionId) ?? "tool",
+                preview.target ?? preparingToolTargetBySessionRef.current.get(message.sessionId) ?? null,
+              );
+            }
+            return;
+          }
+          if (field === "thinking_end") {
+            const content = typeof update.content === "string" ? update.content : "";
+            if (content) setSessionThinkingChars(message.sessionId, content.length, true);
+            return;
+          }
+          if (!delta) return;
+          if (field !== "text_delta" && field !== "thinking_delta") return;
+          setSessionPreparingTool(message.sessionId, null);
+          setSessionRetry(message.sessionId, null);
+          if (field === "thinking_delta") {
+            setSessionThinkingChars(
+              message.sessionId,
+              (thinkingCharsBySessionRef.current.get(message.sessionId) ?? 0) + delta.length,
+            );
           }
           if (pendingDelta && (pendingDelta.field !== field || pendingDelta.targetId !== targetId)) flush();
           if (pendingDelta) pendingDelta.delta += delta;
           else pendingDelta = { field, targetId, delta };
-          if (document.hidden || field === "toolcall_start") flush();
+          if (document.hidden) flush();
           else if (!frame) frame = requestAnimationFrame(flush);
           return;
         }
@@ -1758,7 +2084,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             const stillRunning = latest.some((m) =>
               m.role === "assistant" && m.tools.some((t) => t.status === "running"),
             );
-            if (!stillRunning) setSessionRun(message.sessionId, "waiting");
+            if (!stillRunning) setSessionRun(message.sessionId, "submitting_tools");
           }
           return;
         }
@@ -2246,6 +2572,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [transport, pushToast],
   );
 
+  const updateOrchestratorConfig = useCallback(
+    async (patch: OrchestratorConfigUpdateRequest) => {
+      if (!transport) throw new Error("连接未就绪");
+      const next = await transport.setOrchestratorConfig(patch);
+      setOrchestratorConfig(next);
+      pushToast("已保存编排配置", "ok");
+      return next;
+    },
+    [transport, pushToast],
+  );
+
   const setModel = useCallback(
     async (providerId: string, modelId: string) => {
       if (!transport || !activeSession) return;
@@ -2261,6 +2598,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [transport, activeSession, pushToast],
   );
+
+  const selectOrchestrator = useCallback(async () => {
+    if (!orchestratorConfig.planner || !orchestratorConfig.executor) {
+      pushToast("请先配置主模与底模", "warn");
+      return;
+    }
+    await setModel(ORCHESTRATOR_PROVIDER_ID, ORCHESTRATOR_MODEL_ID);
+  }, [orchestratorConfig, setModel, pushToast]);
 
   const setThinkingLevel = useCallback(
     async (level: ThinkingLevel) => {
@@ -2550,6 +2895,116 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [pushToast],
   );
 
+  const openRewindModal = useCallback((entryId: string | null = null) => {
+    setRewindModalState({ open: true, entryId });
+  }, []);
+
+  const closeRewindModal = useCallback(() => {
+    setRewindModalState({ open: false, entryId: null });
+  }, []);
+
+  const previewRewind = useCallback(
+    async (sessionId: string, entryId: string) => {
+      if (!transport) throw new Error("连接未就绪");
+      return await transport.previewRewind(sessionId, entryId);
+    },
+    [transport],
+  );
+
+  const undoRewind = useCallback(
+    async (sessionId: string, undoToken: string) => {
+      if (!transport) return;
+      try {
+        const res = await transport.undoRewind(sessionId, undoToken);
+        setSessions((prev) => prev.map((s) => (s.id === res.session.id ? res.session : s)));
+        if (activeSessionRef.current?.id === sessionId) {
+          await refreshActiveHistory(sessionId);
+          if (res.session.cwd) void refreshGit(res.session.cwd);
+        }
+        pushToast(res.restoredCode ? "已撤销回滚，对话与代码已恢复" : "已撤销回滚，对话已恢复");
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "撤销回滚失败", "err");
+      }
+    },
+    [transport, refreshActiveHistory, refreshGit, pushToast],
+  );
+
+  const executeRewind = useCallback(
+    async (sessionId: string, entryId: string, mode: RewindMode) => {
+      if (!transport) throw new Error("连接未就绪");
+      const res = await transport.rewindSession(sessionId, entryId, mode);
+      clearSessionRun(sessionId);
+      setStreamingStatus("idle");
+      setSessions((prev) => prev.map((s) => (s.id === res.session.id ? res.session : s)));
+      if (activeSessionRef.current?.id === sessionId) {
+        await refreshActiveHistory(sessionId);
+        if (res.session.cwd) void refreshGit(res.session.cwd);
+        const { files, bodyText } = parseUploadedFilesFromMessage(res.restoredText);
+        setComposerText(bodyText);
+        const restoredAtts: PendingAttachment[] = [];
+        files.forEach((f, idx) => {
+          const isImg = f.mimeType.startsWith("image/");
+          const uploaded: UploadedFileItem = {
+            id: f.uploadId,
+            sessionId: f.sessionId,
+            name: f.name,
+            path: f.path,
+            sizeBytes: 0,
+            mimeType: f.mimeType,
+            createdAt: new Date().toISOString(),
+          };
+          if (isImg) {
+            const matchedImg = res.restoredImages[idx];
+            restoredAtts.push({
+              id: `rewind-img-${f.uploadId}-${idx}`,
+              kind: "image",
+              name: f.name,
+              sizeBytes: 0,
+              attachment: matchedImg ?? {
+                type: "image",
+                mimeType: f.mimeType,
+                data: transport.rawUploadUrl(f.sessionId, f.uploadId),
+              },
+              uploaded,
+              uploadStatus: "ready",
+              uploadProgress: 100,
+            });
+          } else {
+            restoredAtts.push({
+              id: `rewind-file-${f.uploadId}-${idx}`,
+              kind: "file",
+              name: f.name,
+              sizeBytes: 0,
+              mimeType: f.mimeType,
+              status: "ready",
+              progress: 100,
+              uploaded,
+            });
+          }
+        });
+        if (restoredAtts.length === 0 && res.restoredImages.length > 0) {
+          res.restoredImages.forEach((img, idx) => {
+            restoredAtts.push({
+              id: `rewind-raw-${Date.now()}-${idx}`,
+              kind: "image",
+              name: `附件图片 ${idx + 1}`,
+              sizeBytes: 0,
+              attachment: img,
+            });
+          });
+        }
+        setComposerAttachments(restoredAtts);
+      }
+      pushToast(
+        res.restoredCode ? "已回滚对话与代码，原内容已填回输入框" : "已回滚对话，原内容已填回输入框",
+        "warn",
+        () => void undoRewind(sessionId, res.undoToken),
+      );
+      return res;
+    },
+    [transport, clearSessionRun, refreshActiveHistory, refreshGit, pushToast, undoRewind],
+  );
+
   const abortSwarmAgent = useCallback(
     async (agentId: string) => {
       const sid = activeSessionRef.current?.id;
@@ -2647,6 +3102,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         toggleProcess,
         openToolUiPanel,
         abortSwarmAgent,
+        openRewindModal,
         activeCwd,
         isBusy,
       },
@@ -2665,6 +3121,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleProcess,
       openToolUiPanel,
       abortSwarmAgent,
+      openRewindModal,
       activeCwd,
       isBusy,
     ],
@@ -2722,8 +3179,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       streamingStatus,
       runStage,
       runStartedAt,
+      stageStartedAt,
       retryState,
       preparingToolName,
+      preparingToolTarget,
+      preparingToolBytes,
+      thinkingChars,
+      turnCount,
+      activePhysicalModel,
       compactionReason,
       sessionContextUsage,
       compactionConfig,
@@ -2731,9 +3194,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       recentError,
       activeThinkingLevel,
       activeModelId,
+      orchestratorConfig,
+      orchestratorState,
       sessionLatestPlan,
       sessionSwarm,
       abortSwarmAgent,
+      checkpointEntryIds,
+      rewindModalState,
+      openRewindModal,
+      closeRewindModal,
+      previewRewind,
+      executeRewind,
+      undoRewind,
 
       widgets,
       statusItems,
@@ -2751,6 +3223,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       compactContext,
       updateCompactionConfig,
       updatePermissionMode,
+      updateOrchestratorConfig,
+      selectOrchestrator,
       setModel,
       setThinkingLevel,
 
@@ -2838,8 +3312,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       streamingStatus,
       runStage,
       runStartedAt,
+      stageStartedAt,
       retryState,
       preparingToolName,
+      preparingToolTarget,
+      preparingToolBytes,
+      thinkingChars,
+      turnCount,
+      activePhysicalModel,
       compactionReason,
       sessionContextUsage,
       compactionConfig,
@@ -2847,9 +3327,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       recentError,
       activeThinkingLevel,
       activeModelId,
+      orchestratorConfig,
+      orchestratorState,
       sessionLatestPlan,
       sessionSwarm,
       abortSwarmAgent,
+      checkpointEntryIds,
+      rewindModalState,
+      openRewindModal,
+      closeRewindModal,
+      previewRewind,
+      executeRewind,
+      undoRewind,
       widgets,
       statusItems,
       composerText,
@@ -2864,6 +3353,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       compactContext,
       updateCompactionConfig,
       updatePermissionMode,
+      updateOrchestratorConfig,
+      selectOrchestrator,
       setModel,
       setThinkingLevel,
       changes,

@@ -13,6 +13,7 @@ import {
   NewSessionModal,
   PluginsModal,
   ReconnectBanner,
+  RewindModal,
   SchedulesModal,
   SwarmSettingsModal,
   ToastContainer,
@@ -219,6 +220,7 @@ function Workbench() {
       <WebUiUpdateModal open={webUiUpdateOpen} onClose={() => setWebUiUpdateOpen(false)} />
       <ExtensionUiModal open={extUiOpen} request={activeExtUiRequest} onClose={closeExtUi} />
       <WorkerLimitModal open={workerLimitOpen} onClose={() => setWorkerLimitOpen(false)} />
+      <RewindModal />
       <Lightbox />
       <ToastContainer />
     </>

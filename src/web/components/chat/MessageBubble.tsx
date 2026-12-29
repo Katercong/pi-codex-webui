@@ -7,6 +7,8 @@ import type {
   ChatMessage,
   GeneratedImageAsset,
   ImageAttachment,
+  OrchestratorRuntimeState,
+  RetryNotice,
   TaskPlanSnapshot,
   UserMessage,
 } from "@shared/index";
@@ -17,7 +19,7 @@ import { parseUploadedFilesFromMessage } from "../composer/uploadedFiles";
 import { getFileBadge } from "../composer/uploadedFiles";
 import { ActionMenu } from "../ui/ActionMenu";
 import { copyText } from "./MarkdownRenderer";
-import { IconCopy, IconFork } from "../ui/Icons";
+import { IconCopy, IconFork, IconRotateCcw } from "../ui/Icons";
 import { useVerifiedAutoAssets } from "./useVerifiedAssets";
 import { AgentImageCard } from "./AgentImageCard";
 import { extractLocalImageAssets, imageSources, withImagePreviewWidth } from "./imagePaths";
@@ -39,7 +41,15 @@ export interface MessageBubbleProps {
   failedPrompt?: UserMessage | null;
   runStage?: RunStage | null;
   runStartedAt?: number | null;
+  stageStartedAt?: number | null;
+  retryState?: RetryNotice | null;
   preparingToolName?: string | null;
+  preparingToolTarget?: string | null;
+  preparingToolBytes?: number;
+  thinkingChars?: number;
+  turnCount?: number;
+  activePhysicalModel?: string | null;
+  orchestratorState?: OrchestratorRuntimeState | null;
   promoteTimerRole?: boolean;
   isLiveTurn?: boolean;
   turn?: number;
@@ -95,10 +105,12 @@ function ImageGalleryGrid({
 function MessageActions({
   message,
   onFork,
+  onRewind,
   retry,
 }: {
   message: UserMessage | AssistantMessage;
   onFork: () => void;
+  onRewind?: () => void;
   retry?: () => void;
 }) {
   const { pushToast, isBusy } = useChatActions();
@@ -115,6 +127,12 @@ function MessageActions({
         >
           <IconCopy />
           复制全文
+        </button>
+      )}
+      {onRewind && message.role === "user" && (
+        <button onClick={onRewind}>
+          <IconRotateCcw />
+          回滚到此处
         </button>
       )}
       <button disabled={busy} onClick={onFork}>
@@ -168,6 +186,7 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
     selectUploadFile,
     openSessionLightbox,
     forkSessionAt,
+    openRewindModal,
     transport,
   } = useChatActions();
 
@@ -257,6 +276,11 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
     void forkSessionAt(message.entryId);
   }, [forkSessionAt, message.entryId]);
 
+  const handleRewind = useCallback(() => {
+    if (!message.entryId) return;
+    openRewindModal(message.entryId);
+  }, [openRewindModal, message.entryId]);
+
   return (
     <article data-message-id={message.entryId ?? message.id} className="msg-row is-user">
       <div className="user-msg-wrap">
@@ -317,7 +341,7 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
           )}
         </div>
 
-        <MessageActions message={message} onFork={handleFork} />
+        <MessageActions message={message} onFork={handleFork} onRewind={handleRewind} />
       </div>
     </article>
   );
@@ -341,7 +365,15 @@ function bubbleEqual(a: MessageBubbleProps, b: MessageBubbleProps) {
     a.failedPrompt === b.failedPrompt &&
     a.runStage === b.runStage &&
     a.runStartedAt === b.runStartedAt &&
+    a.stageStartedAt === b.stageStartedAt &&
+    a.retryState === b.retryState &&
     a.preparingToolName === b.preparingToolName &&
+    a.preparingToolTarget === b.preparingToolTarget &&
+    a.preparingToolBytes === b.preparingToolBytes &&
+    a.thinkingChars === b.thinkingChars &&
+    a.turnCount === b.turnCount &&
+    a.activePhysicalModel === b.activePhysicalModel &&
+    a.orchestratorState === b.orchestratorState &&
     a.promoteTimerRole === b.promoteTimerRole &&
     a.isLiveTurn === b.isLiveTurn
   );
@@ -357,7 +389,15 @@ const AssistantBubble = memo(function AssistantBubble({
   failedPrompt,
   runStage,
   runStartedAt,
+  stageStartedAt,
+  retryState,
   preparingToolName,
+  preparingToolTarget,
+  preparingToolBytes,
+  thinkingChars,
+  turnCount,
+  activePhysicalModel,
+  orchestratorState,
   promoteTimerRole,
   isLiveTurn,
   plans,
@@ -547,7 +587,15 @@ const AssistantBubble = memo(function AssistantBubble({
           userToggled={processUserToggled}
           runStage={runStage}
           runStartedAt={runStartedAt}
+          stageStartedAt={stageStartedAt}
+          retryState={retryState}
           preparingToolName={preparingToolName}
+          preparingToolTarget={preparingToolTarget}
+          preparingToolBytes={preparingToolBytes}
+          thinkingChars={thinkingChars}
+          turnCount={turnCount}
+          activePhysicalModel={activePhysicalModel}
+          orchestratorState={orchestratorState}
           promoteTimerRole={promoteTimerRole}
           verifiedStageAssets={verifiedStageAssets}
           preamble={false}
@@ -604,6 +652,11 @@ const AssistantBubble = memo(function AssistantBubble({
         {showFooter && (
           <div className="assistant-foot">
             <div className="assistant-meta tnum">
+              {message.orchestratorRole && (
+                <span className={`orch-role-badge is-${message.orchestratorRole}`}>
+                  {message.orchestratorRole === "planner" ? "主模" : "底模"}
+                </span>
+              )}
               {message.model && <span className="mono">{message.model}</span>}
               {tokenLabel && <span>{tokenLabel}</span>}
               {durLabel && <span>{durLabel}</span>}
@@ -638,7 +691,15 @@ export const MessageBubble = memo(function MessageBubble({
   failedPrompt,
   runStage,
   runStartedAt,
+  stageStartedAt,
+  retryState,
   preparingToolName,
+  preparingToolTarget,
+  preparingToolBytes,
+  thinkingChars,
+  turnCount,
+  activePhysicalModel,
+  orchestratorState,
   promoteTimerRole,
   isLiveTurn,
   turn,
@@ -684,7 +745,15 @@ export const MessageBubble = memo(function MessageBubble({
       failedPrompt={failedPrompt}
       runStage={runStage}
       runStartedAt={runStartedAt}
+      stageStartedAt={stageStartedAt}
+      retryState={retryState}
       preparingToolName={preparingToolName}
+      preparingToolTarget={preparingToolTarget}
+      preparingToolBytes={preparingToolBytes}
+      thinkingChars={thinkingChars}
+      turnCount={turnCount}
+      activePhysicalModel={activePhysicalModel}
+      orchestratorState={orchestratorState}
       promoteTimerRole={promoteTimerRole}
       isLiveTurn={isLiveTurn}
       steps={steps}

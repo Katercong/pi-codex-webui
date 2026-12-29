@@ -1,3 +1,4 @@
+import type { OrchestratorRuntimeState, OrchestratorRole } from "./orchestrator.js";
 /**
  * 会话契约：Workspace / Session / 消息 / 工具执行 / 扩展 UI / 定时任务类型。
  * 字段统一 camelCase，与 SPEC.md §8.2 逐字对齐。
@@ -115,6 +116,7 @@ export interface UserMessage {
 
 /** Agent 消息：思考 + 工具过程 + 结论 + 代码块 + 生成图片。 */
 export interface AssistantMessage {
+  orchestratorRole?: OrchestratorRole | null;
   failed?: boolean;
   id: string;
   role: "assistant";
@@ -169,6 +171,7 @@ export interface QueuedPromptItem {
 
 /** `GET /api/sessions/:id/history` 返回（SPEC §8.3）。 */
 export interface SessionHistoryResponse {
+  orchestratorState?: OrchestratorRuntimeState | null;
   sessionId: string;
   cwd: string;
   title: string;
@@ -183,6 +186,7 @@ export interface SessionHistoryResponse {
   updatedAt: string;
   latestPlan?: TaskPlanSnapshot | null;
   swarm?: SwarmSessionSnapshot | null;
+  checkpointEntryIds?: string[];
 }
 
 /** Extension UI 阻塞弹窗方法（SPEC §4.4）。 */

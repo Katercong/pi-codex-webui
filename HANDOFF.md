@@ -1,4 +1,4 @@
-# v0.16.0 开发交接
+# v0.17.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,12 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **实时状态细化、对话/代码无损回滚与 Orchestrator 编排模式（v0.17.0）**：
+  - **实时运行态细化（`protocol.ts`、`worker-pool.ts`、`stageModel.ts`、`ProcessPanel.tsx`、`RunStatusRow.tsx`、`ChatPane.tsx`、`MessageBubble.tsx`）**：新增 `LiveActivityStage` / `LiveActivitySnapshot` 与 `ThreadSnapshot.liveActivity`，细化 `submitting_tools`、`model_connected`、`thinking`（字符数）、`tool_preparing`（参数字节与目标预览）、`tools`、`retrying`、`waiting_ui` 等阶段；移除硬编码「等待模型响应…」，空初始 `model_connected` 不挂载空面板，全局 `[role="timer"]` 严格唯一。
+  - **对话记录与 Git 工作区无损回滚（`checkpoint-service.ts`、`session-reader.ts`、`server.ts`、`RewindModal.tsx`、`Composer.tsx`、`MessageBubble.tsx`）**：支持消息菜单与 `/rewind` 触发预览（`POST /api/sessions/:id/rewind/preview`）、原地无损 JSONL 回滚（追加 `custom` 节点并保留标题，回填原文本/图片/上传卡片）、非破坏性 Git 快照恢复（`X-Webui-Action: confirm`）与一键撤销（`POST /api/sessions/:id/rewind/undo`）；经 Codex CLI 互审加固：限定子目录采集范围、预检与失败自动补偿回退、`git checkout-index` 保留 LFS/CRLF 与可执行位、回滚后叶节点/树哈希防过期撤销（`409 CONFLICT`）、`prompt` 快照采集纳入会话命令串行 FIFO 队列。
+  - **Orchestrator 双模型编排模式（`shared/orchestrator.ts`、`orchestrator-config.ts`、`orchestrator-core.ts`、`webui-tools-extension.ts`、`ModelThinkingPopover.tsx`、`Composer.tsx`）**：复用原生 `pi.registerVirtualModel` 注册 `orchestrator/orchestrator`，支持独立配置主模/底模及思考档位（`<agentDir>/webui-orchestrator.json`，`0o600` 原子写），自动通过 `exit_plan_mode`/`hand_back_to_planner` 在规划、执行、复核阶段切换，`plan`/`review` 强制只读护栏，联动 Swarm `parentModel` 解析并兼容 `pi-gemini-purge`；界面展示编排胶囊、阶段/模型前缀及完成消息主/底模徽标。
+  - **文档与测试**：同步更新 `SPEC.md`、`README.md`，新增 `test/rewind-and-checkpoints.test.ts`、`test/orchestrator.test.ts`、`test/browser-rewind.mjs`、`test/browser-orchestrator.mjs`。
 
 - **上下文归零修复、原生压缩浮层与全局四档分级权限（v0.16.0）**：
   - **上下文用量与模型切换修复（`session-reader.ts`、`worker-pool.ts`、`AppProvider.tsx`、`Composer.tsx`）**：忽略 `error`/`aborted`/`0 Token` 回合覆写；压缩记录缺 `tokensAfter` 时按摘要与保留消息估算剩余 Token 并标 `estimated: true`；切模型保留有效用量并按新模型 `contextWindow` 即时重算百分比，实时同步 `contextUsage`。

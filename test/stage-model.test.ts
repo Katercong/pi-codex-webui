@@ -6,6 +6,7 @@ import {
   classifyTool,
   classifyToolName,
   describeLiveActivity,
+  describeProcessHeaderStatus,
   formatRetryReason,
   hasTurnInlineLiveIndicator,
   shouldShowLiveActivityBar,
@@ -657,5 +658,102 @@ describe("stageModel", () => {
     assert.deepEqual(resC.get(1)?.snapshot.agents.map((a) => a.id), ["settled-1", "bg-1"]);
     assert.equal(resC.get(1)?.defaultOpen, false);
     assert.equal(resC.has(3), false);
+  });
+
+  it("formats fine-grained states and prevents tools.length from masking thinking in process header", () => {
+    const submitting = describeLiveActivity({
+      connectionState: "connected",
+      runStage: "submitting_tools",
+      streamingStatus: "running",
+      retryState: null,
+      preparingToolName: null,
+      compactionReason: null,
+      runningTools: [],
+      turnCount: 3,
+    });
+    assert.equal(submitting.label, "回传工具结果，准备下一轮…");
+    assert.equal(submitting.detail, "第 3 步");
+
+    const submittingLate = describeLiveActivity({
+      connectionState: "connected",
+      runStage: "submitting_tools",
+      streamingStatus: "running",
+      retryState: null,
+      preparingToolName: null,
+      compactionReason: null,
+      runningTools: [],
+      stageElapsedMs: 16_000,
+    });
+    assert.equal(submittingLate.label, "等待模型分析工具结果…");
+
+    const connected = describeLiveActivity({
+      connectionState: "connected",
+      runStage: "model_connected",
+      streamingStatus: "running",
+      retryState: null,
+      preparingToolName: null,
+      compactionReason: null,
+      runningTools: [],
+      stageElapsedMs: 13_000,
+    });
+    assert.equal(connected.label, "模型深度推理中，等待首包…");
+
+    const connectedVeryLate = describeLiveActivity({
+      connectionState: "connected",
+      runStage: "model_connected",
+      streamingStatus: "running",
+      retryState: null,
+      preparingToolName: null,
+      compactionReason: null,
+      runningTools: [],
+      stageElapsedMs: 36_000,
+    });
+    assert.equal(connectedVeryLate.label, "模型持续思考中，请稍候…");
+
+    const preparingBytes = describeLiveActivity({
+      connectionState: "connected",
+      runStage: "tool_preparing",
+      streamingStatus: "running",
+      retryState: null,
+      preparingToolName: "write",
+      preparingToolTarget: "src/server/demo.ts",
+      preparingToolBytes: 2048,
+      compactionReason: null,
+      runningTools: [],
+    });
+    assert.equal(preparingBytes.label, "正在生成工具参数");
+    assert.equal(preparingBytes.target, "server/demo.ts");
+    assert.equal(preparingBytes.detail, "写入文件 · 已生成 2.0 KB");
+
+    const headerThinkingAfterTools = describeProcessHeaderStatus({
+      aborted: false,
+      processRunning: true,
+      runStage: "thinking",
+      retryState: null,
+      activeTool: null,
+      preparingToolName: null,
+      thinkingChars: 1200,
+      hasThinking: true,
+      hasTools: true,
+      turnSummaryLabel: "已调用 2 次工具",
+    });
+    assert.equal(headerThinkingAfterTools.label, "深度思考中…");
+    assert.equal(headerThinkingAfterTools.detail, "约 1.2k 字");
+
+    const headerThinkingBuffering = describeProcessHeaderStatus({
+      aborted: false,
+      processRunning: true,
+      runStage: "thinking",
+      retryState: null,
+      activeTool: null,
+      preparingToolName: null,
+      thinkingChars: 0,
+      stageElapsedMs: 6000,
+      hasThinking: false,
+      hasTools: true,
+      turnSummaryLabel: "已调用 1 次工具",
+    });
+    assert.equal(headerThinkingBuffering.label, "深度思考中…");
+    assert.equal(headerThinkingBuffering.detail, "缓冲中");
   });
 });

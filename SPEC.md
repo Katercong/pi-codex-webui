@@ -770,3 +770,27 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
 - **前端入口（`CompactPopover.tsx`、`PermissionPopover.tsx`、`Composer.tsx`）**：
   - 上下文圆环点击打开 `CompactPopover`（取代原生 `window.confirm`），展示当前用量（含估算标签）、上次压缩对比、本次压缩侧重点输入与原生自动压缩设置。
   - 圆环旁新增精简权限胶囊打开 `PermissionPopover`，一键切换 4 档权限（零原生 `<select>`，移动 390px 零溢出）。
+
+### 实时状态细化、无损回滚检查点与 Orchestrator 编排模式（v0.17.0）
+
+- **实时运行态细化（`src/shared/protocol.ts`、`worker-pool.ts`、`stageModel.ts`）**：
+  - `LiveActivityStage`：`"connecting" | "starting" | "waiting" | "submitting_tools" | "model_connected" | "thinking" | "tool_preparing" | "tools" | "retrying" | "answering" | "compacting" | "waiting_ui" | "stopping"`。
+  - `LiveActivitySnapshot`：`{ stage, stageStartedAt, toolName?, toolTarget?, toolArgBytes?, turnCount?, thinkingChars?, activeModel?, activeProvider? }`；随 `ThreadSnapshot.liveActivity` 下发。
+  - `WorkerPool` 在 `agent_start`、`turn_start`、`message_start`、`message_update`（含思考与工具参数流式字节统计）、`tool_execution_start/end`、`auto_retry_*`、`summarization_retry_scheduled`、`compaction_*`、`extension_ui_request` 与 `agent_settled` 实时更新阶段快照；前端过程面板与底部活动条保持全局唯一 `[role="timer"]`，空初始 `model_connected` 不挂载空面板。
+- **对话记录与 Git 工作区无损回滚（`src/shared/protocol.ts`、`session.ts`、`checkpoint-service.ts`、`session-reader.ts`、`server.ts`）**：
+  - `SessionHistoryResponse` 新增可选 `checkpointEntryIds?: string[]`（存在代码快照的用户消息 `entryId` 列表）。
+  - `RewindMode`: `"conversation_only" | "conversation_and_code"`；`RewindDiffFile`: `{ path: string; status: "M" | "A" | "D" }`。
+  - `RewindPreviewRequest`: `{ entryId: string }`；`RewindPreviewResponse`: `{ sessionId, entryId, previewText, removedMessageCount, hasCodeCheckpoint, isGitRepo, codeFiles, truncated }`。
+  - `RewindRequest`: `{ entryId: string; mode: RewindMode }`；`RewindResponse`: `{ session, restoredText, restoredImages, restoredCode, undoToken, checkpointId }`。
+  - `RewindUndoRequest`: `{ undoToken: string }`；`RewindUndoResponse`: `{ session, restoredCode }`。
+  - REST 端点：
+    - `POST /api/sessions/:id/rewind/preview`：预览指定用户消息将移除的消息数量与工作区文件差异（相对于非破坏性 Git 快照对象）。
+    - `POST /api/sessions/:id/rewind`：原地无损回滚（向 JSONL 追加 `custom` 节点 `parentId` 指向目标节点父节点，不删改历史行并保留自定义标题；`mode` 非法返回 `400`；`conversation_and_code` 须携带 `X-Webui-Action: confirm`）。执行前停止当前 Worker 与 Swarm 子代理、清理待绑定检查点并串行于会话命令队列。
+    - `POST /api/sessions/:id/rewind/undo`：使用内存 `undoToken` 撤销最近一次回滚（重启后失效；若 `restoredCode` 为真须携带 `X-Webui-Action: confirm`）。校验回滚后会话叶节点（`postRewindLeafId`）与工作区树哈希（`postRewindTreeSha`），若回滚后已有新消息或新代码修改则返回 `409 CONFLICT`，拒绝覆盖新工作。
+  - `CheckpointService` 安全语义：使用独立临时 `GIT_INDEX_FILE` 将快照钉在 `refs/pi-webui-checkpoints/<sessionId>/<id>`（绝不触碰用户 `.git/index`、`HEAD`、`branch` 或 `git stash`）；子目录工作区采集严格限定在 `workspaceRoot` 范围，不采集兄弟目录；恢复前执行符号链接逃逸、文件/目录冲突与写权限预检；恢复采用 `git checkout-index` 保留 LFS/CRLF 与可执行位语义，失败时自动基于备份树补偿回退。
+  - `prompt` 检查点采集严格在会话 `commandTails` 串行队列内按到达顺序执行，内部维护有界 FIFO 队列（最多 5 条），发送失败按 `id` 精确丢弃对应待绑定快照。
+- **Orchestrator 双模型编排模式（`src/shared/orchestrator.ts`、`orchestrator-config.ts`、`orchestrator-core.ts`、`webui-tools-extension.ts`、`server.ts`）**：
+  - 常量与类型：`ORCHESTRATOR_PROVIDER_ID = "orchestrator"`、`ORCHESTRATOR_MODEL_ID = "orchestrator"`、`ORCHESTRATOR_MODEL_REF = "orchestrator/orchestrator"`；`OrchestratorPhase = "plan" | "execute" | "review"`；`OrchestratorRole = "planner" | "executor"`；`OrchestratorRoleModel = { provider, modelId, thinkingLevel }`；`OrchestratorConfig = { planner: OrchestratorRoleModel | null; executor: OrchestratorRoleModel | null }`；`OrchestratorConfigUpdateRequest = Partial<OrchestratorConfig>`；`OrchestratorRuntimeState = { phase, activeRole, activeProvider, activeModelId, handoffCount }`。
+  - 扩展字段：`SessionHistoryResponse.orchestratorState?: OrchestratorRuntimeState | null`、`AssistantMessage.orchestratorRole?: OrchestratorRole`、`ThreadSnapshot.orchestratorState?: OrchestratorRuntimeState | null`。
+  - 持久化与接口：配置写入 `<agentDir>/webui-orchestrator.json`（`0o600` 原子写，损坏文件拒写，禁止自引用 `"orchestrator"`，按 `ino:mtimeMs:size:ctimeMs` 缓存）。`GET /api/system/orchestrator` 返回当前配置，`POST /api/system/orchestrator` 校验并更新配置。
+  - 虚拟模型与自动移交：通过原生 `pi.registerVirtualModel` 注册 `orchestrator/orchestrator`（`direct` 路由底模、`retry` 沿用失败模型、`user`/`continuation` 按分支派生 `plan`/`execute`/`review` 阶段自动切换主模/底模）；注册 `exit_plan_mode` 与 `hand_back_to_planner`（`defaultActive: false`，按模型与阶段通过 `setActiveTools` 启停）；`plan`/`review` 阶段复用 `evaluateToolCallPermission({ mode: "read_only" })` 强制只读护栏（限制 `swarm` 仅允许只读操作并拦截 `send` 与非 `diff` 的 `worktree`）；启用编排模式时 `swarm` 的 `parentModel` 解析为当前配置的底模，同时完整保留 `PI_WEBUI_*` 环境变量与 `allowedExtensions` 兼容语义。

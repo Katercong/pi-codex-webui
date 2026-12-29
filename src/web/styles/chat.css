@@ -408,6 +408,34 @@
   color: var(--ink-3);
 }
 
+.process-detail {
+  font-size: var(--text-num);
+  color: var(--ink-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.orch-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: var(--text-micro);
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.orch-role-badge.is-planner {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.orch-role-badge.is-executor {
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  border: 1px solid var(--line-soft);
+}
+
 .process-timer {
   margin-left: 2px;
 }

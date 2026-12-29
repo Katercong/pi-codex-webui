@@ -1702,3 +1702,209 @@
     transition: none;
   }
 }
+
+/* ============================== Orchestrator 编排档位 ============================== */
+
+.mt-orch-card-wrap {
+  padding: 6px 8px 4px;
+}
+
+.mt-orch-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.mt-orch-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.mt-orch-card-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mt-orch-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-small);
+  font-weight: 600;
+  color: var(--ink-1);
+}
+
+.mt-orch-card-sub {
+  font-size: var(--text-micro);
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mt-orch-config-btn {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  color: var(--ink-2);
+  font-size: var(--text-micro);
+  cursor: pointer;
+}
+
+.mt-orch-config-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--ink-1);
+}
+
+.mt-orch-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  min-width: 248px;
+}
+
+.mt-orch-pair-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-small);
+}
+
+.mt-orch-role-tag {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: var(--text-micro);
+  font-weight: 500;
+}
+
+.mt-orch-role-tag.is-exec {
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  border: 1px solid var(--line-soft);
+}
+
+.mt-orch-pair-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-1);
+}
+
+.mt-orch-pair-level {
+  flex-shrink: 0;
+  font-size: var(--text-micro);
+  color: var(--ink-3);
+}
+
+.mt-orch-summary-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.mt-orch-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 12px 12px;
+}
+
+.mt-orch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mt-orch-field-label {
+  font-size: var(--text-micro);
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.mt-orch-select-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--ink-1);
+  font-size: var(--text-small);
+  cursor: pointer;
+}
+
+.mt-orch-select-btn:hover {
+  border-color: var(--line-strong);
+}
+
+.mt-orch-select-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mt-orch-level-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.mt-orch-level-chip {
+  padding: 5px 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  color: var(--ink-2);
+  font-size: var(--text-micro);
+  cursor: pointer;
+}
+
+.mt-orch-level-chip.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+
+.mt-orch-level-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.mt-orch-error {
+  font-size: var(--text-micro);
+  color: var(--status-error);
+}
+
+.mt-orch-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}

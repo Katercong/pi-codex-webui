@@ -311,7 +311,7 @@ try {
       await page.reload();
       await page.locator(".composer-perm-trigger").waitFor();
       assert.equal(await page.locator(".composer-perm-trigger").getAttribute("data-mode"), "guardrail");
-      assert.match(await page.locator(".composer-ctx-trigger").innerText(), /60%/);
+      await page.locator(".composer-ctx-trigger", { hasText: /60%/ }).waitFor();
 
       assert.deepEqual(sentWs, []);
       assert.deepEqual(errors, []);

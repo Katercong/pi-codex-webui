@@ -11,7 +11,7 @@ import { imageSources, withImagePreviewWidth } from "./imagePaths";
 import {
   buildTurnStages,
   classifyTool,
-  classifyToolName,
+  describeProcessHeaderStatus,
   formatStageDuration,
   getToolTarget,
   summarizeTurnProcess,
@@ -19,6 +19,7 @@ import {
 } from "./stageModel";
 import { stepsEqual } from "../../state/messageReconcile";
 import { processKeyFor, useChatActions, type LightboxImage, type RunStage } from "../../state/AppProvider";
+import type { OrchestratorRuntimeState, RetryNotice } from "@shared/index";
 import { IconAborted, IconCheck, IconChevronRight, IconProcessChevron } from "../ui/Icons";
 
 export interface ProcessPanelProps {
@@ -31,7 +32,15 @@ export interface ProcessPanelProps {
   userToggled?: boolean;
   runStage?: RunStage | null;
   runStartedAt?: number | null;
+  stageStartedAt?: number | null;
+  retryState?: RetryNotice | null;
   preparingToolName?: string | null;
+  preparingToolTarget?: string | null;
+  preparingToolBytes?: number;
+  thinkingChars?: number;
+  turnCount?: number;
+  activePhysicalModel?: string | null;
+  orchestratorState?: OrchestratorRuntimeState | null;
   promoteTimerRole?: boolean;
   verifiedStageAssets?: GeneratedImageAsset[];
   onOpenDiff?: (path: string) => void;
@@ -153,7 +162,15 @@ function panelEqual(a: ProcessPanelProps, b: ProcessPanelProps) {
     a.userToggled !== b.userToggled ||
     a.runStage !== b.runStage ||
     a.runStartedAt !== b.runStartedAt ||
+    a.stageStartedAt !== b.stageStartedAt ||
+    a.retryState !== b.retryState ||
     a.preparingToolName !== b.preparingToolName ||
+    a.preparingToolTarget !== b.preparingToolTarget ||
+    a.preparingToolBytes !== b.preparingToolBytes ||
+    a.thinkingChars !== b.thinkingChars ||
+    a.turnCount !== b.turnCount ||
+    a.activePhysicalModel !== b.activePhysicalModel ||
+    a.orchestratorState !== b.orchestratorState ||
     a.promoteTimerRole !== b.promoteTimerRole ||
     a.verifiedStageAssets !== b.verifiedStageAssets
   )
@@ -187,7 +204,15 @@ export const ProcessPanel = memo(function ProcessPanel({
   userToggled = false,
   runStage = null,
   runStartedAt = null,
+  stageStartedAt = null,
+  retryState = null,
   preparingToolName = null,
+  preparingToolTarget = null,
+  preparingToolBytes = 0,
+  thinkingChars = 0,
+  turnCount = 0,
+  activePhysicalModel = null,
+  orchestratorState = null,
   promoteTimerRole = false,
   verifiedStageAssets = [],
   turn,
@@ -197,6 +222,7 @@ export const ProcessPanel = memo(function ProcessPanel({
   const { toggleProcess, openToolUiPanel, openSessionLightbox } = useChatActions();
   const [openTools, setOpenTools] = useState<Record<string, boolean>>({});
   const [openStages, setOpenStages] = useState<Record<string, boolean>>({});
+  const [stageNow, setStageNow] = useState(() => performance.now());
   const key = processKeyFor(sessionId, turn === undefined ? message.id : "turn-" + turn);
 
   const parts = useMemo(() => [...steps, message], [steps, message]);
@@ -204,8 +230,6 @@ export const ProcessPanel = memo(function ProcessPanel({
   const hasThinking = parts.some((part) => part.thinking.length > 0);
   const hasPreamble = Boolean(preamble && message.text.length > 0);
   const active = tools.find((tool) => tool.status === "running");
-  const activeCls = active ? classifyTool(active) : null;
-  const activeTarget = active ? getToolTarget(active) : "";
   const aborted = message.phase === "aborted" || tools.some((tool) => tool.status === "aborted");
   const errors = tools.filter((tool) => tool.isError || tool.status === "error").length;
   const processRunning =
@@ -214,7 +238,27 @@ export const ProcessPanel = memo(function ProcessPanel({
     (hasPreamble ||
       Boolean(active) ||
       (hasThinking && message.phase === "thinking") ||
-      (tools.length > 0 && message.phase === "tools"));
+      (tools.length > 0 && message.phase === "tools") ||
+      (tools.length > 0 &&
+        (runStage === "thinking" ||
+          runStage === "model_connected" ||
+          runStage === "submitting_tools" ||
+          runStage === "retrying")) ||
+      runStage === "tool_preparing");
+
+  const trackSilentTick =
+    processRunning &&
+    !active &&
+    (runStage === "model_connected" ||
+      runStage === "submitting_tools" ||
+      runStage === "waiting" ||
+      (runStage === "thinking" && thinkingChars === 0));
+  useEffect(() => {
+    if (!trackSilentTick) return;
+    setStageNow(performance.now());
+    const id = window.setInterval(() => setStageNow(performance.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [trackSilentTick, stageStartedAt]);
 
   const stageAssetByPath = useMemo(() => {
     const map = new Map<string, GeneratedImageAsset>();
@@ -255,32 +299,29 @@ export const ProcessPanel = memo(function ProcessPanel({
   const completed = tools.filter((tool) => tool.status !== "running").length;
   const progressText = processRunning && tools.length ? `${completed}/${tools.length}` : "";
   const turnSummary = summarizeTurnProcess(stages);
-  const showActiveTarget =
-    processRunning &&
-    runStage !== "stopping" &&
-    ((Boolean(active) && Boolean(activeTarget)) ||
-      (!active && runStage === "tool_preparing" && Boolean(preparingToolName)));
-  const activeDisplayTarget = active
-    ? activeTarget
-    : preparingToolName
-      ? classifyToolName(preparingToolName)
-      : "";
-
-  const statusText = aborted
-    ? "过程已中止"
-    : processRunning && runStage === "stopping"
-      ? "正在停止…"
-      : activeCls
-        ? activeCls.activeLabel
-        : processRunning && runStage === "tool_preparing"
-          ? "准备调用工具"
-          : processRunning
-            ? tools.length
-              ? "等待模型响应…"
-              : hasThinking
-                ? "思考中…"
-                : "等待模型响应…"
-            : turnSummary.label;
+  const stageElapsedMs = stageStartedAt !== null ? Math.max(0, stageNow - stageStartedAt) : 0;
+  const headerInfo = describeProcessHeaderStatus({
+    aborted,
+    processRunning,
+    runStage,
+    retryState,
+    activeTool: active ?? null,
+    preparingToolName,
+    preparingToolTarget,
+    preparingToolBytes,
+    thinkingChars,
+    stageElapsedMs,
+    turnCount,
+    hasThinking,
+    hasTools: tools.length > 0,
+    turnSummaryLabel: turnSummary.label,
+    orchestratorState,
+    activePhysicalModel,
+  });
+  const statusText = headerInfo.label;
+  const activeDisplayTarget = headerInfo.target ?? "";
+  const activeDisplayDetail = headerInfo.detail ?? "";
+  const showActiveTarget = processRunning && Boolean(activeDisplayTarget);
 
   const panelExpanded = processRunning ? (userToggled ? isOpen : true) : isOpen;
 
@@ -414,6 +455,9 @@ export const ProcessPanel = memo(function ProcessPanel({
           <span className="process-target mono" title={activeDisplayTarget}>
             {activeDisplayTarget}
           </span>
+        )}
+        {processRunning && activeDisplayDetail && (
+          <span className="process-detail tnum">{activeDisplayDetail}</span>
         )}
         {errors > 0 && <span className="process-errors">{errors} 项失败</span>}
         <span className="process-progress tnum">{progressText}</span>

@@ -1,3 +1,5 @@
+import type { OrchestratorRuntimeState } from "../shared/orchestrator.js";
+import { isOrchestratorModel, orchestratorEntryState } from "./orchestrator-core.js";
 import { extractSwarmSnapshotFromToolResult, type SwarmSessionSnapshot } from "../shared/swarm.js";
 import { latestSnapshot } from "./task-plan-core.js";
 import { extractPlanSnapshotFromToolResult, type TaskPlanSnapshot } from "../shared/plan.js";
@@ -12,6 +14,8 @@ import type {
   ContextUsage,
   ExtensionUiMethod,
   ExtensionUiRequest,
+  LiveActivitySnapshot,
+  LiveActivityStage,
   MemoryTier,
   QueueState,
   RetryNotice,
@@ -184,7 +188,9 @@ interface WorkerRecord {
   isCompacting: boolean;
   compactionReason: "manual" | "threshold" | "overflow" | null;
   retryState: RetryNotice | null;
+  liveActivity: LiveActivitySnapshot | null;
   model: unknown | null;
+  orchestratorState: OrchestratorRuntimeState | null;
   thinkingLevel: string | null;
   availableThinkingLevels: string[];
   contextUsage: ContextUsage | null;
@@ -303,6 +309,62 @@ function recomputeContextUsageForModel(worker: WorkerRecord): void {
   };
 }
 
+function extractToolTargetFromArgs(args: unknown): string | null {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return null;
+  const rec = args as Record<string, unknown>;
+  for (const key of ["path", "file", "filePath", "filename", "command", "query", "pattern", "url"]) {
+    const val = rec[key];
+    if (typeof val === "string" && val.trim()) return val.trim().slice(0, 120);
+  }
+  return null;
+}
+
+function extractToolCallPreview(
+  sub: Record<string, unknown>,
+  contentIndex: number,
+): { id: string | null; toolName: string | null; toolTarget: string | null } {
+  const directName = typeof sub.toolName === "string" && sub.toolName.trim() ? sub.toolName.trim() : null;
+  const directId = typeof sub.id === "string" && sub.id.trim() ? sub.id.trim() : null;
+  const toolCallObj =
+    sub.toolCall && typeof sub.toolCall === "object" && !Array.isArray(sub.toolCall)
+      ? (sub.toolCall as Record<string, unknown>)
+      : null;
+  const partialObj =
+    sub.partial && typeof sub.partial === "object" && !Array.isArray(sub.partial)
+      ? (sub.partial as Record<string, unknown>)
+      : null;
+  const partialContent = Array.isArray(partialObj?.content) ? partialObj.content : null;
+  const blockObj =
+    partialContent &&
+    partialContent[contentIndex] &&
+    typeof partialContent[contentIndex] === "object" &&
+    !Array.isArray(partialContent[contentIndex])
+      ? (partialContent[contentIndex] as Record<string, unknown>)
+      : null;
+
+  const blockName =
+    typeof toolCallObj?.name === "string" && toolCallObj.name.trim()
+      ? toolCallObj.name.trim()
+      : typeof blockObj?.name === "string" && blockObj.name.trim()
+        ? blockObj.name.trim()
+        : null;
+  const blockId =
+    typeof toolCallObj?.id === "string" && toolCallObj.id.trim()
+      ? toolCallObj.id.trim()
+      : typeof blockObj?.id === "string" && blockObj.id.trim()
+        ? blockObj.id.trim()
+        : null;
+  const target =
+    extractToolTargetFromArgs(toolCallObj?.arguments ?? toolCallObj?.args) ??
+    extractToolTargetFromArgs(blockObj?.arguments ?? blockObj?.args);
+
+  return {
+    id: directId ?? blockId,
+    toolName: directName ?? blockName,
+    toolTarget: target,
+  };
+}
+
 function updateContextUsageFromUsage(worker: WorkerRecord, usage: unknown): void {
   if (!usage || typeof usage !== "object") return;
   const rec = usage as Record<string, unknown>;
@@ -408,7 +470,12 @@ export class WorkerPool extends EventEmitter {
         isCompacting: false,
         compactionReason: null,
         retryState: null,
+        liveActivity: {
+          stage: "starting",
+          stageStartedAt: new Date().toISOString(),
+        },
         model: null,
+        orchestratorState: null,
         thinkingLevel: null,
         availableThinkingLevels: [],
         contextUsage: null,
@@ -812,12 +879,38 @@ export class WorkerPool extends EventEmitter {
     switch (type) {
       case "agent_start": {
         worker.isStreaming = true;
+        this.setLiveActivity(worker, "waiting", {
+          turnCount: 0,
+          toolName: null,
+          toolTarget: null,
+          toolArgBytes: 0,
+          thinkingChars: 0,
+        });
         this.updateWorkerStatus(worker);
+        break;
+      }
+      case "turn_start": {
+        const nextTurn = (worker.liveActivity?.turnCount ?? 0) + 1;
+        const keepSubmitting =
+          worker.liveActivity?.stage === "submitting_tools" ||
+          worker.liveActivity?.stage === "retrying" ||
+          worker.liveActivity?.stage === "compacting";
+        if (keepSubmitting && worker.liveActivity) {
+          worker.liveActivity.turnCount = nextTurn;
+        } else {
+          this.setLiveActivity(worker, nextTurn > 1 ? "submitting_tools" : "waiting", {
+            turnCount: nextTurn,
+            toolName: null,
+            toolTarget: null,
+            toolArgBytes: 0,
+          });
+        }
         break;
       }
       case "agent_end": {
         if (event.willRetry === true) {
           worker.isStreaming = true;
+          this.setLiveActivity(worker, "waiting");
           this.updateWorkerStatus(worker);
         }
         // 严格以 agent_settled 为准，agent_end 后仍可能有自动重试、压缩恢复或队列消息
@@ -829,6 +922,7 @@ export class WorkerPool extends EventEmitter {
         worker.compactionReason = null;
         worker.partialAssistant = null;
         worker.activeTools = {};
+        worker.liveActivity = null;
         this.updateWorkerStatus(worker);
         break;
       }
@@ -845,11 +939,15 @@ export class WorkerPool extends EventEmitter {
           errorMessage: typeof event.errorMessage === "string" ? event.errorMessage : "",
           startedAt: new Date().toISOString(),
         };
+        this.setLiveActivity(worker, "retrying", { toolName: null, toolTarget: null, toolArgBytes: 0 });
         this.updateWorkerStatus(worker);
         break;
       }
       case "auto_retry_end": {
         worker.retryState = null;
+        if (worker.liveActivity?.stage === "retrying") {
+          this.setLiveActivity(worker, "waiting");
+        }
         break;
       }
       case "summarization_retry_scheduled": {
@@ -864,6 +962,7 @@ export class WorkerPool extends EventEmitter {
           errorMessage: typeof event.errorMessage === "string" ? event.errorMessage : "",
           startedAt: new Date().toISOString(),
         };
+        this.setLiveActivity(worker, "retrying");
         break;
       }
       case "summarization_retry_finished": {
@@ -873,14 +972,23 @@ export class WorkerPool extends EventEmitter {
       case "message_start": {
         const msg = event.message;
         if (msg && typeof msg === "object" && (msg as Record<string, unknown>).role === "assistant") {
+          const rec = msg as Record<string, unknown>;
           worker.isStreaming = true;
           worker.partialAssistant = {
             role: "assistant",
             blocks: {},
             thinking: "",
             text: "",
-            message: msg as Record<string, unknown>,
+            message: rec,
           };
+          this.setLiveActivity(worker, "model_connected", {
+            activeModel: typeof rec.model === "string" ? rec.model : null,
+            activeProvider: typeof rec.provider === "string" ? rec.provider : null,
+            toolName: null,
+            toolTarget: null,
+            toolArgBytes: 0,
+            thinkingChars: 0,
+          });
           this.updateWorkerStatus(worker);
         }
         break;
@@ -922,6 +1030,11 @@ export class WorkerPool extends EventEmitter {
           };
         }
         worker.isStreaming = true;
+        this.setLiveActivity(worker, "tools", {
+          toolName: typeof event.toolName === "string" ? event.toolName : null,
+          toolTarget: extractToolTargetFromArgs(event.args),
+          toolArgBytes: 0,
+        });
         this.updateWorkerStatus(worker);
         break;
       }
@@ -963,6 +1076,16 @@ export class WorkerPool extends EventEmitter {
             finishedAt: new Date().toISOString(),
           };
         }
+        const hasRunningTool = Object.values(worker.activeTools).some(
+          (item) => item && typeof item === "object" && (item as Record<string, unknown>).status === "running",
+        );
+        if (!hasRunningTool && !worker.isCompacting && !worker.retryState && worker.isStreaming) {
+          this.setLiveActivity(worker, "submitting_tools", {
+            toolName: null,
+            toolTarget: null,
+            toolArgBytes: 0,
+          });
+        }
         break;
       }
       case "queue_update": {
@@ -978,6 +1101,7 @@ export class WorkerPool extends EventEmitter {
           event.reason === "manual" || event.reason === "threshold" || event.reason === "overflow"
             ? event.reason
             : null;
+        this.setLiveActivity(worker, "compacting", { toolName: null, toolTarget: null, toolArgBytes: 0 });
         this.updateWorkerStatus(worker);
         break;
       }
@@ -986,6 +1110,9 @@ export class WorkerPool extends EventEmitter {
         worker.compactionReason = null;
         if (event.willRetry === true) {
           worker.isStreaming = true;
+          this.setLiveActivity(worker, "waiting");
+        } else if (!worker.isStreaming) {
+          worker.liveActivity = null;
         }
         const result = event.result;
         if (result && typeof result === "object") {
@@ -1006,6 +1133,11 @@ export class WorkerPool extends EventEmitter {
         }
         break;
       }
+      case "entry_appended": {
+        const state = orchestratorEntryState(event.entry);
+        if (state !== undefined) worker.orchestratorState = state;
+        break;
+      }
       case "model_changed": {
         if (event.model !== undefined) {
           worker.model = event.model;
@@ -1015,6 +1147,7 @@ export class WorkerPool extends EventEmitter {
             id: event.modelId,
           };
         }
+        if (!isOrchestratorModel(worker.model)) worker.orchestratorState = null;
         recomputeContextUsageForModel(worker);
         if (typeof event.thinkingLevel === "string") {
           worker.thinkingLevel = event.thinkingLevel;
@@ -1058,6 +1191,7 @@ export class WorkerPool extends EventEmitter {
       switch (subType) {
         case "text_start": {
           partial.blocks[idx] = { type: "text", text: "" };
+          this.setLiveActivity(worker, "answering", { toolName: null, toolTarget: null, toolArgBytes: 0 });
           break;
         }
         case "text_delta": {
@@ -1066,6 +1200,7 @@ export class WorkerPool extends EventEmitter {
           blk.text = `${typeof blk.text === "string" ? blk.text : ""}${delta}`;
           partial.blocks[idx] = blk;
           partial.text += delta;
+          this.setLiveActivity(worker, "answering", { toolName: null, toolTarget: null, toolArgBytes: 0 });
           break;
         }
         case "text_end": {
@@ -1077,6 +1212,12 @@ export class WorkerPool extends EventEmitter {
         }
         case "thinking_start": {
           partial.blocks[idx] = { type: "thinking", thinking: "" };
+          this.setLiveActivity(worker, "thinking", {
+            toolName: null,
+            toolTarget: null,
+            toolArgBytes: 0,
+            thinkingChars: partial.thinking.length,
+          });
           break;
         }
         case "thinking_delta": {
@@ -1085,6 +1226,12 @@ export class WorkerPool extends EventEmitter {
           blk.thinking = `${typeof blk.thinking === "string" ? blk.thinking : ""}${delta}`;
           partial.blocks[idx] = blk;
           partial.thinking += delta;
+          this.setLiveActivity(worker, "thinking", {
+            toolName: null,
+            toolTarget: null,
+            toolArgBytes: 0,
+            thinkingChars: partial.thinking.length,
+          });
           break;
         }
         case "thinking_end": {
@@ -1092,29 +1239,63 @@ export class WorkerPool extends EventEmitter {
           const content = sub.content;
           partial.blocks[idx] = { type: "thinking", thinking: content };
           partial.thinking = this.joinBlocksText(partial.blocks, "thinking", "thinking");
+          if (worker.liveActivity?.stage === "thinking") {
+            worker.liveActivity.thinkingChars = partial.thinking.length;
+          }
           break;
         }
         case "toolcall_start": {
+          const preview = extractToolCallPreview(sub, idx);
           partial.blocks[idx] = {
             type: "toolCall",
-            id: sub.id,
-            name: sub.toolName,
+            id: preview.id ?? sub.id,
+            name: preview.toolName ?? sub.toolName,
             partialArgs: "",
           };
+          this.setLiveActivity(worker, "tool_preparing", {
+            toolName: preview.toolName,
+            toolTarget: preview.toolTarget,
+            toolArgBytes: 0,
+          });
           break;
         }
         case "toolcall_delta": {
           const delta = typeof sub.delta === "string" ? sub.delta : "";
+          const preview = extractToolCallPreview(sub, idx);
           const blk = partial.blocks[idx] ?? { type: "toolCall", partialArgs: "" };
+          if (!blk.name && preview.toolName) blk.name = preview.toolName;
           blk.partialArgs = `${typeof blk.partialArgs === "string" ? blk.partialArgs : ""}${delta}`;
           partial.blocks[idx] = blk;
+          const nextBytes =
+            (worker.liveActivity?.stage === "tool_preparing" ? worker.liveActivity.toolArgBytes ?? 0 : 0) +
+            Buffer.byteLength(delta, "utf8");
+          this.setLiveActivity(worker, "tool_preparing", {
+            toolName:
+              preview.toolName ??
+              (typeof blk.name === "string" ? blk.name : null) ??
+              worker.liveActivity?.toolName ??
+              null,
+            toolTarget: preview.toolTarget ?? worker.liveActivity?.toolTarget ?? null,
+            toolArgBytes: nextBytes,
+          });
           break;
         }
         case "toolcall_end": {
+          const preview = extractToolCallPreview(sub, idx);
           partial.blocks[idx] =
             sub.toolCall && typeof sub.toolCall === "object"
               ? (sub.toolCall as Record<string, unknown>)
               : { type: "toolCall" };
+          const hasRunningTool = Object.values(worker.activeTools).some(
+            (item) => item && typeof item === "object" && (item as Record<string, unknown>).status === "running",
+          );
+          if (!hasRunningTool) {
+            this.setLiveActivity(worker, "tool_preparing", {
+              toolName: preview.toolName ?? worker.liveActivity?.toolName ?? null,
+              toolTarget: preview.toolTarget ?? worker.liveActivity?.toolTarget ?? null,
+              toolArgBytes: worker.liveActivity?.toolArgBytes ?? 0,
+            });
+          }
           break;
         }
         default:
@@ -1156,6 +1337,10 @@ export class WorkerPool extends EventEmitter {
       if (normalized.id && !worker.pendingUiRequests.some((req) => req.id === normalized.id)) {
         worker.pendingUiRequests.push(normalized);
       }
+      this.setLiveActivity(worker, "waiting_ui", {
+        toolName: null,
+        toolTarget: normalized.title || null,
+      });
       this.updateWorkerStatus(worker);
       if (normalized.kind === "askQuestion") {
         return {
@@ -1222,6 +1407,7 @@ export class WorkerPool extends EventEmitter {
 
     if (command === "set_model" && data !== undefined) {
       worker.model = data;
+      if (!isOrchestratorModel(data)) worker.orchestratorState = null;
       recomputeContextUsageForModel(worker);
       return;
     }
@@ -1257,7 +1443,10 @@ export class WorkerPool extends EventEmitter {
   }
 
   private applyStateData(worker: WorkerRecord, data: Record<string, unknown>): void {
-    if (data.model !== undefined) worker.model = data.model;
+    if (data.model !== undefined) {
+      worker.model = data.model;
+      if (!isOrchestratorModel(data.model)) worker.orchestratorState = null;
+    }
     const usage = data.contextUsage as Partial<ContextUsage> | undefined;
     if (typeof usage?.tokens === "number" && Number.isFinite(usage.tokens) && usage.tokens > 0) {
       updateContextUsageFromUsage(worker, { totalTokens: usage.tokens });
@@ -1299,6 +1488,21 @@ export class WorkerPool extends EventEmitter {
     }
   }
 
+  private setLiveActivity(
+    worker: WorkerRecord,
+    stage: LiveActivityStage,
+    patch?: Partial<Omit<LiveActivitySnapshot, "stage" | "stageStartedAt">>,
+  ): void {
+    const prev = worker.liveActivity;
+    const sameStage = prev?.stage === stage;
+    worker.liveActivity = {
+      ...(prev ?? {}),
+      ...patch,
+      stage,
+      stageStartedAt: sameStage && prev?.stageStartedAt ? prev.stageStartedAt : new Date().toISOString(),
+    };
+  }
+
   private buildSnapshot(worker: WorkerRecord): ThreadSnapshot {
     const widgetsCopy: Record<string, WidgetPayload> = {};
     for (const [k, v] of Object.entries(worker.widgets)) {
@@ -1314,7 +1518,9 @@ export class WorkerPool extends EventEmitter {
       isCompacting: worker.isCompacting,
       compactionReason: worker.compactionReason,
       retryState: worker.retryState ? { ...worker.retryState } : null,
+      liveActivity: worker.liveActivity ? { ...worker.liveActivity } : null,
       model: worker.model,
+      orchestratorState: worker.orchestratorState,
       thinkingLevel: worker.thinkingLevel,
       availableThinkingLevels: [...worker.availableThinkingLevels],
       contextUsage: worker.contextUsage ? { ...worker.contextUsage } : null,

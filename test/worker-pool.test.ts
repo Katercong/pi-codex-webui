@@ -454,5 +454,91 @@ describe("WorkerPool", () => {
     snap = pool.getSnapshot("s-retry");
     assert.equal(snap?.isStreaming, false);
     assert.equal(snap?.retryState, null);
+    assert.equal(snap?.liveActivity, null);
+  });
+
+  it("tracks fine-grained liveActivity across turn, thinking, toolcall_delta, and submitting_tools", async () => {
+    const client = new FakeRpcClient("s-live");
+    const pool = new WorkerPool({
+      maxWorkers: 2,
+      reaperIntervalMs: 0,
+      clientFactory: () => client,
+    });
+    await pool.ensureWorker("s-live", "/tmp", "/tmp/s-live.jsonl", "Live Session");
+
+    client.emitRpcEvent({ type: "agent_start" });
+    assert.equal(pool.getSnapshot("s-live")?.liveActivity?.stage, "waiting");
+
+    client.emitRpcEvent({ type: "turn_start" });
+    assert.equal(pool.getSnapshot("s-live")?.liveActivity?.turnCount, 1);
+
+    client.emitRpcEvent({
+      type: "message_start",
+      message: { role: "assistant", model: "claude-sonnet-4-5", provider: "anthropic" },
+    });
+    let live = pool.getSnapshot("s-live")?.liveActivity;
+    assert.equal(live?.stage, "model_connected");
+    assert.equal(live?.activeModel, "claude-sonnet-4-5");
+
+    client.emitRpcEvent({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_start", contentIndex: 0 },
+    });
+    live = pool.getSnapshot("s-live")?.liveActivity;
+    assert.equal(live?.stage, "thinking");
+    assert.equal(live?.thinkingChars, 0);
+
+    client.emitRpcEvent({
+      type: "message_update",
+      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "分析代码结构" },
+    });
+    assert.equal(pool.getSnapshot("s-live")?.liveActivity?.thinkingChars, 6);
+
+    // pi-ai carries tool name & args inside partial.content[contentIndex]
+    client.emitRpcEvent({
+      type: "message_update",
+      assistantMessageEvent: {
+        type: "toolcall_start",
+        contentIndex: 1,
+        partial: { content: [{ type: "thinking", thinking: "分析代码结构" }, { type: "toolCall", id: "tc-1", name: "write", arguments: {} }] },
+      },
+    });
+    live = pool.getSnapshot("s-live")?.liveActivity;
+    assert.equal(live?.stage, "tool_preparing");
+    assert.equal(live?.toolName, "write");
+
+    client.emitRpcEvent({
+      type: "message_update",
+      assistantMessageEvent: {
+        type: "toolcall_delta",
+        contentIndex: 1,
+        delta: '{"path":"src/big.ts","content":"' + "x".repeat(600) + '"}',
+        partial: {
+          content: [
+            { type: "thinking", thinking: "分析代码结构" },
+            { type: "toolCall", id: "tc-1", name: "write", arguments: { path: "src/big.ts" } },
+          ],
+        },
+      },
+    });
+    live = pool.getSnapshot("s-live")?.liveActivity;
+    assert.equal(live?.stage, "tool_preparing");
+    assert.equal(live?.toolName, "write");
+    assert.equal(live?.toolTarget, "src/big.ts");
+    assert.ok((live?.toolArgBytes ?? 0) >= 600);
+
+    client.emitRpcEvent({ type: "tool_execution_start", toolCallId: "tc-1", toolName: "write", args: { path: "src/big.ts" } });
+    assert.equal(pool.getSnapshot("s-live")?.liveActivity?.stage, "tools");
+
+    client.emitRpcEvent({ type: "tool_execution_end", toolCallId: "tc-1", toolName: "write", isError: false, result: "ok" });
+    assert.equal(pool.getSnapshot("s-live")?.liveActivity?.stage, "submitting_tools");
+
+    client.emitRpcEvent({ type: "turn_start" });
+    live = pool.getSnapshot("s-live")?.liveActivity;
+    assert.equal(live?.stage, "submitting_tools");
+    assert.equal(live?.turnCount, 2);
+
+    client.emitRpcEvent({ type: "agent_settled", aborted: false });
+    assert.equal(pool.getSnapshot("s-live")?.liveActivity, null);
   });
 });
