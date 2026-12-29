@@ -32,7 +32,7 @@ export interface WebUiUpdateOptions {
   sourceRepoRemotePattern?: RegExp;
 }
 
-function parseVersion(value: string) {
+export function parseVersion(value: string) {
   const match = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(value);
   if (!match) return null;
   const pre = match[4]?.split(".");

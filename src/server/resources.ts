@@ -13,6 +13,7 @@ import type {
   ProjectTrustStatus,
   ResourceChange,
 } from "../shared/index.js";
+import { resolvePiLaunch } from "./rpc-client.js";
 import { PathGuard, ServerApiError } from "./path-guard.js";
 
 const run = promisify(execFile);
@@ -307,6 +308,8 @@ function defaultAutoUpdateConfig(): ExtensionAutoUpdateConfig {
 }
 
 export interface ResourcesOptions {
+  piBin?: string;
+  resolveSourceFn?: typeof resolveSource;
   resolveLatest?: (
     spec: ParsedPackageSpec,
     cwd: string,
@@ -314,7 +317,7 @@ export interface ResourcesOptions {
   runPi?: (
     args: string[],
     opts: { cwd: string; timeout: number; env: NodeJS.ProcessEnv },
-  ) => Promise<void>;
+  ) => Promise<void | { stdout: string }>;
 }
 
 export class Resources {
@@ -372,12 +375,11 @@ export class Resources {
   private async runPiCli(
     args: string[],
     opts: { cwd: string; timeout: number; env: NodeJS.ProcessEnv },
-  ): Promise<void> {
-    if (this.options.runPi) {
-      await this.options.runPi(args, opts);
-      return;
-    }
-    await run("pi", args, opts);
+  ): Promise<string> {
+    if (this.options.runPi) return (await this.options.runPi(args, opts))?.stdout ?? "";
+    const spec = resolvePiLaunch(this.options.piBin);
+    if (!spec) throw new ServerApiError("PI_NOT_AVAILABLE", "未检测到可用的 pi CLI", 503);
+    return (await run(spec.command, [...spec.args, ...args], opts)).stdout;
   }
 
   async getAutoUpdateConfig(): Promise<ExtensionAutoUpdateConfig> {
@@ -926,7 +928,7 @@ export class Resources {
       } else {
         const customName = validatePackageName(change.name);
         change.name = customName;
-        change.source = await resolveSource(change.source, root);
+        change.source = await (this.options.resolveSourceFn ?? resolveSource)(change.source, root);
         previewName = customName || clean(change.source);
         previewSource = change.source;
       }
@@ -981,8 +983,11 @@ export class Resources {
       };
 
       if (b.action === "check") {
-        const result = await run("pi", ["mcp", "list", "--json"], opts).catch((e) => ({ stdout: e.stdout }));
-        const state = JSON.parse(result.stdout);
+        const result = await this.runPiCli(["mcp", "list", "--json"], opts).catch((e) => {
+          if (!e.stdout) throw e;
+          return e.stdout;
+        });
+        const state = JSON.parse(result);
         return (
           state.servers
             .map(
@@ -1042,7 +1047,7 @@ export class Resources {
         const list = config.packages ?? [],
           i = list.findIndex((x: string | { source: string }) => key(sourceOf(x)) === b.id);
         const cli = async (op: string, src: string) =>
-          run("pi", [op, src, ...(b.cwd ? ["--local", "--approve"] : ["--no-approve"])], opts);
+          this.runPiCli([op, src, ...(b.cwd ? ["--local", "--approve"] : ["--no-approve"])], opts);
 
         if (b.action === "install") {
           const oldSource = i >= 0 ? sourceOf(list[i]) : "";

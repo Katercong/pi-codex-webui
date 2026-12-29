@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 
-import type { WebUiUpdateIntervalHours, WebUiUpdateStatus } from "@shared/index";
+import type { PiRuntimeStatus, WebUiUpdateIntervalHours, WebUiUpdateStatus } from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
 import { Modal } from "../ui/Modal";
@@ -46,25 +46,48 @@ function formatCheckedAt(iso: string | null): string {
   return d.toLocaleString("zh-CN", { hour12: false });
 }
 
+function piRuntimeBadge(pi: PiRuntimeStatus): { label: string; tone: string } {
+  if (pi.operation === "installing") return { label: "安装中", tone: "" };
+  if (pi.operation === "upgrading") return { label: "升级中", tone: "" };
+  if (pi.operation === "checking") return { label: "检查中", tone: "" };
+  if (!pi.piAvailable) return { label: "未安装", tone: "warn" };
+  if (!pi.piCompatible) return { label: "版本过低", tone: "warn" };
+  if (pi.updateAvailable) return { label: "发现新版本", tone: "warn" };
+  if (pi.lastError) return { label: "检查失败", tone: "warn" };
+  return { label: "运行正常", tone: "ok" };
+}
+
 /**
- * WebUI 本体检查更新与自动更新设置弹窗。
+ * WebUI 本体与 pi 内核版本管理弹窗。
  */
 export function WebUiUpdateModal({ open, onClose }: WebUiUpdateModalProps) {
-  const { transport, pushToast } = useApp();
+  const { transport, pushToast, refreshHealth } = useApp();
   const [status, setStatus] = useState<WebUiUpdateStatus | null>(null);
+  const [piStatus, setPiStatus] = useState<PiRuntimeStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [piChecking, setPiChecking] = useState(false);
+  const [piApplying, setPiApplying] = useState(false);
+  const [piErrorMsg, setPiErrorMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadStatus = useCallback(async () => {
     if (!transport) return;
     setLoading(true);
     setErrorMsg(null);
+    setPiErrorMsg(null);
     try {
-      const next = await transport.getWebUiUpdateStatus();
-      setStatus(next);
+      const [nextWebUi, nextPi] = await Promise.all([
+        transport.getWebUiUpdateStatus(),
+        transport.getPiRuntimeStatus().catch((err) => {
+          setPiErrorMsg(err instanceof Error ? err.message : "读取内核状态失败");
+          return null;
+        }),
+      ]);
+      setStatus(nextWebUi);
+      if (nextPi) setPiStatus(nextPi);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "读取更新状态失败");
     } finally {
@@ -142,13 +165,73 @@ export function WebUiUpdateModal({ open, onClose }: WebUiUpdateModalProps) {
     [transport, saving, status, pushToast],
   );
 
+  const handlePiCheck = useCallback(async () => {
+    if (!transport || piChecking || piApplying) return;
+    setPiChecking(true);
+    setPiErrorMsg(null);
+    try {
+      const next = await transport.checkPiRuntime();
+      setPiStatus(next);
+      await refreshHealth();
+      if (next.lastError) {
+        setPiErrorMsg(next.lastError);
+      } else if (!next.piAvailable) {
+        pushToast("未检测到可用 pi 内核", "warn");
+      } else if (!next.piCompatible) {
+        pushToast(`当前版本低于 ${next.minVersion}`, "warn");
+      } else if (next.updateAvailable && next.latestVersion) {
+        pushToast(`发现 pi 新版本 v${next.latestVersion}`, "warn");
+      } else {
+        pushToast("当前 pi 内核已是最新版本");
+      }
+    } catch (err) {
+      setPiErrorMsg(err instanceof Error ? err.message : "检查内核更新失败");
+    } finally {
+      setPiChecking(false);
+    }
+  }, [transport, piChecking, piApplying, refreshHealth, pushToast]);
+
+  const handlePiInstall = useCallback(async () => {
+    if (!transport || !piStatus || piApplying || piChecking) return;
+    const isUpgrade = piStatus.piAvailable;
+    const targetVer = piStatus.latestVersion ?? "latest";
+    const label = targetVer === "latest" ? "最新版本" : `v${targetVer}`;
+    const verb = isUpgrade ? "升级" : "安装";
+    if (!window.confirm(`确定${verb}官方 ${piStatus.packageName} 至 ${label}？`)) return;
+    setPiApplying(true);
+    setPiErrorMsg(null);
+    try {
+      const res = await transport.installPiRuntime(targetVer);
+      setPiStatus(res.status);
+      await refreshHealth();
+      pushToast(res.message || `${verb}完成`, "ok");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `${verb}失败`;
+      setPiErrorMsg(msg);
+      pushToast(msg, "err");
+      try {
+        const latest = await transport.getPiRuntimeStatus();
+        setPiStatus(latest);
+      } catch {
+        /* 保留当前视图 */
+      }
+      await refreshHealth();
+    } finally {
+      setPiApplying(false);
+    }
+  }, [transport, piStatus, piApplying, piChecking, refreshHealth, pushToast]);
+
   const badge = status ? statusBadge(status) : null;
+  const piBadge = piStatus ? piRuntimeBadge(piStatus) : null;
+  const piNeedsInstallOrUpgrade = Boolean(
+    piStatus && (!piStatus.piAvailable || !piStatus.piCompatible || piStatus.updateAvailable),
+  );
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title="WebUI 更新"
+      title="WebUI 与 pi 内核"
       size="sm"
       footer={
         <div className="ov-foot-bar">
@@ -272,6 +355,92 @@ export function WebUiUpdateModal({ open, onClose }: WebUiUpdateModalProps) {
         {(errorMsg || status?.lastError) && (
           <p className="ov-error">{errorMsg ?? status?.lastError}</p>
         )}
+
+        {piStatus && (
+          <section className="ov-card ov-stack">
+            <div className="ov-section-head">
+              <div className="ov-row-title">
+                <span>pi 内核</span>
+                <span className="mono tnum">
+                  {piStatus.piVersion ? `v${piStatus.piVersion}` : "未安装"}
+                </span>
+                {piBadge && (
+                  <span className={`ov-badge${piBadge.tone ? ` ${piBadge.tone}` : ""}`}>
+                    {piBadge.label}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="text-btn bordered"
+                disabled={piChecking || piApplying}
+                onClick={() => void handlePiCheck()}
+              >
+                {piChecking ? "检查中…" : "检查更新"}
+              </button>
+            </div>
+
+            <div className="ov-kv-grid">
+              <div className="kv-row">
+                <span>最低要求</span>
+                <strong className="mono tnum">v{piStatus.minVersion}</strong>
+              </div>
+              <div className="kv-row">
+                <span>最新版本</span>
+                <strong className="mono tnum">
+                  {piStatus.latestVersion ? `v${piStatus.latestVersion}` : "暂未获取"}
+                </strong>
+              </div>
+              <div className="kv-row">
+                <span>上次检查</span>
+                <strong className="tnum">{formatCheckedAt(piStatus.lastCheckedAt)}</strong>
+              </div>
+            </div>
+
+            {piStatus.hint && <p className="ov-hint">{piStatus.hint}</p>}
+
+            <div className="ov-foot-bar" style={{ justifyContent: "flex-start" }}>
+              {piNeedsInstallOrUpgrade && (
+                <button
+                  type="button"
+                  className="text-btn primary"
+                  disabled={piApplying || piChecking}
+                  onClick={() => void handlePiInstall()}
+                >
+                  {piApplying
+                    ? piStatus.piAvailable
+                      ? "升级中…"
+                      : "安装中…"
+                    : piStatus.piAvailable
+                      ? "一键升级"
+                      : "一键安装"}
+                </button>
+              )}
+              {(!piStatus.piAvailable || !piStatus.piCompatible || piErrorMsg || piStatus.lastError) && (
+                <button
+                  type="button"
+                  className="text-btn bordered"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(piStatus.recommendedCommand);
+                    pushToast("已复制安装命令");
+                  }}
+                >
+                  复制命令
+                </button>
+              )}
+            </div>
+
+            {(!piStatus.piAvailable || !piStatus.piCompatible || piErrorMsg || piStatus.lastError) && (
+              <pre className="pi-cmd-box">{piStatus.recommendedCommand}</pre>
+            )}
+
+            {(piErrorMsg || piStatus.lastError) && (
+              <p className="ov-error">{piErrorMsg ?? piStatus.lastError}</p>
+            )}
+          </section>
+        )}
+
+        {!piStatus && piErrorMsg && <p className="ov-error">{piErrorMsg}</p>}
       </div>
     </Modal>
   );

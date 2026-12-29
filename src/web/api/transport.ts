@@ -24,6 +24,9 @@ import type {
   FsSearchResponse,
   FsTreeNode,
   FsTreeResponse,
+  GeminiPurgeActionRequest,
+  GeminiPurgeActionResponse,
+  GeminiPurgeStatus,
   GitDiffResponse,
   GitDiscardRequest,
   GitStatusResponse,
@@ -32,6 +35,8 @@ import type {
   MkdirWorkspaceResponse,
   OrchestratorConfig,
   OrchestratorConfigUpdateRequest,
+  PiRuntimeActionResponse,
+  PiRuntimeStatus,
   ProbeProviderRequest,
   ProbeProviderResponse,
   ProviderUpsertRequest,
@@ -239,6 +244,15 @@ export interface CodexTransport {
   setWebUiUpdateConfig(body: WebUiUpdateConfigUpdateRequest): Promise<WebUiUpdateStatus>;
   checkWebUiUpdate(): Promise<WebUiUpdateStatus>;
   applyWebUiUpdate(expectedVersion?: string): Promise<WebUiUpdateApplyResponse>;
+
+  /** pi 内核检测、检查更新与安装升级。 */
+  getPiRuntimeStatus(): Promise<PiRuntimeStatus>;
+  checkPiRuntime(): Promise<PiRuntimeStatus>;
+  installPiRuntime(version?: string): Promise<PiRuntimeActionResponse>;
+
+  /** pi-gemini-purge 个人全局一键挂载与启停。 */
+  getGeminiPurgeStatus(): Promise<GeminiPurgeStatus>;
+  applyGeminiPurgeAction(action: GeminiPurgeActionRequest["action"]): Promise<GeminiPurgeActionResponse>;
 
   /** 联网搜索配置与连通测试。 */
   getWebSearchConfig(): Promise<MaskedWebSearchConfig>;

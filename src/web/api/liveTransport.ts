@@ -29,6 +29,9 @@ import type {
   FsExistsUploadRef,
   FsSearchResponse,
   FsTreeResponse,
+  GeminiPurgeActionRequest,
+  GeminiPurgeActionResponse,
+  GeminiPurgeStatus,
   GitDiffResponse,
   GitDiscardRequest,
   GitStatusResponse,
@@ -39,6 +42,8 @@ import type {
   MkdirWorkspaceResponse,
   OrchestratorConfig,
   OrchestratorConfigUpdateRequest,
+  PiRuntimeActionResponse,
+  PiRuntimeStatus,
   WebSearchConfigUpdateRequest,
   WebSearchTestResponse,
   WebUiUpdateApplyResponse,
@@ -845,6 +850,40 @@ export class LiveTransport implements CodexTransport {
       method: "POST",
       headers: { "X-Webui-Action": "confirm" },
       body: JSON.stringify(expectedVersion ? { expectedVersion } : {}),
+    });
+  }
+
+  /* ------------------------------ pi 内核管理 ------------------------------ */
+
+  getPiRuntimeStatus(): Promise<PiRuntimeStatus> {
+    return this.request<PiRuntimeStatus>("/api/system/pi-runtime");
+  }
+
+  checkPiRuntime(): Promise<PiRuntimeStatus> {
+    return this.request<PiRuntimeStatus>("/api/system/pi-runtime/check", {
+      method: "POST",
+    });
+  }
+
+  installPiRuntime(version?: string): Promise<PiRuntimeActionResponse> {
+    return this.request<PiRuntimeActionResponse>("/api/system/pi-runtime/install", {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify(version ? { version } : {}),
+    });
+  }
+
+  /* ------------------------------ pi-gemini-purge 一键挂载 ------------------------------ */
+
+  getGeminiPurgeStatus(): Promise<GeminiPurgeStatus> {
+    return this.request<GeminiPurgeStatus>("/api/extensions/gemini-purge");
+  }
+
+  applyGeminiPurgeAction(action: GeminiPurgeActionRequest["action"]): Promise<GeminiPurgeActionResponse> {
+    return this.request<GeminiPurgeActionResponse>("/api/extensions/gemini-purge", {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify({ action }),
     });
   }
 

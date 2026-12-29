@@ -798,5 +798,39 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
 ### 内联斜杠命令令牌与热更新源码/文档同步（v0.17.1）
 
 - **发布包附带完整文档**：`package.json#files` 补充 `SPEC.md` 与 `HANDOFF.md`，确保每个托管版本目录（`releases/<ver>/`）均携带与运行代码一致的 `README.md`、`SPEC.md` 与 `HANDOFF.md`。
+
+### 轻量一体产品化：`pi` 内核引导升级、`pi-gemini-purge` 一键挂载与容器化（v0.18.0）
+
+- **原则**：不拷贝、不修改 `pi` 内核源码，保持零 npm 运行时依赖与 `pi --mode rpc` 按需懒启动架构（兼容 1GB VPS）。
+- **共享契约（`src/shared/system.ts`）**：
+  - 常量：`PI_PACKAGE_NAME = "@earendil-works/pi-coding-agent"`、`PI_MIN_VERSION = "1.12.0"`、`PI_GEMINI_PURGE_REPO = "Katercong/pi-gemini-purge"`、`PI_GEMINI_PURGE_SOURCE = "git:github.com/Katercong/pi-gemini-purge"`、`PI_GEMINI_PURGE_ALLOW_KEY = "pi-gemini-purge"`。
+  - `PiAvailabilityReason`: `"ok" | "missing" | "outdated" | "error"`；`PiRuntimeOperation`: `"idle" | "checking" | "installing" | "upgrading"`。
+  - `HealthResponse` 向后兼容新增可选字段 `piMinVersion?`、`piCompatible?`、`piReason?`。
+  - `PiRuntimeStatus`: `{ packageName, minVersion, piAvailable, piCompatible, piVersion, latestVersion, updateAvailable, reason, launchLabel, operation, lastCheckedAt, lastUpdatedAt, lastError, hint, recommendedCommand }`。
+  - `PiRuntimeInstallRequest`: `{ version?: string }`（仅允许 `"latest"` 或严格 semver）。
+  - `PiRuntimeActionResponse`: `{ ok, status, message, rolledBack?, previousVersion? }`。
+  - `GeminiPurgeStatus`: `{ repo, installed, enabled, inSwarmAllowlist, itemId, source, description }`。
+  - `GeminiPurgeActionRequest`: `{ action: "mount" | "enable" | "disable" | "uninstall" }`；`GeminiPurgeActionResponse`: `{ ok, status, message }`。
+- **REST 端点与安全边界（`src/server/pi-runtime-service.ts`、`src/server/resources.ts`、`src/server/server.ts`）**：
+  - `GET /api/system/pi-runtime`：返回 `PiRuntimeStatus`（复用 `resolvePiLaunch` / `checkPiAvailability` 与 `compareSemver`）。
+  - `POST /api/system/pi-runtime/check`：刷新本地 `pi` 可用性、兼容下限判定与上游 npm 最新版（`npm view @earendil-works/pi-coding-agent version --json --ignore-scripts`，`shell: false`）。
+  - `POST /api/system/pi-runtime/install`（须携带 `X-Webui-Action: confirm`）：严格锁定包名 `@earendil-works/pi-coding-agent`，参数校验禁止 shell 注入与任意包/选项注入；以参数数组 `shell: false` 执行 `npm install -g @earendil-works/pi-coding-agent@<target> --no-audit --no-fund`；全局操作锁防并发连点（`409 CONFLICT`）；升级前校验无非空闲或待确认交互 Worker（`409 CONFLICT`）；记录原版本，若升级失败且存在已知旧版本则自动尝试回退重装原版本并返回 `rolledBack` 与可操作的简体中文错误提示（覆盖 `EACCES`/`EPERM` 权限不足、网络超时、缺少 `npm` 等场景）；成功后失效健康缓存并回收空闲 Worker。
+  - `GET /api/extensions/gemini-purge`：返回个人全局 `Katercong/pi-gemini-purge` 安装、启停与 `webui-swarm.json` `allowedExtensions` 状态。
+  - `POST /api/extensions/gemini-purge`（须携带 `X-Webui-Action: confirm`）：
+    - `mount`：复用 `Resources` 链路将 `git:github.com/Katercong/pi-gemini-purge@<sha>` 安装至个人全局（若已停用则启用），并自动把 `pi-gemini-purge` 写入 `webui-swarm.json` 的 `allowedExtensions`（去重，不覆写 `blockedModels` 与其余字段）；
+    - `enable` / `disable`：仅切换全局 `webuiDisabled` 状态（保留 `allowedExtensions` 不变）；
+    - `uninstall`：从个人全局移除包（保留 `allowedExtensions` 不变，确保可随时回退原生 `pi` 且不丢失白名单配置）。
+    - 变更成功后回收空闲 Worker 与 MCP 连接池，严格保持 `PI_WEBUI_SUBAGENT`、`PI_WEBUI_AGENT_DIR`、`PI_WEBUI_SESSION_ID`、`PI_WEBUI_AGENT_ID` 透传与 `/api/system/swarm/extensions` 兼容。
+  - `Resources` 执行 `pi` CLI 命令统一复用 `resolvePiLaunch`（兼容 `PI_BIN` 与非默认 `PATH`）。
+- **CLI 启动检测（`bin/pi-codex-webui.mjs`）**：
+  - 启动前探测 `pi` 可用性及兼容下限 `>= 1.12.0`；支持 `--install-pi`（显式安装/升级）与 `--skip-pi-check`（跳过检测）。
+  - 交互终端（TTY）缺失或过低时询问 `[y/N]` 确认；拒绝或非交互环境（systemd/Docker/CI）仅输出简体中文指引并继续启动 WebUI。
+- **前端交互**：
+  - `SystemCapsule` 统一入口打开「WebUI 与 `pi` 内核」弹窗（`WebUiUpdateModal` 内含双卡片：WebUI 本体更新 + `pi` 内核版本管理）。
+  - 当 `pi` 缺失或版本低于 `1.12.0` 时，主对话区顶部显示可操作引导条（`PiRuntimeBanner`），支持一键「安装 / 升级」与「重新检测」。
+  - `PluginsModal` 顶部提供 `pi-gemini-purge` 一键生态卡片（个人全局范围，支持「一键挂载 / 启用 / 停用 / 卸载」及白名单状态徽标）。
+- **一键脚本与容器化**：
+  - 新增 `scripts/install.sh`（支持 Linux/macOS，检查 Node `>= 22.5`，确认安装官方 `pi` 与 `pi-codex-webui`，支持 `--with-gemini-purge`）。
+  - 新增轻量生产级 `Dockerfile`、`.dockerignore` 与示例 `docker-compose.yml`（基于 `node:22-slim`，默认仅监听回环或显式 `--token` 鉴权，持久化挂载 `~/.pi`）。
 - **热更新安全同步本地源码仓库（`WebUiUpdateService`）**：托管 `systemd-release` 安装切换并 `daemon-reload` 成功后，最佳努力扫描已注册工作区及其 `pi-codex-webui/` 子目录；仅在同时满足远端匹配 `Katercong/pi-codex-webui`、当前位于 `main` 分支且 `git status --porcelain` 完全干净时，执行 `git fetch --tags` 与 `--ff-only` 同步至对应版本标签或 `origin/main`（脏工作区、非 `main` 分支、无关仓库或离线/分叉异常静默跳过，绝不覆写用户改动，也不影响已完成的发版安装）。
 - **内联斜杠命令高亮令牌（`slashToken.ts`、`Composer.tsx`、`MessageBubble.tsx`）**：输入框通过等排版镜像层高亮已选中的 `/command`（`0px` 光标偏移，兼容中文 IME）；尾部 `Backspace` / 头部 `Delete` 整块原子删除，进入令牌内部编辑或粘连字符即自动退化为普通文本；已发送用户消息同步将合法前导 `/command` 渲染为 `.slash-cmd-chip`（严格排除 `/Users/...`、`/api/...` 等路径）。

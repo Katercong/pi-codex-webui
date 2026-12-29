@@ -43,6 +43,7 @@ import type {
   OrchestratorConfig,
   OrchestratorConfigUpdateRequest,
   OrchestratorRuntimeState,
+  PiAvailabilityReason,
   PanelDescriptor,
   RetryNotice,
   RewindMode,
@@ -228,7 +229,15 @@ export interface AppState {
   subscribedId: string | null;
   connectionState: ConnectionState;
   reconnectBanner: string | null;
-  health: { piAvailable: boolean; version: string } | null;
+  health: {
+    piAvailable: boolean;
+    piVersion: string | null;
+    piMinVersion?: string;
+    piCompatible?: boolean;
+    piReason?: PiAvailabilityReason;
+    version: string;
+  } | null;
+  refreshHealth: () => Promise<void>;
 
   /* 系统 */
   metrics: SystemMetrics | null;
@@ -571,7 +580,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [subscribedId, setSubscribedId] = useState<string | null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected");
   const [reconnectBanner, setReconnectBanner] = useState<string | null>(null);
-  const [health, setHealth] = useState<{ piAvailable: boolean; version: string } | null>(null);
+  const [health, setHealth] = useState<{
+    piAvailable: boolean;
+    piVersion: string | null;
+    piMinVersion?: string;
+    piCompatible?: boolean;
+    piReason?: PiAvailabilityReason;
+    version: string;
+  } | null>(null);
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
 
   /* ------------------------------ 数据状态 ------------------------------ */
@@ -3059,6 +3075,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [transport, pushToast],
   );
 
+  const refreshHealth = useCallback(async () => {
+    if (!transport) return;
+    try {
+      const nextHealth = await transport.getHealth();
+      setHealth({
+        piAvailable: nextHealth.piAvailable,
+        piVersion: nextHealth.piVersion,
+        piMinVersion: nextHealth.piMinVersion,
+        piCompatible: nextHealth.piCompatible,
+        piReason: nextHealth.piReason,
+        version: nextHealth.version,
+      });
+    } catch {
+      /* 忽略刷新异常 */
+    }
+  }, [transport]);
+
   useEffect(() => {
     if (!transport) return;
     let cancelled = false;
@@ -3070,7 +3103,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ]);
         if (cancelled) return;
         setMetrics(nextMetrics);
-        setHealth({ piAvailable: nextHealth.piAvailable, version: nextHealth.version });
+        setHealth({
+          piAvailable: nextHealth.piAvailable,
+          piVersion: nextHealth.piVersion,
+          piMinVersion: nextHealth.piMinVersion,
+          piCompatible: nextHealth.piCompatible,
+          piReason: nextHealth.piReason,
+          version: nextHealth.version,
+        });
       } catch {
         /* 忽略轮询异常 */
       }
@@ -3150,6 +3190,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       subscribedId,
       reconnectBanner,
       health,
+      refreshHealth,
 
       metrics,
       setTier,
@@ -3287,6 +3328,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       subscribedId,
       reconnectBanner,
       health,
+      refreshHealth,
       metrics,
       setTier,
       workspaces,

@@ -165,6 +165,7 @@ export function SystemCapsule({
   const maxWorkers = metrics?.maxWorkers ?? 0;
   const availableBytes = metrics?.hostAvailableBytes ?? Math.max(0, totalBytes - usedBytes);
   const idleTtlSec = metrics?.idleTtlSec ?? 0;
+  const piNeedsAttention = Boolean(health && (!health.piAvailable || health.piCompatible === false));
 
   const handleTier = useCallback(
     (next: MemoryTier) => {
@@ -190,8 +191,11 @@ export function SystemCapsule({
             内存 {formatMemory(usedBytes)} / {formatMemory(totalBytes)}
           </span>
           <span className="vps-capsule-sub tnum">
-            {updateStatus?.updateAvailable && (
-              <span className="vps-update-dot" aria-label="有新版本可用" />
+            {(updateStatus?.updateAvailable || piNeedsAttention) && (
+              <span
+                className="vps-update-dot"
+                aria-label={piNeedsAttention ? "内核需处理" : "有新版本可用"}
+              />
             )}
             {activeCount}/{maxWorkers} 进程
           </span>
@@ -288,11 +292,16 @@ export function SystemCapsule({
               <span>
                 WebUI{" "}
                 <span className="mono tnum">
-                  v{updateStatus?.currentVersion ?? health?.version ?? "0.14.0"}
+                  v{updateStatus?.currentVersion ?? health?.version ?? "0.18.0"}
                 </span>
                 {updateStatus?.updateAvailable && (
                   <span className="ov-badge warn" style={{ marginLeft: 6 }}>
                     有新版
+                  </span>
+                )}
+                {piNeedsAttention && (
+                  <span className="ov-badge warn" style={{ marginLeft: 6 }}>
+                    {health?.piAvailable ? "内核过低" : "缺内核"}
                   </span>
                 )}
               </span>
@@ -304,7 +313,7 @@ export function SystemCapsule({
                   onOpenWebUiUpdate();
                 }}
               >
-                检查更新
+                版本与内核
               </button>
             </div>
           )}
