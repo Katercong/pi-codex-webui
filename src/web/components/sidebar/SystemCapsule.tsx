@@ -571,7 +571,7 @@ export function SystemCapsule({
               <span>
                 WebUI{" "}
                 <span className="mono tnum">
-                  v{updateStatus?.currentVersion ?? health?.version ?? "0.19.0"}
+                  v{updateStatus?.currentVersion ?? health?.version ?? "0.21.0"}
                 </span>
                 {updateStatus?.updateAvailable && (
                   <span className="ov-badge warn" style={{ marginLeft: 6 }}>

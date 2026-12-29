@@ -146,6 +146,8 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     sessionContextUsage,
     compactionConfig,
     updateCompactionConfig,
+    handoffConfig,
+    updateHandoffConfig,
     permissionMode,
     updatePermissionMode,
     providers,
@@ -1098,9 +1100,16 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
                   lastCompact={lastCompact}
                   busy={isStreaming}
                   config={compactionConfig}
+                  handoffConfig={handoffConfig}
                   onCompactNow={compactContext}
                   onSaveConfig={async (patch) => {
                     await updateCompactionConfig(patch);
+                  }}
+                  onSaveHandoffConfig={async (patch) => {
+                    await updateHandoffConfig(patch);
+                  }}
+                  onManualHandoff={async () => {
+                    await sendPrompt("/handoff", []);
                   }}
                   onClose={() => setCompactOpen(false)}
                 />

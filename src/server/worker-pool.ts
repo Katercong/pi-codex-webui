@@ -201,6 +201,7 @@ interface WorkerRecord {
   latestPlan: TaskPlanSnapshot | null;
   activeTools: Record<string, unknown>;
   queue: QueueState;
+  lastTurnAborted: boolean;
   pendingUiRequests: ExtensionUiRequest[];
   statusMap: Record<string, string>;
   widgets: Record<string, WidgetPayload>;
@@ -498,6 +499,7 @@ export class WorkerPool extends EventEmitter {
         latestPlan: null,
         activeTools: {},
         queue: { steering: [], followUp: [] },
+        lastTurnAborted: false,
         pendingUiRequests: [],
         statusMap: {},
         widgets: {},
@@ -587,6 +589,10 @@ export class WorkerPool extends EventEmitter {
     };
   }
 
+  getLastTurnAborted(sessionId: string) {
+    return this.workers.get(sessionId)?.lastTurnAborted ?? false;
+  }
+
   getSnapshot(sessionId: string): ThreadSnapshot | null {
     const worker = this.workers.get(sessionId);
     return worker ? this.buildSnapshot(worker) : null;
@@ -654,6 +660,7 @@ export class WorkerPool extends EventEmitter {
       throw new WorkerPoolError("NOT_FOUND", 404, `Worker not active for session: ${sessionId}`);
     }
 
+    worker.lastTurnAborted = true;
     let steering: string[] = [];
     let followUp: string[] = [];
 
@@ -892,6 +899,7 @@ export class WorkerPool extends EventEmitter {
 
     switch (type) {
       case "agent_start": {
+        worker.lastTurnAborted = false;
         worker.isStreaming = true;
         this.setLiveActivity(worker, "waiting", {
           turnCount: 0,
@@ -1021,6 +1029,7 @@ export class WorkerPool extends EventEmitter {
         if (msg && typeof msg === "object" && (msg as Record<string, unknown>).role === "assistant") {
           const rec = msg as Record<string, unknown>;
           worker.partialAssistant = rec;
+          if (rec.stopReason === "aborted") worker.lastTurnAborted = true;
           if (rec.usage && rec.stopReason !== "error" && rec.stopReason !== "aborted") {
             updateContextUsageFromUsage(worker, rec.usage);
           }

@@ -1,3 +1,4 @@
+import { HANDOFF_CUSTOM_ENTRY_TYPE, parseHandoffLinkInfo, type HandoffLinkInfo } from "../shared/handoff.js";
 import type { OrchestratorRuntimeState } from "../shared/orchestrator.js";
 import { isOrchestratorModel, orchestratorEntryState, phaseBoundary } from "./orchestrator-core.js";
 import { extractSwarmSnapshotFromToolResult, type SwarmSessionSnapshot } from "../shared/swarm.js";
@@ -784,6 +785,7 @@ function projectHistory(
   let orchestratorState: OrchestratorRuntimeState | null = null;
   let role: OrchestratorRuntimeState["activeRole"] = "planner";
   let latestSwarm: SwarmSessionSnapshot | null = null;
+  let handoffIncoming: HandoffLinkInfo | null = null, handoffOutgoing: HandoffLinkInfo | null = null;
   let latestPlan: TaskPlanSnapshot | null = null;
   const messages: ChatMessage[] = [];
   const toolCallOwners = new Map<string, { tool: ToolExecutionItem; assistant: AssistantMessage }>();
@@ -805,6 +807,12 @@ function projectHistory(
       }
       const boundary = entry.type === "message" && phaseBoundary(entry.message);
       if (boundary) role = boundary === "execute" ? "executor" : "planner";
+    }
+    if (entry.type === "custom" && entry.customType === HANDOFF_CUSTOM_ENTRY_TYPE) {
+      const link = parseHandoffLinkInfo(entry.data);
+      if (link?.direction === "incoming") handoffIncoming = link;
+      if (link?.direction === "outgoing") handoffOutgoing = link;
+      continue;
     }
     if (entry.type === "custom" && entry.customType === PLAN_CUSTOM_ENTRY_TYPE) {
       latestPlan = latestSnapshot(latestPlan, parseTaskPlanSnapshot(entry.data));
@@ -1094,7 +1102,7 @@ function projectHistory(
     messages,
     ...(virtual ? { orchestratorState } : {}),
     swarm: latestSwarm,
-    latestPlan,
+    latestPlan, handoffIncoming, handoffOutgoing,
     model,
     provider,
     thinkingLevel,
@@ -1155,13 +1163,29 @@ export async function readSessionImage(
   return null;
 }
 
+export async function appendSessionCustomEntry(filePath: string, customType: string, data: unknown) {
+  const parentId = await getSessionLeafEntryId(filePath);
+  const { size } = await fs.stat(filePath);
+  const needsLf = size > 0 && (await readRange(filePath, size - 1, 1))[0] !== 10;
+  const entry = { type: "custom", customType, data, id: randomUUID().slice(0, 8), parentId, timestamp: new Date().toISOString() };
+  await fs.appendFile(filePath, (needsLf ? "\n" : "") + JSON.stringify(entry) + "\n");
+  invalidateSessionFileCache(filePath);
+  return entry.id;
+}
+
+export interface DraftExtras {
+  parentSession?: string | null;
+  initialPlan?: TaskPlanSnapshot | null;
+  incomingHandoff?: HandoffLinkInfo | null;
+}
+
 /**
  * Creates a new v3 draft `.jsonl` session file on disk under `<agentDir>/sessions/<encoded>/`.
  */
 export async function createDraftSessionFile(
   agentDir: string,
   cwd: string,
-  opts?: { title?: string; model?: string; thinkingLevel?: string },
+  opts?: DraftExtras & { title?: string; model?: string; thinkingLevel?: string },
 ): Promise<SessionIndexEntry> {
   const sessionDir = path.join(agentDir, "sessions", encodeCwdDirName(cwd));
   await fs.mkdir(sessionDir, { recursive: true });
@@ -1178,6 +1202,7 @@ export async function createDraftSessionFile(
       id: sessionId,
       timestamp: nowIso,
       cwd,
+      ...(opts?.parentSession ? { parentSession: opts.parentSession } : {}),
     }),
   ];
 
@@ -1226,6 +1251,13 @@ export async function createDraftSessionFile(
         thinkingLevel: opts.thinkingLevel.trim(),
       }),
     );
+    prevId = entryId;
+  }
+  for (const [customType, data] of [[PLAN_CUSTOM_ENTRY_TYPE, opts?.initialPlan], [HANDOFF_CUSTOM_ENTRY_TYPE, opts?.incomingHandoff]]) {
+    if (!data) continue;
+    const id = randomUUID().slice(0, 8);
+    lines.push(JSON.stringify({ type: "custom", customType, data, id, parentId: prevId, timestamp: nowIso }));
+    prevId = id;
   }
 
   await fs.writeFile(filePath, `${lines.join("\n")}\n`, "utf8");

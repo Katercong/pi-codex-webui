@@ -2208,3 +2208,117 @@ button.live-activity-bar:hover {
   margin-top: -1px;
   pointer-events: none;
 }
+
+/* ============================== 自动交接关联条与倒计时条 ============================== */
+
+.handoff-link-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+}
+
+.handoff-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--text-ui);
+  color: var(--ink-2);
+}
+
+.handoff-link-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--status-running-soft);
+  color: var(--status-running);
+  font-size: var(--text-micro);
+  font-weight: 500;
+}
+
+.handoff-link-badge.is-out {
+  background: var(--status-ok-soft);
+  color: var(--status-ok);
+}
+
+.handoff-link-text {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.handoff-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--ink-1);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 2px;
+  transition: color 140ms var(--ease-out), text-decoration-color 140ms var(--ease-out);
+}
+
+.handoff-link-btn:hover {
+  color: var(--status-running);
+  text-decoration-color: var(--status-running);
+}
+
+.handoff-link-meta {
+  color: var(--ink-3);
+  font-size: var(--text-micro);
+}
+
+.handoff-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 14px 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-elevated);
+  flex-shrink: 0;
+}
+
+.handoff-banner.tone-countdown {
+  border-color: var(--status-warn);
+  background: var(--status-warn-soft);
+}
+
+.handoff-banner.tone-err {
+  border-color: var(--status-err);
+  background: var(--status-err-soft);
+}
+
+.handoff-banner-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--text-ui);
+  color: var(--ink-1);
+}
+
+.handoff-banner-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-active);
+  color: var(--ink-2);
+  font-size: var(--text-micro);
+}
+
+.handoff-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
