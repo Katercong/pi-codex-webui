@@ -903,3 +903,50 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - `permission-guard.ts`：`job_status`/`job_logs` 放行；`job_cancel` 在 `read_only` 下阻断；`job_start`/`job_retry` 复用 shell 命令安全检测（`read_only` 阻断，`workspace_only`/`guardrail` 拦截敏感路径、高危命令与工作区外写入）。
   - `orchestrator-core.ts`：主模只读阶段放行 `job_status`/`job_logs`，拦截 `job_start`/`job_cancel`/`job_retry`。
   - 严格保持 `PI_WEBUI_SUBAGENT`、`PI_WEBUI_AGENT_DIR`、`PI_WEBUI_SESSION_ID`、`PI_WEBUI_AGENT_ID`、`webui-swarm.json` 与 `pi-gemini-purge` 兼容。
+
+### 多模态产物评审台与 VLM 质检谱系（v0.22.0）
+
+- **定位与原则**：在 WebUI 内核内置面向图片产物的评审台、版本谱系与 VLM/人工双轨质检台账（预留 `mediaKind: "image" | "video"` 便于后续视频评审扩展，并沉淀结构化质检历史供后续可观测/评测演进）。保持零 npm 运行时依赖、`node:sqlite` 与 `node:zlib` 原生能力、复用 `ImagePreviewService` 缩略图管线与 `Lightbox` 大图灯箱，不耦合具体生图业务脚本，与 `pi-gemini-purge` 生态完全兼容。
+- **共享契约（`src/shared/artifacts.ts`、`src/shared/protocol.ts`、`src/shared/index.ts`）**：
+  - `ArtifactMediaKind`: `"image" | "video"`（本版仅入库图片，视频预留契约字段）。
+  - `ArtifactVerdict`: `"pending" | "pass" | "revise" | "reject"`。
+  - `ArtifactReviewerKind`: `"human" | "vlm"`。
+  - `ArtifactParams`: `{ prompt?, negativePrompt?, model?, seed?, steps?, cfg?, sampler?, scheduler?, lora?, extra?: Record<string, unknown> }`。
+  - `ArtifactReviewRecord`: `{ id, artifactId, reviewerKind, reviewerName, verdict, score, note, tags, createdAt }`（`score` 可选 `0..100`）。
+  - `ArtifactItem`: `{ id, batchId, groupKey, version, parentArtifactId, mediaKind, cwd, sessionId, jobId, jobItemId, path, title, mimeType, sizeBytes, width, height, sha256, pinned, params, latestVerdict, latestHumanVerdict, latestVlmVerdict, latestVlmScore, latestVlmNote, latestNote, reviewCount, createdAt, updatedAt, revision }`。
+  - `ArtifactDetail`: `ArtifactItem & { reviews: ArtifactReviewRecord[]; versions: ArtifactItem[] }`。
+  - `ArtifactBatchSummary`: `{ batchId, cwd, title, totalCount, groupCount, passedCount, reviseCount, rejectCount, pendingCount, pinnedCount, latestJobId, createdAt, updatedAt }`。
+  - 请求/响应类型：`ArtifactListResponse`、`ArtifactRegisterRequest`、`ArtifactReviewRequest`、`ArtifactImportDirRequest`、`ArtifactImportDirResponse`、`ArtifactReworkSelection`、`ArtifactReworkDispatchRequest`、`ArtifactReworkDispatchResponse`。
+  - 公共纯函数：`formatArtifactReworkPrompt(batchTitle, items)`，将待返工分镜/产物（含版本、路径、裁决、评分、备注与关键参数）格式化为简洁中文指令，供前端「回填输入框」与后端 `POST /api/artifacts/rework` 共用。
+  - WS 事件：
+    - `{ type: "artifactUpdated"; artifact: ArtifactItem }`
+    - `{ type: "artifactsBatchImported"; cwd: string; batchId: string; importedCount: number; updatedCount: number; skippedCount: number }`
+- **持久化存储（`<agentDir>/webui-workbench.sqlite`，`PRAGMA user_version = 2`）**：
+  - 复用 `v0.20.0` 已建立的 `webui-workbench.sqlite`（`0o600`、`WAL`、`busy_timeout = 5000`、`foreign_keys = ON`），启动时幂等迁移 `user_version` 从 `1` 至 `2`。
+  - 表 `artifacts`：`id` (PK), `batch_id`, `group_key`, `version`, `parent_artifact_id`, `media_kind`, `cwd`, `session_id`, `job_id`（**软关联，不加 `ON DELETE CASCADE`**，防止 `job_runs` 裁剪时误删产物）, `job_item_id`, `path`, `title`, `mime_type`, `size_bytes`, `width`, `height`, `sha256`, `pinned`, `params_json`, `latest_verdict`, `latest_human_verdict`, `latest_vlm_verdict`, `latest_vlm_score`, `latest_vlm_note`, `latest_note`, `review_count`, `created_at`, `updated_at`, `revision`。同 `(cwd, batch_id, group_key, version)` 与同 `(cwd, path, batch_id)` 建索引；版本递增在 `BEGIN IMMEDIATE` 事务内原子计算 `MAX(version) + 1`。
+  - 表 `artifact_reviews`：`id` (PK), `artifact_id` (FK -> `artifacts.id ON DELETE CASCADE`), `reviewer_kind`, `reviewer_name`, `verdict`, `score`, `note`, `tags_json`, `created_at`。
+  - **裁决汇总规则**：`latestHumanVerdict` 仅由 `reviewerKind === "human"` 更新；`latestVlmVerdict`、`latestVlmScore`、`latestVlmNote` 仅由 `reviewerKind === "vlm"` 更新；`latestVerdict` 优先取最近一次 `human` 裁决，无人工裁决时回退至最近一次 `vlm` 裁决，否则为 `"pending"`；`latestNote` 取最近一条非空备注。
+  - **删除语义**：`DELETE /api/artifacts/:id` 仅删除台账记录与级联评审历史，**绝不删除磁盘原图**。
+- **元数据嗅探与安全边界（`src/server/png-metadata.ts`）**：
+  - 零第三方依赖解析常见图片尺寸（PNG `IHDR`、JPEG `SOF*`、WebP `VP8`/`VP8L`/`VP8X`），并从 PNG `tEXt` / `zTXt` / `iTXt` 块自动嗅探 ComfyUI 工作流 JSON（`prompt` / `workflow`）与 A1111 `parameters` 文本，提取 `prompt`、`negativePrompt`、`model`、`seed`、`steps`、`cfg`、`sampler`、`scheduler`、`lora`。
+  - 严格防护：单文件读取上限 `16 MiB`；`zTXt` / 压缩 `iTXt` 使用 `zlib.inflateSync(buf, { maxOutputLength: 2 * 1024 * 1024 })` 防止 Zip Bomb；解析异常静默降级返回已有尺寸或空参数，不阻断入库。
+- **路径校验与目录批量导入**：
+  - 所有入库/导入路径必须经 `PathGuard.assertAllowedWorkspace(cwd)` 与 `fs.realpathSync` 校验严格位于工作区 `cwd` 内（禁止 `..`、绝对越界路径与符号链接逃逸，越界返回 `403`）。
+  - `POST /api/artifacts/import-dir`：递归扫描指定目录（跳过符号链接、`.git`、`node_modules`），最大深度 `3`、单次最多入库 `100` 张图片（`.png`/`.jpg`/`.jpeg`/`.webp`/`.gif`/`.bmp`/`.avif`）。以 `(cwd, batchId, relativePath)` 配合 `sha256` 幂等跳过未变化文件；若文件已更新内容则记录为新 `version`。
+- **与 `JobsService` 自动联动**：
+  - 监听 `JobsService` 任务状态更新；当后台任务进入终态（`succeeded` / `partial` / `failed`）时，扫描其中 `status === "done"` 且 `artifactPath` 指向工作区内有效图片的分项，幂等自动注册至对应批次（`batchId = job.rootJobId` 或 `job.id`，`groupKey = item.itemId`，自动继承 `job.sessionId` 与 `job.title`）。自动入库异常仅记录警告日志，绝不阻塞任务状态收敛。
+- **HTTP REST 与内部通道契约**：
+  - `GET /api/artifacts?cwd=...&batchId=...&groupKey=...&verdict=...&pinned=...&q=...&limit=...`（返回 `ArtifactListResponse`）
+  - `POST /api/artifacts`（`X-Webui-Action: confirm`，注册单张产物，返回 `201 ArtifactDetail`）
+  - `POST /api/artifacts/import-dir`（`X-Webui-Action: confirm`，批量扫描导入，返回 `ArtifactImportDirResponse`）
+  - `GET /api/artifacts/:id`（返回 `ArtifactDetail`，含评审历史与同组版本链）
+  - `POST /api/artifacts/:id/reviews`（`X-Webui-Action: confirm`，追加人工或 VLM 质检记录，返回 `ArtifactDetail`）
+  - `PATCH /api/artifacts/:id/pin`（`X-Webui-Action: confirm`，切换定稿星标，返回 `ArtifactDetail`）
+  - `DELETE /api/artifacts/:id`（`X-Webui-Action: confirm`，仅移除台账记录，返回 `{ deleted: true, id }`）
+  - `POST /api/artifacts/rework`（`X-Webui-Action: confirm`，将选中待返工项格式化并通过现有会话消息队列串行投递给 Agent；目标 `sessionId` 不存在或 `cwd` 不匹配返回 `400`/`404`，Worker 运行中走 `follow_up`，空闲或冷态走 `prompt`）
+  - `POST /api/internal/artifacts`（仅回环 + `x-webui-internal-token`，主服务与 `internalBridgeServer` 同步注册；支持 `register` / `review` / `list`，写操作执行服务端 `interactive: false` 权限校验，非 `allow` 返回 `403`）
+- **内置工具、权限与编排兼容**：
+  - 在 `webui-tools-extension.ts` 注册 `artifact_register`、`artifact_review`（默认 `reviewerKind: "vlm"`）、`artifact_list`（单次绑定 `session_shutdown` 监听）。
+  - `permission-guard.ts`：`artifact_list` 全档位放行；`artifact_register` 与 `artifact_review` 在 `read_only` 下阻断，在 `workspace_only` / `guardrail` 下放行（仍由后端校验工作区路径边界）。
+  - `orchestrator-core.ts`：主模只读阶段放行 `artifact_list`，拦截 `artifact_register` / `artifact_review`。
+  - 严格保持 `PI_WEBUI_SUBAGENT`、`PI_WEBUI_AGENT_DIR`、`PI_WEBUI_SESSION_ID`、`PI_WEBUI_AGENT_ID`、`webui-swarm.json` 与 `pi-gemini-purge` 兼容。

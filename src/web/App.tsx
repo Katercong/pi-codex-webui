@@ -5,7 +5,7 @@ import { AppShell } from "./components/AppShell";
 import { Sidebar } from "./components/sidebar";
 import { ChatPane } from "./components/chat";
 import { Composer } from "./components/composer";
-import { Lightbox, ReviewDrawer } from "./components/drawer";
+import { ArtifactStudioModal, Lightbox, ReviewDrawer } from "./components/drawer";
 import {
   ExtensionUiModal,
   FeedbackModal,
@@ -32,6 +32,8 @@ function Workbench() {
     statusItems,
     pendingUi,
     lightbox,
+    artifactStudioOpen,
+    closeArtifactStudio,
     refreshProviders,
     setDrawerOpen,
     drawerOpen,
@@ -96,6 +98,10 @@ function Workbench() {
 
       if (event.key !== "Escape") return;
       if (lightbox.open) return;
+      if (artifactStudioOpen) {
+        closeArtifactStudio();
+        return;
+      }
 
       if (extUiOpen) {
         closeExtUi();
@@ -158,6 +164,8 @@ function Workbench() {
     extUiOpen,
     feedbackOpen,
     lightbox.open,
+    artifactStudioOpen,
+    closeArtifactStudio,
     modelManagerOpen,
     newSessionOpen,
     pluginsOpen,
@@ -227,6 +235,7 @@ function Workbench() {
       <ExtensionUiModal open={extUiOpen} request={activeExtUiRequest} onClose={closeExtUi} />
       <WorkerLimitModal open={workerLimitOpen} onClose={() => setWorkerLimitOpen(false)} />
       <RewindModal />
+      <ArtifactStudioModal />
       <Lightbox />
       <ToastContainer />
     </>

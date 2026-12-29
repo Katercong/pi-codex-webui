@@ -5,5 +5,7 @@ export { FilesPreviewTab } from "./FilesPreviewTab";
 export { FileTree, type FileTreeProps } from "./FileTree";
 export { FilePreviewPane, type FilePreviewPaneProps } from "./FilePreviewPane";
 export { JobsTab } from "./JobsTab";
+export { ArtifactsTab } from "./ArtifactsTab";
+export { ArtifactStudioModal } from "./ArtifactStudioModal";
 export { PanelFrame } from "./PanelFrame";
 export { Lightbox } from "./Lightbox";

@@ -5,6 +5,7 @@ import type { OrchestratorRuntimeState } from "./orchestrator.js";
  */
 
 import type { ContextUsage, ImageAttachment, SessionSummary, ThinkingLevel } from "./session.js";
+import type { ArtifactItem } from "./artifacts.js";
 import type { BackgroundJobSummary } from "./jobs.js";
 import type { TaskPlanSnapshot } from "./plan.js";
 import type { SwarmSessionSnapshot } from "./swarm.js";
@@ -204,6 +205,18 @@ export type ServerWsMessage =
       cwd: string;
       lines: string[];
       totalLines: number;
+    }
+  | {
+      type: "artifactUpdated";
+      artifact: ArtifactItem;
+    }
+  | {
+      type: "artifactsBatchImported";
+      cwd: string;
+      batchId: string;
+      importedCount: number;
+      updatedCount: number;
+      skippedCount: number;
     }
   | {
       type: "error";

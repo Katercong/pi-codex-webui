@@ -1,0 +1,227 @@
+/**
+ * 多模态产物评审台与 VLM 质检谱系契约（SPEC.md §多模态产物评审台与 VLM 质检谱系）。
+ * 字段统一 camelCase，与后端 SQLite / REST / WS / 内置工具严格对齐。
+ */
+
+/** 产物媒体类型（本版仅入库图片，预留 video 扩展字段）。 */
+export type ArtifactMediaKind = "image" | "video";
+
+/** 产物评审裁决。 */
+export type ArtifactVerdict = "pending" | "pass" | "revise" | "reject";
+
+/** 评审者类型：人工或 VLM 自动质检。 */
+export type ArtifactReviewerKind = "human" | "vlm";
+
+/** 从 PNG 文本块或调用参数提取的生成元数据。 */
+export interface ArtifactParams {
+  prompt?: string;
+  negativePrompt?: string;
+  model?: string;
+  seed?: string | number;
+  steps?: number;
+  cfg?: number;
+  sampler?: string;
+  scheduler?: string;
+  lora?: string[];
+  extra?: Record<string, unknown>;
+}
+
+/** 单条质检/人工评审记录（只追加，保留完整谱系）。 */
+export interface ArtifactReviewRecord {
+  id: string;
+  artifactId: string;
+  reviewerKind: ArtifactReviewerKind;
+  reviewerName: string;
+  verdict: ArtifactVerdict;
+  score: number | null;
+  note: string;
+  tags: string[];
+  createdAt: string;
+}
+
+/** 产物台账摘要（列表、WS 推送与版本链共用）。 */
+export interface ArtifactItem {
+  id: string;
+  batchId: string;
+  groupKey: string;
+  version: number;
+  parentArtifactId: string | null;
+  mediaKind: ArtifactMediaKind;
+  cwd: string;
+  sessionId: string | null;
+  jobId: string | null;
+  jobItemId: string | null;
+  path: string;
+  title: string;
+  mimeType: string;
+  sizeBytes: number;
+  width: number | null;
+  height: number | null;
+  sha256: string;
+  pinned: boolean;
+  params: ArtifactParams | null;
+  latestVerdict: ArtifactVerdict;
+  latestHumanVerdict: ArtifactVerdict | null;
+  latestVlmVerdict: ArtifactVerdict | null;
+  latestVlmScore: number | null;
+  latestVlmNote: string | null;
+  latestNote: string | null;
+  reviewCount: number;
+  createdAt: string;
+  updatedAt: string;
+  revision: number;
+}
+
+/** 产物详情（含评审历史与同组版本链）。 */
+export interface ArtifactDetail extends ArtifactItem {
+  reviews: ArtifactReviewRecord[];
+  versions: ArtifactItem[];
+}
+
+/** 批次汇总（用于抽屉与宽屏评审台批次切换）。 */
+export interface ArtifactBatchSummary {
+  batchId: string;
+  cwd: string;
+  title: string;
+  totalCount: number;
+  groupCount: number;
+  passedCount: number;
+  reviseCount: number;
+  rejectCount: number;
+  pendingCount: number;
+  pinnedCount: number;
+  latestJobId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** GET /api/artifacts 响应。 */
+export interface ArtifactListResponse {
+  items: ArtifactItem[];
+  batches: ArtifactBatchSummary[];
+  total: number;
+}
+
+/** POST /api/artifacts 与工具 artifact_register 请求体。 */
+export interface ArtifactRegisterRequest {
+  cwd: string;
+  path: string;
+  batchId?: string;
+  batchTitle?: string;
+  groupKey?: string;
+  title?: string;
+  parentArtifactId?: string | null;
+  sessionId?: string | null;
+  jobId?: string | null;
+  jobItemId?: string | null;
+  params?: ArtifactParams | null;
+}
+
+/** POST /api/artifacts/:id/reviews 与工具 artifact_review 请求体。 */
+export interface ArtifactReviewRequest {
+  reviewerKind?: ArtifactReviewerKind;
+  reviewerName?: string;
+  verdict: ArtifactVerdict;
+  score?: number | null;
+  note?: string;
+  tags?: string[];
+}
+
+/** POST /api/artifacts/import-dir 请求体。 */
+export interface ArtifactImportDirRequest {
+  cwd: string;
+  dir: string;
+  batchId?: string;
+  batchTitle?: string;
+  sessionId?: string | null;
+}
+
+/** POST /api/artifacts/import-dir 响应。 */
+export interface ArtifactImportDirResponse {
+  batchId: string;
+  dir: string;
+  scannedCount: number;
+  importedCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  items: ArtifactItem[];
+  truncated: boolean;
+}
+
+/** 返工指令中的单个产物摘要。 */
+export interface ArtifactReworkSelection {
+  id: string;
+  groupKey: string;
+  version: number;
+  title: string;
+  path: string;
+  verdict: ArtifactVerdict;
+  score?: number | null;
+  note?: string | null;
+  params?: ArtifactParams | null;
+}
+
+/** POST /api/artifacts/rework 请求体。 */
+export interface ArtifactReworkDispatchRequest {
+  cwd: string;
+  sessionId: string;
+  batchId?: string;
+  batchTitle?: string;
+  artifactIds: string[];
+  instruction?: string;
+}
+
+/** POST /api/artifacts/rework 响应。 */
+export interface ArtifactReworkDispatchResponse {
+  ok: boolean;
+  sessionId: string;
+  delivery: "prompt" | "follow_up";
+  dispatchedCount: number;
+  prompt: string;
+}
+
+const VERDICT_TEXT: Record<ArtifactVerdict, string> = {
+  pending: "待评审",
+  pass: "已通过",
+  revise: "待返工",
+  reject: "已驳回",
+};
+
+/**
+ * 将待返工产物清单格式化为简洁中文提示词，供「回填输入框」与「发给 Agent 返工」复用。
+ */
+export function formatArtifactReworkPrompt(
+  batchTitle: string | null | undefined,
+  items: ArtifactReworkSelection[],
+  extraInstruction?: string | null,
+): string {
+  const header = batchTitle?.trim()
+    ? `请根据评审意见返工批次「${batchTitle.trim()}」中的以下产物：`
+    : "请根据评审意见返工以下产物：";
+  const lines: string[] = [header];
+  for (const item of items) {
+    const verdictLabel = VERDICT_TEXT[item.verdict] ?? item.verdict;
+    const parts: string[] = [`- ${item.title || item.groupKey}（v${item.version} · ${verdictLabel}）`, `路径：\`${item.path}\``];
+    if (typeof item.score === "number" && Number.isFinite(item.score)) {
+      parts.push(`VLM 评分：${Math.round(item.score)}`);
+    }
+    if (item.note?.trim()) {
+      parts.push(`意见：${item.note.trim().replace(/\s+/g, " ")}`);
+    }
+    const seed = item.params?.seed;
+    const model = item.params?.model;
+    if (model || (seed !== undefined && seed !== null && String(seed).trim() !== "")) {
+      const meta: string[] = [];
+      if (model) meta.push(`模型=${model}`);
+      if (seed !== undefined && seed !== null && String(seed).trim() !== "") meta.push(`seed=${seed}`);
+      parts.push(`参数：${meta.join("，")}`);
+    }
+    lines.push(parts.join(" | "));
+  }
+  if (extraInstruction?.trim()) {
+    lines.push("", `补充要求：${extraInstruction.trim()}`);
+  } else {
+    lines.push("", "要求：保留已有版本文件，生成新版本并调用 `artifact_register` 登记到同组（`groupKey` 保持不变）。");
+  }
+  return lines.join("\n");
+}

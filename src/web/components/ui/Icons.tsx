@@ -464,6 +464,46 @@ export function IconActivity(props: IconProps) {
   );
 }
 
+export function IconGrid(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="3" width="7" height="7" rx="1.2" />
+      <rect x="14" y="3" width="7" height="7" rx="1.2" />
+      <rect x="3" y="14" width="7" height="7" rx="1.2" />
+      <rect x="14" y="14" width="7" height="7" rx="1.2" />
+    </Svg>
+  );
+}
+
+export function IconPin(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M12 17v5" />
+      <path d="M8 3h8l-1 6 3 3v2H6v-2l3-3-1-6Z" />
+    </Svg>
+  );
+}
+
+export function IconColumns(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M12 4v16" />
+    </Svg>
+  );
+}
+
+export function IconMaximize(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M15 3h6v6" />
+      <path d="M9 21H3v-6" />
+      <path d="M21 3l-7 7" />
+      <path d="M3 21l7-7" />
+    </Svg>
+  );
+}
+
 /** 默认导出：供调用方按需聚合使用。 */
 export const Icons = {
   SidebarLeft: IconSidebarLeft,
@@ -508,4 +548,8 @@ export const Icons = {
   Terminal: IconTerminal,
   Refresh: IconRefresh,
   Activity: IconActivity,
+  Grid: IconGrid,
+  Pin: IconPin,
+  Columns: IconColumns,
+  Maximize: IconMaximize,
 };

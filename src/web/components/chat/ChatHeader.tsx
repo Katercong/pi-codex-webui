@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { SessionTitleInput } from "../ui/SessionTitleInput";
 import { useApp } from "../../state/AppProvider";
-import { IconActivity, IconDrawerRight, IconNewSession, IconSidebarLeft } from "../ui/Icons";
+import { IconActivity, IconDrawerRight, IconGrid, IconNewSession, IconSidebarLeft } from "../ui/Icons";
 
 export interface ChatHeaderProps {
   onOpenNewSession?: () => void;
@@ -24,13 +24,18 @@ export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
 
     changes,
     jobs,
+    artifacts,
+    artifactStudioOpen,
     drawerTab,
     openJobsDrawer,
+    openArtifactStudio,
   } = useApp();
 
   const activeJobs = jobs.filter((j) => j.status === "running" || j.status === "queued");
   const errorJobs = jobs.filter((j) => j.status === "failed" || j.status === "partial");
   const showJobsCapsule = activeJobs.length > 0 || errorJobs.length > 0 || (drawerOpen && drawerTab === "jobs");
+  const reviseArtifactCount = artifacts.filter((a) => a.latestVerdict === "revise").length;
+  const showArtifactsCapsule = artifacts.length > 0 || artifactStudioOpen;
   const primaryActiveJob = activeJobs[0];
   const jobsCapsuleLabel =
     activeJobs.length > 0
@@ -157,6 +162,20 @@ export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
               <IconActivity className="topbar-job-icon" />
             )}
             <span className="tnum">{jobsCapsuleLabel}</span>
+          </button>
+        )}
+
+        {showArtifactsCapsule && (
+          <button
+            type="button"
+            className={`text-btn bordered topbar-artifact-capsule${reviseArtifactCount > 0 ? " is-warn" : ""}`}
+            aria-pressed={artifactStudioOpen}
+            title="打开宽屏产物评审台"
+            onClick={() => openArtifactStudio()}
+          >
+            <IconGrid className="topbar-artifact-icon" />
+            <span>评审台</span>
+            <span className="tnum">{artifacts.length}</span>
           </button>
         )}
 

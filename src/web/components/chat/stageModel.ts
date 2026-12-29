@@ -285,6 +285,41 @@ export function classifyTool(tool: ToolExecutionItem): ToolClassification {
       shortTarget: jobId.slice(0, 24),
     };
   }
+  if (lower === "artifact_register") {
+    const p = typeof tool.args.path === "string" ? tool.args.path.trim() : "";
+    const title = typeof tool.args.title === "string" ? tool.args.title.trim() : "";
+    return {
+      kind: "write",
+      verb: "登记产物",
+      activeLabel: "正在登记产物",
+      doneVerb: "登记了产物",
+      target: title || p,
+      shortTarget: compactTarget(title || p, tool.toolName),
+    };
+  }
+  if (lower === "artifact_review") {
+    const verdict = typeof tool.args.verdict === "string" ? tool.args.verdict.trim() : "";
+    const id = typeof tool.args.artifactId === "string" ? tool.args.artifactId.trim() : "";
+    return {
+      kind: "other",
+      verb: "质检产物",
+      activeLabel: "正在质检产物",
+      doneVerb: "质检了产物",
+      target: verdict || id,
+      shortTarget: (verdict || id).slice(0, 24),
+    };
+  }
+  if (lower === "artifact_list") {
+    const batchId = typeof tool.args.batchId === "string" ? tool.args.batchId.trim() : "";
+    return {
+      kind: "ls",
+      verb: "查询产物",
+      activeLabel: "正在查询产物列表",
+      doneVerb: "查询了产物列表",
+      target: batchId,
+      shortTarget: batchId.slice(0, 24),
+    };
+  }
   if (lower === "exit_plan_mode") {
     const summary = typeof tool.args.summary === "string" ? tool.args.summary.trim() : "";
     return {
@@ -364,6 +399,9 @@ export function classifyToolName(toolName: string | null | undefined): string {
   if (lower === "swarm") return "多代理协同";
   if (lower === "exit_plan_mode") return "移交底模执行";
   if (lower === "hand_back_to_planner") return "回交主模复核";
+  if (lower === "artifact_register") return "登记产物";
+  if (lower === "artifact_review") return "质检产物";
+  if (lower === "artifact_list") return "查询产物";
   if (lower === "web_search") return "联网搜索";
   if (lower === "web_fetch") return "读取网页";
   const mcp = parseMcpToolName(toolName);

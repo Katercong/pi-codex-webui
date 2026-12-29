@@ -7,6 +7,14 @@
 import type {
   AgentPermissionMode,
   AgentPermissionStatus,
+  ArtifactDetail,
+  ArtifactImportDirRequest,
+  ArtifactImportDirResponse,
+  ArtifactListResponse,
+  ArtifactRegisterRequest,
+  ArtifactReviewRequest,
+  ArtifactReworkDispatchRequest,
+  ArtifactReworkDispatchResponse,
   BackgroundJobDetail,
   BackgroundJobListResponse,
   BackgroundJobLogsResponse,
@@ -1051,6 +1059,80 @@ export class LiveTransport implements CodexTransport {
       method: "POST",
       headers: { "X-Webui-Action": "confirm" },
       body: JSON.stringify({ cwd }),
+    });
+  }
+
+  /* ------------------------------ 多模态产物评审台 ------------------------------ */
+
+  listArtifacts(params?: {
+    cwd?: string;
+    batchId?: string;
+    groupKey?: string;
+    verdict?: string;
+    pinned?: boolean;
+    q?: string;
+    limit?: number;
+  }): Promise<ArtifactListResponse> {
+    const query = new URLSearchParams();
+    if (params?.cwd) query.set("cwd", params.cwd);
+    if (params?.batchId) query.set("batchId", params.batchId);
+    if (params?.groupKey) query.set("groupKey", params.groupKey);
+    if (params?.verdict) query.set("verdict", params.verdict);
+    if (params?.pinned !== undefined) query.set("pinned", params.pinned ? "true" : "false");
+    if (params?.q) query.set("q", params.q);
+    if (params?.limit !== undefined) query.set("limit", String(params.limit));
+    const qs = query.toString();
+    return this.request<ArtifactListResponse>(`/api/artifacts${qs ? `?${qs}` : ""}`);
+  }
+
+  registerArtifact(body: ArtifactRegisterRequest): Promise<ArtifactDetail> {
+    return this.request<ArtifactDetail>("/api/artifacts", {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  getArtifact(id: string): Promise<ArtifactDetail> {
+    return this.request<ArtifactDetail>(`/api/artifacts/${encodeURIComponent(id)}`);
+  }
+
+  reviewArtifact(id: string, body: ArtifactReviewRequest): Promise<ArtifactDetail> {
+    return this.request<ArtifactDetail>(`/api/artifacts/${encodeURIComponent(id)}/reviews`, {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  pinArtifact(id: string, pinned: boolean): Promise<ArtifactDetail> {
+    return this.request<ArtifactDetail>(`/api/artifacts/${encodeURIComponent(id)}/pin`, {
+      method: "PATCH",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify({ pinned }),
+    });
+  }
+
+  deleteArtifact(id: string): Promise<{ deleted: boolean; id: string }> {
+    return this.request<{ deleted: boolean; id: string }>(`/api/artifacts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: { "X-Webui-Action": "confirm" },
+    });
+  }
+
+  importArtifactsDir(body: ArtifactImportDirRequest): Promise<ArtifactImportDirResponse> {
+    return this.request<ArtifactImportDirResponse>("/api/artifacts/import-dir", {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  dispatchArtifactRework(body: ArtifactReworkDispatchRequest): Promise<ArtifactReworkDispatchResponse> {
+    return this.request<ArtifactReworkDispatchResponse>("/api/artifacts/rework", {
+      method: "POST",
+      headers: { "X-Webui-Action": "confirm" },
+      body: JSON.stringify(body),
     });
   }
 }

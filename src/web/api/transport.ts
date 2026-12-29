@@ -3,6 +3,15 @@
 import type {
   AgentPermissionMode,
   AgentPermissionStatus,
+  ArtifactBatchSummary,
+  ArtifactDetail,
+  ArtifactImportDirRequest,
+  ArtifactImportDirResponse,
+  ArtifactListResponse,
+  ArtifactRegisterRequest,
+  ArtifactReviewRequest,
+  ArtifactReworkDispatchRequest,
+  ArtifactReworkDispatchResponse,
   BackgroundJobDetail,
   BackgroundJobListResponse,
   BackgroundJobLogsResponse,
@@ -317,4 +326,25 @@ export interface CodexTransport {
   saveComputeProbeConfig(body: ComputeProbeConfigUpdateRequest): Promise<ComputeProbeSnapshot>;
   checkComputeProbe(cwd: string): Promise<ComputeProbeActionResponse>;
   stopComputeProbe(cwd: string): Promise<ComputeProbeActionResponse>;
+
+  /* ------------------------------ 多模态产物评审台 ------------------------------ */
+
+  listArtifacts(params?: {
+    cwd?: string;
+    batchId?: string;
+    groupKey?: string;
+    verdict?: string;
+    pinned?: boolean;
+    q?: string;
+    limit?: number;
+  }): Promise<ArtifactListResponse>;
+  registerArtifact(body: ArtifactRegisterRequest): Promise<ArtifactDetail>;
+  getArtifact(id: string): Promise<ArtifactDetail>;
+  reviewArtifact(id: string, body: ArtifactReviewRequest): Promise<ArtifactDetail>;
+  pinArtifact(id: string, pinned: boolean): Promise<ArtifactDetail>;
+  deleteArtifact(id: string): Promise<{ deleted: boolean; id: string }>;
+  importArtifactsDir(body: ArtifactImportDirRequest): Promise<ArtifactImportDirResponse>;
+  dispatchArtifactRework(body: ArtifactReworkDispatchRequest): Promise<ArtifactReworkDispatchResponse>;
 }
+
+export type { ArtifactBatchSummary };

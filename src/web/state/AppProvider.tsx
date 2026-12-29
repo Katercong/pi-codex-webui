@@ -28,6 +28,13 @@ import {
 
 import type {
   AgentPermissionMode,
+  ArtifactBatchSummary,
+  ArtifactDetail,
+  ArtifactImportDirResponse,
+  ArtifactItem,
+  ArtifactReviewRequest,
+  ArtifactReworkDispatchRequest,
+  ArtifactReworkDispatchResponse,
   BackgroundJobDetail,
   BackgroundJobSummary,
   ChatMessage,
@@ -100,7 +107,7 @@ export interface ToastItem {
   undo?: () => void;
 }
 
-export type DrawerTab = "changes" | "files" | "jobs" | "panel";
+export type DrawerTab = "changes" | "files" | "jobs" | "artifacts" | "panel";
 export type DiffMode = "unified" | "split";
 
 export interface AdHocPanelState {
@@ -364,6 +371,39 @@ export interface AppState {
   checkComputeProbe: (expectedCwd?: string) => Promise<void>;
   stopComputeProbe: (expectedCwd?: string) => Promise<void>;
   openJobsDrawer: (jobId?: string) => void;
+
+  /* 多模态产物评审台 */
+  artifacts: ArtifactItem[];
+  artifactBatches: ArtifactBatchSummary[];
+  selectedArtifactBatchId: string | null;
+  activeArtifactDetail: ArtifactDetail | null;
+  artifactStudioOpen: boolean;
+  artifactsLoading: boolean;
+  artifactsBusy: boolean;
+  refreshArtifacts: (batchId?: string | null) => Promise<void>;
+  selectArtifactBatch: (batchId: string | null) => Promise<void>;
+  selectArtifact: (id: string | null) => Promise<void>;
+  reviewArtifact: (
+    id: string,
+    body: ArtifactReviewRequest,
+    expectedCwd?: string,
+  ) => Promise<ArtifactDetail | null>;
+  pinArtifact: (id: string, pinned: boolean, expectedCwd?: string) => Promise<ArtifactDetail | null>;
+  deleteArtifact: (id: string, expectedCwd?: string) => Promise<boolean>;
+  importArtifactsDir: (
+    dir: string,
+    options?: { batchId?: string; batchTitle?: string; expectedCwd?: string },
+  ) => Promise<ArtifactImportDirResponse | null>;
+  dispatchArtifactRework: (
+    body: Omit<ArtifactReworkDispatchRequest, "cwd" | "sessionId"> & {
+      cwd?: string;
+      sessionId?: string;
+    },
+    expectedCwd?: string,
+  ) => Promise<ArtifactReworkDispatchResponse | null>;
+  openArtifactsDrawer: (batchId?: string | null) => void;
+  openArtifactStudio: (artifactId?: string | null, batchId?: string | null) => void;
+  closeArtifactStudio: () => void;
 
   /* Lightbox */
   lightbox: LightboxState;
@@ -833,6 +873,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const jobWsTouchRef = useRef(new Map<string, number>());
   const jobsTickRef = useRef(0);
   selectedJobIdRef.current = selectedJobId;
+  const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
+  const [artifactBatches, setArtifactBatches] = useState<ArtifactBatchSummary[]>([]);
+  const [selectedArtifactBatchId, setSelectedArtifactBatchId] = useState<string | null>(null);
+  const [activeArtifactDetail, setActiveArtifactDetail] = useState<ArtifactDetail | null>(null);
+  const [artifactStudioOpen, setArtifactStudioOpen] = useState(false);
+  const [artifactsLoading, setArtifactsLoading] = useState(false);
+  const [artifactsBusy, setArtifactsBusy] = useState(false);
+  const selectedArtifactBatchIdRef = useRef<string | null>(null);
+  const activeArtifactIdRef = useRef<string | null>(null);
+  const artifactsTickRef = useRef(0);
+  const artifactWsTouchRef = useRef(new Map<string, number>());
+  selectedArtifactBatchIdRef.current = selectedArtifactBatchId;
+  activeArtifactIdRef.current = activeArtifactDetail?.id ?? null;
   const [selectedChangePath, setSelectedChangePath] = useState<string | null>(null);
   const [filePreview, setFilePreview] = useState<FsFilePreviewResponse | null>(null);
 
@@ -1306,6 +1359,72 @@ export function AppProvider({ children }: { children: ReactNode }) {
             logTotalLines: message.totalLines,
           };
         });
+        return;
+      }
+      if (message.type === "artifactUpdated") {
+        const incoming = message.artifact;
+        artifactWsTouchRef.current.set(incoming.id, ++artifactsTickRef.current);
+        const currentCwd = activeCwdRef.current;
+        if (!currentCwd || incoming.cwd === currentCwd) {
+          setArtifacts((prev) => {
+            const existing = prev.find((a) => a.id === incoming.id);
+            if (existing && incoming.revision < existing.revision) return prev;
+            const next = [incoming, ...prev.filter((a) => a.id !== incoming.id)];
+            next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            return next;
+          });
+          if (activeArtifactIdRef.current === incoming.id) {
+            void transport
+              .getArtifact(incoming.id)
+              .then((detail) => {
+                if (activeArtifactIdRef.current !== detail.id) return;
+                setActiveArtifactDetail((prev) =>
+                  prev && prev.id === detail.id && detail.revision < prev.revision ? prev : detail,
+                );
+              })
+              .catch(() => {});
+          }
+          // 轻刷批次计数，保持左侧批次统计一致
+          void transport
+            .listArtifacts({ cwd: currentCwd ?? incoming.cwd })
+            .then((res) => {
+              if (activeCwdRef.current && res.batches.some((b) => b.cwd !== activeCwdRef.current)) return;
+              setArtifactBatches(res.batches);
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+      if (message.type === "artifactsBatchImported") {
+        const currentCwd = activeCwdRef.current;
+        if (!currentCwd || message.cwd === currentCwd) {
+          const reqCwd = currentCwd ?? message.cwd;
+          const reqTick = artifactsTickRef.current;
+          void transport
+            .listArtifacts({ cwd: reqCwd })
+            .then((res) => {
+              if (activeCwdRef.current && activeCwdRef.current !== reqCwd) return;
+              setArtifactBatches(res.batches);
+              setArtifacts((prev) => {
+                const byId = new Map(prev.map((a) => [a.id, a]));
+                const next: ArtifactItem[] = [];
+                for (const item of res.items) {
+                  const existing = byId.get(item.id);
+                  next.push(existing && existing.revision > item.revision ? existing : item);
+                  byId.delete(item.id);
+                }
+                for (const leftover of byId.values()) {
+                  if (leftover.cwd !== reqCwd) continue;
+                  if ((artifactWsTouchRef.current.get(leftover.id) ?? 0) > reqTick) {
+                    next.push(leftover);
+                  }
+                }
+                next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+                return next;
+              });
+            })
+            .catch(() => {});
+        }
         return;
       }
       if (message.type === "sessionUpdated") {
@@ -3016,6 +3135,347 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [selectJob],
   );
 
+  const mergeArtifactDetail = (
+    prev: ArtifactDetail | null,
+    detail: ArtifactDetail,
+  ): ArtifactDetail => {
+    if (!prev || prev.id !== detail.id) return detail;
+    if (detail.revision < prev.revision) return prev;
+    return detail;
+  };
+
+  const upsertArtifactItem = (prev: ArtifactItem[], item: ArtifactItem): ArtifactItem[] => {
+    const existing = prev.find((a) => a.id === item.id);
+    if (existing && item.revision < existing.revision) return prev;
+    const next = [item, ...prev.filter((a) => a.id !== item.id)];
+    next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return next;
+  };
+
+  const refreshArtifacts = useCallback(
+    async (batchId?: string | null) => {
+      if (!transport) return;
+      const cwd = activeCwdRef.current;
+      if (!cwd) {
+        setArtifacts([]);
+        setArtifactBatches([]);
+        setActiveArtifactDetail(null);
+        return;
+      }
+      const reqStartTick = artifactsTickRef.current;
+      setArtifactsLoading(true);
+      try {
+        const res = await transport.listArtifacts({ cwd });
+        if (activeCwdRef.current !== cwd) return;
+        setArtifactBatches(res.batches);
+        setArtifacts((prev) => {
+          const byId = new Map(prev.map((a) => [a.id, a]));
+          const next: ArtifactItem[] = [];
+          for (const item of res.items) {
+            const existing = byId.get(item.id);
+            if (existing && existing.revision > item.revision) {
+              next.push(existing);
+            } else {
+              next.push(item);
+            }
+            byId.delete(item.id);
+          }
+          for (const leftover of byId.values()) {
+            if (leftover.cwd !== cwd) continue;
+            if ((artifactWsTouchRef.current.get(leftover.id) ?? 0) > reqStartTick) {
+              next.push(leftover);
+            }
+          }
+          next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+          return next;
+        });
+
+        const nextBatchId =
+          batchId !== undefined
+            ? batchId
+            : selectedArtifactBatchIdRef.current &&
+                res.batches.some((b) => b.batchId === selectedArtifactBatchIdRef.current)
+              ? selectedArtifactBatchIdRef.current
+              : res.batches[0]?.batchId ?? null;
+        if (nextBatchId !== selectedArtifactBatchIdRef.current) {
+          setSelectedArtifactBatchId(nextBatchId);
+          selectedArtifactBatchIdRef.current = nextBatchId;
+        }
+
+        const currentId = activeArtifactIdRef.current;
+        if (currentId && res.items.some((a) => a.id === currentId)) {
+          void transport
+            .getArtifact(currentId)
+            .then((detail) => {
+              if (activeCwdRef.current === cwd && activeArtifactIdRef.current === currentId) {
+                setActiveArtifactDetail((prev) => mergeArtifactDetail(prev, detail));
+              }
+            })
+            .catch(() => {});
+        } else if (currentId && !res.items.some((a) => a.id === currentId)) {
+          setActiveArtifactDetail(null);
+        }
+      } catch {
+        /* 静默保留现有列表 */
+      } finally {
+        setArtifactsLoading(false);
+      }
+    },
+    [transport],
+  );
+
+  const selectArtifactBatch = useCallback(async (batchId: string | null) => {
+    setSelectedArtifactBatchId(batchId);
+    selectedArtifactBatchIdRef.current = batchId;
+  }, []);
+
+  const selectArtifact = useCallback(
+    async (id: string | null) => {
+      if (!transport || !id) {
+        setActiveArtifactDetail(null);
+        activeArtifactIdRef.current = null;
+        return;
+      }
+      activeArtifactIdRef.current = id;
+      const cwd = activeCwdRef.current;
+      try {
+        const detail = await transport.getArtifact(id);
+        if (activeArtifactIdRef.current !== id) return;
+        if (cwd && detail.cwd !== cwd) return;
+        setActiveArtifactDetail((prev) => mergeArtifactDetail(prev, detail));
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "读取产物详情失败", "warn");
+      }
+    },
+    [transport, pushToast],
+  );
+
+  const reviewArtifact = useCallback(
+    async (id: string, body: ArtifactReviewRequest, expectedCwd?: string) => {
+      if (!transport) return null;
+      const cwd = activeCwdRef.current;
+      if (expectedCwd && cwd !== expectedCwd) {
+        pushToast("工作区已切换，已取消提交评审", "warn");
+        return null;
+      }
+      setArtifactsBusy(true);
+      try {
+        const detail = await transport.reviewArtifact(id, body);
+        artifactWsTouchRef.current.set(detail.id, ++artifactsTickRef.current);
+        if (!activeCwdRef.current || detail.cwd === activeCwdRef.current) {
+          setArtifacts((prev) => upsertArtifactItem(prev, detail));
+          if (activeArtifactIdRef.current === detail.id) {
+            setActiveArtifactDetail((prev) => mergeArtifactDetail(prev, detail));
+          }
+          void refreshArtifacts(selectedArtifactBatchIdRef.current);
+        }
+        return detail;
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "提交评审失败", "err");
+        return null;
+      } finally {
+        setArtifactsBusy(false);
+      }
+    },
+    [transport, pushToast, refreshArtifacts],
+  );
+
+  const pinArtifact = useCallback(
+    async (id: string, pinned: boolean, expectedCwd?: string) => {
+      if (!transport) return null;
+      const cwd = activeCwdRef.current;
+      if (expectedCwd && cwd !== expectedCwd) {
+        pushToast("工作区已切换，已取消星标操作", "warn");
+        return null;
+      }
+      setArtifactsBusy(true);
+      try {
+        const detail = await transport.pinArtifact(id, pinned);
+        artifactWsTouchRef.current.set(detail.id, ++artifactsTickRef.current);
+        if (!activeCwdRef.current || detail.cwd === activeCwdRef.current) {
+          setArtifacts((prev) => upsertArtifactItem(prev, detail));
+          if (activeArtifactIdRef.current === detail.id) {
+            setActiveArtifactDetail((prev) => mergeArtifactDetail(prev, detail));
+          }
+          void refreshArtifacts(selectedArtifactBatchIdRef.current);
+        }
+        return detail;
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "更新定稿标记失败", "err");
+        return null;
+      } finally {
+        setArtifactsBusy(false);
+      }
+    },
+    [transport, pushToast, refreshArtifacts],
+  );
+
+  const deleteArtifact = useCallback(
+    async (id: string, expectedCwd?: string) => {
+      if (!transport) return false;
+      const cwd = activeCwdRef.current;
+      if (expectedCwd && cwd !== expectedCwd) {
+        pushToast("工作区已切换，已取消删除", "warn");
+        return false;
+      }
+      setArtifactsBusy(true);
+      try {
+        await transport.deleteArtifact(id);
+        setArtifacts((prev) => prev.filter((a) => a.id !== id));
+        if (activeArtifactIdRef.current === id) {
+          setActiveArtifactDetail(null);
+          activeArtifactIdRef.current = null;
+        }
+        void refreshArtifacts(selectedArtifactBatchIdRef.current);
+        pushToast("已从评审台移除（保留原图）", "ok");
+        return true;
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "移除产物失败", "err");
+        return false;
+      } finally {
+        setArtifactsBusy(false);
+      }
+    },
+    [transport, pushToast, refreshArtifacts],
+  );
+
+  const importArtifactsDir = useCallback(
+    async (
+      dir: string,
+      options?: { batchId?: string; batchTitle?: string; expectedCwd?: string },
+    ) => {
+      if (!transport) return null;
+      const cwd = activeCwdRef.current;
+      if (!cwd) {
+        pushToast("请先打开工作区", "warn");
+        return null;
+      }
+      if (options?.expectedCwd && cwd !== options.expectedCwd) {
+        pushToast("工作区已切换，已取消导入", "warn");
+        return null;
+      }
+      const trimmedDir = dir.trim();
+      if (!trimmedDir) {
+        pushToast("请输入要导入的相对目录", "warn");
+        return null;
+      }
+      setArtifactsBusy(true);
+      try {
+        const res = await transport.importArtifactsDir({
+          cwd,
+          dir: trimmedDir,
+          batchId: options?.batchId,
+          batchTitle: options?.batchTitle,
+          sessionId: activeSession?.id ?? null,
+        });
+        if (activeCwdRef.current === cwd) {
+          await refreshArtifacts(res.batchId);
+        }
+        pushToast(
+          `导入完成：新增 ${res.importedCount}，更新 ${res.updatedCount}，跳过 ${res.skippedCount}`,
+          "ok",
+        );
+        return res;
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "导入目录失败", "err");
+        return null;
+      } finally {
+        setArtifactsBusy(false);
+      }
+    },
+    [transport, activeSession?.id, pushToast, refreshArtifacts],
+  );
+
+  const dispatchArtifactRework = useCallback(
+    async (
+      body: Omit<ArtifactReworkDispatchRequest, "cwd" | "sessionId"> & {
+        cwd?: string;
+        sessionId?: string;
+      },
+      expectedCwd?: string,
+    ) => {
+      if (!transport) return null;
+      const cwd = body.cwd ?? activeCwdRef.current;
+      const sessionId = body.sessionId ?? activeSession?.id;
+      if (!cwd || !sessionId) {
+        pushToast("请先打开会话后再派发返工", "warn");
+        return null;
+      }
+      if (expectedCwd && cwd !== expectedCwd) {
+        pushToast("工作区已切换，已取消派发返工", "warn");
+        return null;
+      }
+      setArtifactsBusy(true);
+      try {
+        const res = await transport.dispatchArtifactRework({
+          ...body,
+          cwd,
+          sessionId,
+        });
+        pushToast(
+          res.delivery === "follow_up" ? "已加入当前对话队列" : "已发给 Agent 返工",
+          "ok",
+        );
+        return res;
+      } catch (error) {
+        pushToast(error instanceof Error ? error.message : "派发返工失败", "err");
+        return null;
+      } finally {
+        setArtifactsBusy(false);
+      }
+    },
+    [transport, activeSession?.id, pushToast],
+  );
+
+  const openArtifactsDrawer = useCallback(
+    (batchId?: string | null) => {
+      setDrawerTab("artifacts");
+      setDrawerOpen(true);
+      if (batchId !== undefined) {
+        setSelectedArtifactBatchId(batchId);
+        selectedArtifactBatchIdRef.current = batchId;
+      }
+      void refreshArtifacts(batchId);
+    },
+    [refreshArtifacts],
+  );
+
+  const openArtifactStudio = useCallback(
+    (artifactId?: string | null, batchId?: string | null) => {
+      if (batchId !== undefined) {
+        setSelectedArtifactBatchId(batchId);
+        selectedArtifactBatchIdRef.current = batchId;
+      }
+      setArtifactStudioOpen(true);
+      void refreshArtifacts(batchId);
+      if (artifactId) {
+        void selectArtifact(artifactId);
+      }
+    },
+    [refreshArtifacts, selectArtifact],
+  );
+
+  const closeArtifactStudio = useCallback(() => {
+    setArtifactStudioOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!transport) return;
+    setArtifacts([]);
+    setArtifactBatches([]);
+    setSelectedArtifactBatchId(null);
+    selectedArtifactBatchIdRef.current = null;
+    setActiveArtifactDetail(null);
+    activeArtifactIdRef.current = null;
+    setArtifactStudioOpen(false);
+    void refreshArtifacts(null);
+  }, [transport, activeSession?.cwd, refreshArtifacts]);
+
+  useEffect(() => {
+    if (!transport || drawerTab !== "artifacts" || !drawerOpen) return;
+    void refreshArtifacts(selectedArtifactBatchIdRef.current);
+  }, [transport, drawerTab, drawerOpen, refreshArtifacts]);
+
   const discardChange = useCallback(
     async (path: string) => {
       if (!transport) return;
@@ -3649,6 +4109,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
       stopComputeProbe,
       openJobsDrawer,
 
+      artifacts,
+      artifactBatches,
+      selectedArtifactBatchId,
+      activeArtifactDetail,
+      artifactStudioOpen,
+      artifactsLoading,
+      artifactsBusy,
+      refreshArtifacts,
+      selectArtifactBatch,
+      selectArtifact,
+      reviewArtifact,
+      pinArtifact,
+      deleteArtifact,
+      importArtifactsDir,
+      dispatchArtifactRework,
+      openArtifactsDrawer,
+      openArtifactStudio,
+      closeArtifactStudio,
+
       lightbox,
       sessionImages: lightbox.open ? lightbox.items : [],
       markImageFailed,
@@ -3793,6 +4272,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       checkComputeProbe,
       stopComputeProbe,
       openJobsDrawer,
+      artifacts,
+      artifactBatches,
+      selectedArtifactBatchId,
+      activeArtifactDetail,
+      artifactStudioOpen,
+      artifactsLoading,
+      artifactsBusy,
+      refreshArtifacts,
+      selectArtifactBatch,
+      selectArtifact,
+      reviewArtifact,
+      pinArtifact,
+      deleteArtifact,
+      importArtifactsDir,
+      dispatchArtifactRework,
+      openArtifactsDrawer,
+      openArtifactStudio,
+      closeArtifactStudio,
       lightbox,
       markImageFailed,
       openLightbox,
