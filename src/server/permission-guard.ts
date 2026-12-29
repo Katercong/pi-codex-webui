@@ -244,7 +244,9 @@ export function evaluateToolCallPermission({
       ? { decision: "confirm", title: "需要确认高风险操作", detail: reason + "：" + target }
       : { decision: "block", reason };
   }
-  if (["job_status", "job_logs"].includes(toolName)) return allow;
+  if (["artifact_list", "job_status", "job_logs"].includes(toolName)) return allow;
+  if (toolName === "artifact_register" || toolName === "artifact_review")
+    return mode === "read_only" ? { decision: "block", reason: "只读模式禁止变更产物" } : allow;
   if (["job_cancel", "job_start", "job_retry"].includes(toolName) && mode === "read_only")
     return { decision: "block", reason: "只读模式禁止变更后台任务" };
   if (toolName === "job_cancel") return allow;

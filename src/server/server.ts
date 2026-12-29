@@ -1,3 +1,6 @@
+import { ArtifactsService } from "./artifacts-service.js";
+import { formatArtifactReworkPrompt, type ArtifactRegisterRequest, type ArtifactImportDirRequest,
+  type ArtifactReviewRequest, type ArtifactReworkDispatchRequest, type ArtifactReworkDispatchResponse } from "../shared/artifacts.js";
 import { JobsService, dispatchInternalJob } from "./jobs-service.js";
 import { ComputeProbeService } from "./compute-probe-service.js";
 import type { BackgroundJobDetail, BackgroundJobStartRequest, ComputeProbeConfig } from "../shared/jobs.js";
@@ -781,7 +784,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     internalBridgePromise = (async () => {
       const server = http.createServer(async (req, res) => {
         try {
-          if ((req.url !== "/api/internal/swarm" && req.url !== "/api/internal/jobs") || req.method !== "POST") {
+          if ((req.url !== "/api/internal/swarm" && req.url !== "/api/internal/jobs" && req.url !== "/api/internal/artifacts") || req.method !== "POST") {
             sendJson(res, 404, { code: "NOT_FOUND", message: "接口不存在" });
             return;
           }
@@ -792,6 +795,8 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
             sendJson(res, 401, { code: "UNAUTHORIZED", message: "未授权访问" });
             return;
           }
+          if (req.url === "/api/internal/artifacts")
+            return sendJson(res, 200, await artifactsService.handleInternalAction(await readJsonBody(req)));
           if (req.url === "/api/internal/jobs") return sendJson(res, 200, await internalJob(await readJsonBody(req)));
           const body = await readJsonBody<SwarmRequest & Record<string, unknown>>(req);
           sendJson(res, 200, await dispatchSwarm(swarmService, body));
@@ -928,6 +933,9 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     }
   }
   const jobsService = new JobsService({ agentDir, getMemoryTier });
+  const artifactsService = new ArtifactsService({ agentDir, pathGuard });
+  artifactsService.on("updated", artifact => wsHub.broadcastAll({ type: "artifactUpdated", artifact }));
+  artifactsService.on("batchImported", info => wsHub.broadcastAll({ type: "artifactsBatchImported", ...info }));
   const computeProbeService = new ComputeProbeService({ agentDir });
   async function internalJob(
     body: import("./jobs-service.js").JobsInternalRequest & Record<string, unknown>,
@@ -999,6 +1007,12 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     });
   }
   jobsService.on("jobTerminal", (job) => {
+    if (!closing && ["succeeded", "partial", "failed"].includes(job.status)) {
+      const registration = artifactsService.registerFromTerminalJob(job)
+        .then(() => {}, err => console.warn("任务产物登记失败", job.id, err))
+        .finally(() => pendingJobNotifications.delete(registration));
+      pendingJobNotifications.add(registration);
+    }
     if (closing || !job.notifyOnComplete || !job.sessionId || job.status === "cancelled") return;
     const pending = deliverJobSummaryToSession(job, false)
       .then(
@@ -1312,7 +1326,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       return;
     }
 
-    if ((pathname === "/api/internal/swarm" || pathname === "/api/internal/jobs") && method === "POST") {
+    if ((pathname === "/api/internal/swarm" || pathname === "/api/internal/jobs" || pathname === "/api/internal/artifacts") && method === "POST") {
       const candidate = req.headers["x-webui-internal-token"];
       const remote = req.socket.remoteAddress?.replace(/^::ffff:/, "");
       if (!remote || !isLoopbackHost(remote) || typeof candidate !== "string" ||
@@ -1320,6 +1334,8 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         sendJson(res, 401, { code: "UNAUTHORIZED", message: "未授权访问" });
         return;
       }
+      if (pathname === "/api/internal/artifacts")
+        return sendJson(res, 200, await artifactsService.handleInternalAction(await readJsonBody(req)));
       if (pathname === "/api/internal/jobs") return sendJson(res, 200, await internalJob(await readJsonBody(req)));
       const body = await readJsonBody<SwarmRequest & Record<string, unknown>>(req);
       sendJson(res, 200, await dispatchSwarm(swarmService, body));
@@ -1332,12 +1348,64 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     }
     const jobRoute = /^\/api\/jobs(?:\/([^/]+)(?:\/(logs|cancel|retry|notify))?)?$/.exec(pathname);
     const probeRoute = /^\/api\/compute-probe(?:\/(config|check|stop))?$/.exec(pathname);
-    if (jobRoute || probeRoute) {
+    const artifactRoute = /^\/api\/artifacts(?:\/([^/]+)(?:\/(reviews|pin))?)?$/.exec(pathname);
+    if (jobRoute || probeRoute || artifactRoute) {
       const q = url.searchParams;
       const confirm = () => {
         if (req.headers["x-webui-action"] !== "confirm")
           throw new ServerApiError("BAD_REQUEST", "请确认此操作", 400);
       };
+      if (artifactRoute) {
+        const [, id, action] = artifactRoute;
+        if (method !== "GET") confirm();
+        if (!id && method === "GET")
+          return sendJson(res, 200, await artifactsService.listArtifacts({ ...Object.fromEntries(q), cwd: q.get("cwd") || "" }));
+        if (!id && method === "POST")
+          return sendJson(res, 201, await artifactsService.registerArtifact(await readJsonBody<ArtifactRegisterRequest & Record<string, unknown>>(req)));
+        if (id === "import-dir" && !action && method === "POST")
+          return sendJson(res, 200, await artifactsService.importDirectory(await readJsonBody<ArtifactImportDirRequest & Record<string, unknown>>(req)));
+        if (id === "rework" && !action && method === "POST") {
+          const body = await readJsonBody<ArtifactReworkDispatchRequest & Record<string, unknown>>(req);
+          const { sessionId, artifactIds, batchId, batchTitle, instruction } = body;
+          if (typeof sessionId !== "string" || !sessionId.trim() || !Array.isArray(artifactIds) || !artifactIds.length ||
+              [batchId, batchTitle, instruction].some(value => value != null && typeof value !== "string"))
+            throw new ServerApiError("BAD_REQUEST", "返工参数无效");
+          const cwd = await artifactsService.workspace(body.cwd);
+          const result = await runSerializedSessionCommand(sessionId, async (): Promise<ArtifactReworkDispatchResponse> => {
+            const session = sessionIndex.getSession(sessionId);
+            if (!session) throw new ServerApiError("NOT_FOUND", "目标会话不存在");
+            if (await pathGuard.assertAllowedWorkspace(session.cwd) !== cwd)
+              throw new ServerApiError("BAD_REQUEST", "会话工作区不匹配");
+            const selected = [];
+            for (const artifactId of new Set(artifactIds)) {
+              const item = await artifactsService.checkedItem(artifactId, cwd);
+              if (batchId && item.batchId !== batchId) throw new ServerApiError("BAD_REQUEST", "产物批次不匹配");
+              selected.push({ ...item, verdict: item.latestVerdict, score: item.latestVlmScore, note: item.latestNote });
+            }
+            const prompt = formatArtifactReworkPrompt(batchTitle, selected, instruction);
+            const status = workerPool.getWorkerStatus(sessionId);
+            const delivery = status && ["running", "waitingUi", "compacting"].includes(status) ? "follow_up" : "prompt";
+            if (delivery === "prompt") await ensureWorkerForSession(sessionId);
+            const response = await workerPool.sendCommand(sessionId, delivery, { message: prompt });
+            if (response.success === false) throw new Error(response.error || "返工投递失败");
+            return { ok: true, sessionId, delivery, dispatchedCount: selected.length, prompt };
+          });
+          return sendJson(res, 200, result);
+        }
+        if (id && !action && method === "GET") {
+          const detail = await artifactsService.getArtifact(id);
+          if (!detail) throw new ServerApiError("NOT_FOUND", "产物不存在");
+          return sendJson(res, 200, detail);
+        }
+        if (action === "reviews" && method === "POST")
+          return sendJson(res, 200, await artifactsService.reviewArtifact(id, await readJsonBody<ArtifactReviewRequest & Record<string, unknown>>(req)));
+        if (action === "pin" && method === "PATCH")
+          return sendJson(res, 200, await artifactsService.pinArtifact(id, (await readJsonBody<{ pinned: boolean }>(req)).pinned));
+        if (id && !action && method === "DELETE") {
+          if (!await artifactsService.deleteArtifact(id)) throw new ServerApiError("NOT_FOUND", "产物不存在");
+          return sendJson(res, 200, { deleted: true, id });
+        }
+      }
       if (probeRoute) {
         const action = probeRoute[1];
         if (!action && method === "GET")
@@ -2721,6 +2789,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         });
         await mcpPool.disposeAll();
         await workerPool.disposeAll();
+        artifactsService.close();
         sessionIndex.close();
         for (const result of closed) if (result.status === "rejected") throw result.reason;
       })();

@@ -450,6 +450,8 @@ test("子代理扩展白名单：全局、已信任/未信任项目、停用态�
   }
   assert.deepEqual(mounted, [fs.realpathSync(purgeEntry), fs.realpathSync(projExtFile)]);
   assert.equal(calls[0].extraEnv.PI_WEBUI_SUBAGENT, "1");
+  assert.equal(calls[0].extraEnv.PI_WEBUI_AGENT_DIR, dir);
+  assert.equal(calls[0].extraEnv.PI_WEBUI_SESSION_ID, "ext-session:a1");
   assert.equal(calls[0].extraEnv.PI_WEBUI_AGENT_ID, "a1");
   assert.deepEqual(snap.agents[0].loadedExtensions, ["pi-gemini-purge", "proj-helper"]);
   assert.deepEqual(snap.agents[0].skippedExtensions, [{ entry: "missing-ext", reason: "未找到已安装的匹配扩展" }]);

@@ -760,25 +760,50 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
       properties: { ...retryFields, jobId: string, itemIds: { type: "array", items: string } },
     },
   };
-  for (const [action, { label, properties }] of Object.entries(jobTools))
+  const verdict = { enum: ["pending", "pass", "revise", "reject"] };
+  const artifactTools = {
+    register: {
+      label: "登记图片产物",
+      properties: {
+        path: string, title: string, batchId: string, batchTitle: string, groupKey: string,
+        parentArtifactId: string, jobId: string, jobItemId: string, params: { type: "object" },
+      },
+    },
+    review: {
+      label: "追加产物评审",
+      properties: {
+        artifactId: string, reviewerKind: { enum: ["vlm", "human"], default: "vlm" },
+        reviewerName: string, verdict, note: string, score: { type: "number", minimum: 0, maximum: 100 },
+        tags: { type: "array", items: string },
+      },
+    },
+    list: {
+      label: "查询产物",
+      properties: { batchId: string, groupKey: string, verdict, pinned: flag, q: string, limit: integer },
+    },
+  };
+  for (const [kind, tools] of [["job", jobTools], ["artifact", artifactTools]] as const)
+  for (const [action, { label, properties }] of Object.entries(tools))
     pi.registerTool({
-      name: "job_" + action,
+      name: kind + "_" + action,
       label,
       description: label,
       parameters: {
         type: "object",
         properties,
         additionalProperties: false,
-        required: action === "start" ? ["command"] : action === "status" ? [] : ["jobId"],
+        required: kind === "artifact"
+          ? action === "register" ? ["path"] : action === "review" ? ["artifactId", "verdict"] : []
+          : action === "start" ? ["command"] : action === "status" ? [] : ["jobId"],
       },
       async execute(_id, params, signal, _update, ctx) {
         signal?.throwIfAborted();
         const env = process.env;
         const sessionId = env.PI_WEBUI_SESSION_ID || ctx.sessionManager?.getSessionId?.() || "cli";
-        const body = { action, params, cwd: ctx.cwd || process.cwd(), sessionId };
+        const body = { action, params: action === "review" ? { reviewerKind: "vlm", ...params } : params, cwd: ctx.cwd || process.cwd(), sessionId };
         let result;
         if (env.PI_WEBUI_INTERNAL_URL && env.PI_WEBUI_INTERNAL_TOKEN) {
-          const response = await fetch(new URL("/api/internal/jobs", env.PI_WEBUI_INTERNAL_URL), {
+          const response = await fetch(new URL("/api/internal/" + kind + "s", env.PI_WEBUI_INTERNAL_URL), {
             method: "POST",
             headers: {
               "content-type": "application/json",
@@ -788,8 +813,9 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
             signal,
           });
           result = await response.json();
-          if (!response.ok) throw new Error(result.message || "后台任务请求失败");
+          if (!response.ok) throw new Error(result.message || "工具请求失败");
         } else {
+          if (kind === "artifact") throw new Error("产物工具需要连接 WebUI");
           const { JobsService, dispatchInternalJob } = await import("./jobs-service.js");
           if (!localJobs) {
             // Isolate CLI recovery from a concurrently running WebUI.
@@ -803,7 +829,7 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
         }
         return {
           content: [{ type: "text", text: JSON.stringify(result) }],
-          details: { kind: "job", action, result },
+          details: { kind, action, result },
         };
       },
     });
