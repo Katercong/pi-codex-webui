@@ -15,6 +15,7 @@ import type {
 
 import { stepsEqual } from "../../state/messageReconcile";
 import { type RunStage, useChatActions, type LightboxImage } from "../../state/AppProvider";
+import { detectLeadingSlashCommand } from "../composer/slashToken";
 import { parseUploadedFilesFromMessage } from "../composer/uploadedFiles";
 import { getFileBadge } from "../composer/uploadedFiles";
 import { ActionMenu } from "../ui/ActionMenu";
@@ -241,14 +242,25 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
 
   const renderedText = useMemo<ReactNode[]>(() => {
     const nodes: ReactNode[] = [];
+    const leading = detectLeadingSlashCommand(bodyText);
+    const content = leading ? leading.rest : bodyText;
+    if (leading) {
+      if (leading.prefix) nodes.push(leading.prefix);
+      nodes.push(
+        <span key="slash-cmd" className="slash-cmd-chip mono">
+          {leading.command}
+        </span>,
+      );
+    }
+
     let lastIndex = 0;
     MENTION_RE.lastIndex = 0;
 
     let match: RegExpExecArray | null;
     let keyIdx = 0;
-    while ((match = MENTION_RE.exec(bodyText)) !== null) {
+    while ((match = MENTION_RE.exec(content)) !== null) {
       if (match.index > lastIndex) {
-        nodes.push(bodyText.slice(lastIndex, match.index));
+        nodes.push(content.slice(lastIndex, match.index));
       }
       const filePath = match[1];
       nodes.push(
@@ -265,8 +277,8 @@ const UserBubble = memo(function UserBubble({ message }: { message: UserMessage 
       lastIndex = match.index + match[0].length;
     }
 
-    if (lastIndex < bodyText.length) {
-      nodes.push(bodyText.slice(lastIndex));
+    if (lastIndex < content.length) {
+      nodes.push(content.slice(lastIndex));
     }
     return nodes;
   }, [bodyText, handleOpenMention]);

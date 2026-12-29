@@ -1,4 +1,4 @@
-# v0.17.0 开发交接
+# v0.17.1 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,12 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **内联斜杠命令令牌保护与热更新源码/文档同步（v0.17.1）**：
+  - **发布包附带文档（`package.json`）**：`files` 补充 `SPEC.md` 与 `HANDOFF.md`，使 `releases/<ver>/` 与运行代码保持文档一致。
+  - **热更新源码同步（`webui-update-service.ts`、`server.ts`）**：托管 `systemd-release` 更新切换完成后，最佳努力扫描已注册工作区及 `pi-codex-webui/` 子目录，仅对远端匹配、处于 `main` 分支且工作区完全干净的仓库执行 `git fetch --tags` 与 `--ff-only` 同步（跳过脏仓库/非 `main`/无关仓库，失败不影响发版）。
+  - **斜杠命令高亮令牌（`slashToken.ts`、`Composer.tsx`、`MessageBubble.tsx`、`composer.css`、`chat.css`）**：通过零偏移镜像层高亮已选 `/command`，尾部 `Backspace`/头部 `Delete` 原子整块删除，内部编辑或粘连字符即退化为普通文本，已发送用户消息同步渲染 `.slash-cmd-chip`（排除 `/Users/...` 等路径）。
+  - **测试**：新增 `test/slash-token.test.ts`、`test/browser-slash-token.mjs` 与热更新源码同步单测。
 
 - **实时状态细化、对话/代码无损回滚与 Orchestrator 编排模式（v0.17.0）**：
   - **实时运行态细化（`protocol.ts`、`worker-pool.ts`、`stageModel.ts`、`ProcessPanel.tsx`、`RunStatusRow.tsx`、`ChatPane.tsx`、`MessageBubble.tsx`）**：新增 `LiveActivityStage` / `LiveActivitySnapshot` 与 `ThreadSnapshot.liveActivity`，细化 `submitting_tools`、`model_connected`、`thinking`（字符数）、`tool_preparing`（参数字节与目标预览）、`tools`、`retrying`、`waiting_ui` 等阶段；移除硬编码「等待模型响应…」，空初始 `model_connected` 不挂载空面板，全局 `[role="timer"]` 严格唯一。

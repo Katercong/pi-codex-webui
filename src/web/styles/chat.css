@@ -593,6 +593,21 @@
   border-color: var(--status-running);
 }
 
+.slash-cmd-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-right: 2px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--focus-ring);
+  background: var(--status-running-soft);
+  color: var(--status-running);
+  font-size: var(--text-ui);
+  font-weight: 500;
+  line-height: 1.4;
+  vertical-align: baseline;
+}
+
 .user-images {
   display: flex;
   flex-wrap: wrap;

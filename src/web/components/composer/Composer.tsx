@@ -33,7 +33,14 @@ import { ModelThinkingPopover } from "./ModelThinkingPopover";
 import { getPermissionOption, PermissionPopover } from "./PermissionPopover";
 import { PlusMenu } from "./PlusMenu";
 import { QueueStrip } from "./QueueStrip";
-import { SlashCommandPopover } from "./SlashCommandPopover";
+import { BUILTIN_SLASH_COMMANDS, SlashCommandPopover } from "./SlashCommandPopover";
+import {
+  applyAtomicTokenDelete,
+  extractKnownLeadingToken,
+  insertSlashToken,
+  reconcileSlashTokens,
+  type SlashTokenRange,
+} from "./slashToken";
 import { formatUploadedFilesPrefix } from "./uploadedFiles";
 import { compressImageForModel } from "./imageCompress";
 
@@ -158,8 +165,13 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const removedUploadIdsRef = useRef<Set<string>>(new Set());
+  const prevTextRef = useRef(composerText);
+  const knownSlashNamesRef = useRef<Set<string>>(
+    new Set(BUILTIN_SLASH_COMMANDS.map((item) => item.name)),
+  );
 
   const mobileQuery = "(max-width:560px), (pointer:coarse) and (max-width:960px)";
   const [mobile, setMobile] = useState(() => matchMedia(mobileQuery).matches);
@@ -189,6 +201,7 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
   const [popoverIndex, setPopoverIndex] = useState(0);
   const [mentionHits, setMentionHits] = useState<WorkspaceFileHint[]>([]);
   const [slashItems, setSlashItems] = useState<SlashCommandItem[]>([]);
+  const [protectedTokens, setProtectedTokens] = useState<SlashTokenRange[]>([]);
 
   const isStreaming = streamingStatus === "running" || streamingStatus === "compacting";
   const isStopping = runStage === "stopping";
@@ -279,7 +292,26 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     setCompactOpen(false);
     setPermOpen(false);
     setCaretPos(-1);
+    setProtectedTokens([]);
+    prevTextRef.current = composerText;
   }, [activeSession?.id]);
+  useEffect(() => {
+    for (const item of slashItems) {
+      knownSlashNamesRef.current.add(item.name);
+    }
+  }, [slashItems]);
+  useEffect(() => {
+    const prev = prevTextRef.current;
+    if (composerText === prev) return;
+    prevTextRef.current = composerText;
+    if (!composerText) {
+      setProtectedTokens([]);
+    } else if (!prev) {
+      setProtectedTokens(extractKnownLeadingToken(composerText, knownSlashNamesRef.current));
+    } else {
+      setProtectedTokens((tokens) => reconcileSlashTokens(prev, composerText, tokens));
+    }
+  }, [composerText]);
   useEffect(() => {
     if (!isStreaming) setMode("steer");
   }, [isStreaming]);
@@ -298,12 +330,20 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
           Math.max(46, el.scrollHeight),
         ) + "px";
       el.scrollTop = previous;
+      if (backdropRef.current) {
+        backdropRef.current.scrollTop = el.scrollTop;
+        backdropRef.current.scrollLeft = el.scrollLeft;
+        backdropRef.current.style.width = `${el.clientWidth}px`;
+      }
       if (!composerText) setExpanded(false);
     };
     measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
     window.visualViewport?.addEventListener("resize", measure);
     window.addEventListener("resize", measure);
     return () => {
+      ro?.disconnect();
       window.visualViewport?.removeEventListener("resize", measure);
       window.removeEventListener("resize", measure);
     };
@@ -654,9 +694,22 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
 
   const handleSelectSlash = useCallback(
     (item: SlashCommandItem) => {
-      replaceTriggerToken(`/${item.name} `);
+      if (!trigger) return;
+      knownSlashNamesRef.current.add(item.name);
+      const result = insertSlashToken(composerText, trigger.start, trigger.end, item.name, protectedTokens);
+      prevTextRef.current = result.text;
+      setProtectedTokens(result.tokens);
+      setComposerText(result.text);
+      setCaretPos(result.caret);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(result.caret, result.caret);
+        }
+      });
     },
-    [replaceTriggerToken],
+    [trigger, composerText, protectedTokens, setComposerText],
   );
 
   const insertTokenPrefix = useCallback(
@@ -776,6 +829,29 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
       }
     }
 
+    if (event.key === "Backspace" || event.key === "Delete") {
+      if (protectedTokens.length > 0) {
+        const el = textareaRef.current;
+        const selStart = el?.selectionStart ?? composerText.length;
+        const selEnd = el?.selectionEnd ?? selStart;
+        const deleted = applyAtomicTokenDelete(composerText, selStart, selEnd, event.key, protectedTokens);
+        if (deleted) {
+          event.preventDefault();
+          prevTextRef.current = deleted.text;
+          setProtectedTokens(deleted.tokens);
+          setComposerText(deleted.text);
+          setCaretPos(deleted.caret);
+          requestAnimationFrame(() => {
+            if (el) {
+              el.focus();
+              el.setSelectionRange(deleted.caret, deleted.caret);
+            }
+          });
+          return;
+        }
+      }
+    }
+
     if (event.key === "Escape") {
       if (plusOpen || mtOpen || trigger) {
         event.preventDefault();
@@ -803,6 +879,39 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
     const pos = textareaRef.current?.selectionStart ?? composerText.length;
     setCaretPos(pos);
   };
+
+  const syncBackdropScroll = () => {
+    const el = textareaRef.current;
+    const backdrop = backdropRef.current;
+    if (!el || !backdrop) return;
+    backdrop.scrollTop = el.scrollTop;
+    backdrop.scrollLeft = el.scrollLeft;
+    backdrop.style.width = `${el.clientWidth}px`;
+  };
+
+  const renderedBackdropNodes = useMemo(() => {
+    if (protectedTokens.length === 0) return null;
+    const nodes: React.ReactNode[] = [];
+    let cursor = 0;
+    for (const tok of protectedTokens) {
+      if (tok.start > cursor) {
+        nodes.push(composerText.slice(cursor, tok.start));
+      }
+      nodes.push(
+        <mark key={`${tok.start}-${tok.name}`} className="composer-slash-token" data-command={tok.name}>
+          {composerText.slice(tok.start, tok.end)}
+        </mark>,
+      );
+      cursor = tok.end;
+    }
+    if (cursor < composerText.length) {
+      nodes.push(composerText.slice(cursor));
+    }
+    if (composerText.endsWith("\n")) {
+      nodes.push("\u200b");
+    }
+    return nodes;
+  }, [composerText, protectedTokens]);
 
   const hasBelowStrip =
     (belowWidgets && belowWidgets.length > 0) || (statusItems && Object.keys(statusItems).length > 0);
@@ -862,28 +971,45 @@ export function Composer({ onOpenModelManager, aboveWidgets, belowWidgets, statu
           onRetry={handleRetryAttachment}
         />
 
-        <textarea
-          ref={textareaRef}
-          data-long={mobile && long ? "true" : "false"}
-          enterKeyHint={mobile && !enterSends ? "enter" : "send"}
-          className="composer-textarea scroll-thin"
-          value={composerText}
-          placeholder={
-            isStreaming ? "输入插话引导或排队下一条消息…" : "输入消息，使用 @ 引用文件或 / 调用命令"
-          }
-          rows={1}
-          aria-label="消息输入框"
-          onChange={(event) => {
-            setComposerText(event.target.value);
-            setCaretPos(event.target.selectionStart ?? event.target.value.length);
-          }}
-          onClick={syncCaret}
-          onKeyUp={syncCaret}
-          onKeyDown={handleKeyDown}
-          onPaste={handlePaste}
-          onCompositionStart={() => setIsComposing(true)}
-          onCompositionEnd={() => setIsComposing(false)}
-        />
+        <div className="composer-input-wrap" data-has-tokens={protectedTokens.length > 0 ? "true" : "false"}>
+          {protectedTokens.length > 0 && (
+            <div
+              ref={backdropRef}
+              className="composer-input-backdrop"
+              data-long={mobile && long ? "true" : "false"}
+              aria-hidden="true"
+            >
+              {renderedBackdropNodes}
+            </div>
+          )}
+          <textarea
+            ref={textareaRef}
+            data-long={mobile && long ? "true" : "false"}
+            enterKeyHint={mobile && !enterSends ? "enter" : "send"}
+            className="composer-textarea scroll-thin"
+            value={composerText}
+            placeholder={
+              isStreaming ? "输入插话引导或排队下一条消息…" : "输入消息，使用 @ 引用文件或 / 调用命令"
+            }
+            rows={1}
+            aria-label="消息输入框"
+            onChange={(event) => {
+              const nextVal = event.target.value;
+              const nextTokens = reconcileSlashTokens(composerText, nextVal, protectedTokens);
+              prevTextRef.current = nextVal;
+              setProtectedTokens(nextTokens);
+              setComposerText(nextVal);
+              setCaretPos(event.target.selectionStart ?? nextVal.length);
+            }}
+            onScroll={syncBackdropScroll}
+            onClick={syncCaret}
+            onKeyUp={syncCaret}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            onCompositionStart={() => setIsComposing(true)}
+            onCompositionEnd={() => setIsComposing(false)}
+          />
+        </div>
 
         <input ref={fileInputRef} type="file" multiple hidden onChange={handleFileChange} />
 

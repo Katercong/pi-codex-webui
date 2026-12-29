@@ -28,6 +28,8 @@ export interface WebUiUpdateOptions {
   applyImpl?: (status: WebUiUpdateStatus & { downloadUrl: string }) => Promise<void> | void;
   restartImpl?: () => Promise<void> | void;
   intervalCheckMs?: number;
+  listWorkspacePaths?: () => string[];
+  sourceRepoRemotePattern?: RegExp;
 }
 
 function parseVersion(value: string) {
@@ -277,8 +279,64 @@ export class WebUiUpdateService {
         await fs.promises.rename(destination, staged);
         throw err;
       }
+      try {
+        await this.syncManagedSourceCheckouts(version);
+      } catch {
+        // Workspace discovery must never roll back an installed release.
+      }
     } finally {
       await fs.promises.rm(temp, { recursive: true, force: true });
+    }
+  }
+
+  private async syncManagedSourceCheckouts(version: string): Promise<void> {
+    const pattern =
+      this.options.sourceRepoRemotePattern ??
+      /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)Katercong\/pi-codex-webui(?:\.git)?$/i;
+    const tag = "refs/tags/v" + version.replace(/^v/, "");
+    const seen = new Set<string>();
+    const isInside = (root: string, target: string) => {
+      const rel = path.relative(root, target);
+      return !path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep);
+    };
+    for (const wsPath of this.options.listWorkspacePaths?.() ?? []) {
+      let wsReal: string;
+      try {
+        wsReal = fs.realpathSync(wsPath);
+      } catch {
+        continue;
+      }
+      for (const dir of [wsPath, path.join(wsPath, "pi-codex-webui")]) {
+        try {
+          if (!fs.existsSync(path.join(dir, ".git"))) continue;
+          const repoDir = fs.realpathSync(dir);
+          if (!isInside(wsReal, repoDir)) continue;
+          if (seen.has(repoDir)) continue;
+          seen.add(repoDir);
+          const git = (...args: string[]) =>
+            run("git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], {
+              cwd: repoDir,
+              timeout: 15_000,
+            });
+          const remoteUrl = (await git("remote", "get-url", "origin")).stdout.trim();
+          if (!pattern.test(remoteUrl)) continue;
+          if ((await git("symbolic-ref", "--short", "HEAD")).stdout.trim() !== "main") continue;
+          if ((await git("status", "--porcelain")).stdout.trim()) continue;
+          const hasRemoteTag = await git("ls-remote", "--exit-code", "--tags", "origin", tag)
+            .then(() => true, () => false);
+          if (hasRemoteTag) {
+            await git("fetch", "--no-tags", "--quiet", "origin", tag);
+          } else {
+            await git("fetch", "--no-tags", "--quiet", "origin", "refs/heads/main");
+          }
+          // fetch 后再次校验分支与工作区洁净度，避免期间切换分支或产生改动
+          if ((await git("symbolic-ref", "--short", "HEAD")).stdout.trim() !== "main") continue;
+          if ((await git("status", "--porcelain")).stdout.trim()) continue;
+          await git("merge", "--ff-only", "--quiet", "FETCH_HEAD");
+        } catch {
+          // A failed checkout must not prevent syncing other workspaces.
+        }
+      }
     }
   }
 

@@ -6,6 +6,7 @@ import path from "node:path";
 import os from "node:os";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { WorkerPool } from "../src/server/worker-pool.js";
 import { SessionIndex } from "../src/server/session-index.js";
 import { createWebUiServer } from "../src/server/server.js";
@@ -128,7 +129,7 @@ test("workspace and update HTTP routes enforce validation, confirmation and busy
   assert.equal(applied, 1);
 });
 
-test("managed installation validates digest, backs up unit and defers a busy restart", async t => {
+async function managedFixture(t: TestContext) {
   const agentDir = await fixture(t);
   const releasesRootDir = path.join(agentDir, "releases");
   const rollbackRootDir = path.join(agentDir, "rollback");
@@ -146,6 +147,11 @@ test("managed installation validates digest, backs up unit and defers a busy res
   await fs.writeFile(path.join(agentDir, "package/dist/web/index.html"), "<!doctype html>");
   await fs.writeFile(path.join(agentDir, "package/package.json"), JSON.stringify({ version: "0.14.0" }));
   const bytes = execFileSync("tar", ["-czf", "-", "-C", agentDir, "package"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  return { agentDir, releasesRootDir, rollbackRootDir, entryScriptPath, dropInPath, bytes, unit };
+}
+
+test("managed installation validates digest, backs up unit and defers a busy restart", async t => {
+  const { agentDir, releasesRootDir, rollbackRootDir, entryScriptPath, dropInPath, bytes, unit } = await managedFixture(t);
   let busy = false, restarted = false;
   const options = { agentDir, currentVersion, releasesRootDir, rollbackRootDir, entryScriptPath, dropInPath,
     canApplyNow: () => !busy, restartImpl: () => { restarted = true; } };
@@ -177,6 +183,54 @@ test("managed installation validates digest, backs up unit and defers a busy res
   const mismatchSvc = new WebUiUpdateService({ ...options, fetchImpl: mockFetch(bytes) });
   await mismatchSvc.checkForUpdates();
   await assert.rejects(mismatchSvc.applyUpdate("9.9.9"), { statusCode: 409 });
+});
+
+test("managed updates fast-forward only clean main source checkouts to the release tag", async t => {
+  const { bytes, unit, ...options } = await managedFixture(t);
+  const root = options.agentDir;
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  const remote = pathToFileURL(path.join(root, "pi-codex-webui.git")).href;
+  git(root, "init", "--quiet", "--bare", "-b", "main", "pi-codex-webui.git");
+  git(root, "init", "--quiet", "-b", "main", "source");
+  const source = path.join(root, "source");
+  const commit = (message: string) => git(source, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+    "commit", "--no-gpg-sign", "--allow-empty", "-qm", message);
+  commit("base");
+  git(source, "push", "--quiet", remote, "main");
+  const clone = (name: string) => {
+    git(root, "clone", "--quiet", remote, name);
+    return path.join(root, name);
+  };
+  const clean = clone("clean");
+  const child = clone("parent/pi-codex-webui");
+  const dirty = clone("dirty");
+  const branch = clone("branch");
+  const unrelated = clone("unrelated");
+  const base = git(clean, "rev-parse", "HEAD");
+  await fs.writeFile(path.join(dirty, "local"), "keep");
+  git(branch, "checkout", "-qb", "feature");
+  commit("release");
+  const release = git(source, "rev-parse", "HEAD");
+  git(source, "tag", "v0.14.0");
+  commit("next");
+  git(source, "push", "--quiet", "--tags", remote, "main");
+  git(root, "clone", "--quiet", "--bare", remote, "other.git");
+  git(unrelated, "remote", "set-url", "origin", pathToFileURL(path.join(root, "other.git")).href);
+
+  const service = new WebUiUpdateService({ ...options, currentVersion, fetchImpl: mockFetch(bytes),
+    restartImpl: () => {}, sourceRepoRemotePattern: /pi-codex-webui/,
+    listWorkspacePaths: () => [dirty, branch, unrelated, clean, path.dirname(child)],
+  });
+  t.after(() => service.close());
+  await service.checkForUpdates();
+  assert.equal((await service.applyUpdate()).status.state, "restartRequired");
+  for (const repo of [clean, child]) assert.equal(git(repo, "rev-parse", "HEAD"), release);
+  for (const repo of [dirty, branch, unrelated]) {
+    assert.equal(git(repo, "rev-parse", "HEAD"), base);
+    assert.equal(git(repo, "rev-parse", "origin/main"), base);
+  }
+  assert.equal(await fs.readFile(path.join(dirty, "local"), "utf8"), "keep");
+  assert.equal(git(branch, "symbolic-ref", "--short", "HEAD"), "feature");
 });
 
 test("periodic checks honor settings, elapsed interval and automatic installation", async t => {

@@ -794,3 +794,9 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - 扩展字段：`SessionHistoryResponse.orchestratorState?: OrchestratorRuntimeState | null`、`AssistantMessage.orchestratorRole?: OrchestratorRole`、`ThreadSnapshot.orchestratorState?: OrchestratorRuntimeState | null`。
   - 持久化与接口：配置写入 `<agentDir>/webui-orchestrator.json`（`0o600` 原子写，损坏文件拒写，禁止自引用 `"orchestrator"`，按 `ino:mtimeMs:size:ctimeMs` 缓存）。`GET /api/system/orchestrator` 返回当前配置，`POST /api/system/orchestrator` 校验并更新配置。
   - 虚拟模型与自动移交：通过原生 `pi.registerVirtualModel` 注册 `orchestrator/orchestrator`（`direct` 路由底模、`retry` 沿用失败模型、`user`/`continuation` 按分支派生 `plan`/`execute`/`review` 阶段自动切换主模/底模）；注册 `exit_plan_mode` 与 `hand_back_to_planner`（`defaultActive: false`，按模型与阶段通过 `setActiveTools` 启停）；`plan`/`review` 阶段复用 `evaluateToolCallPermission({ mode: "read_only" })` 强制只读护栏（限制 `swarm` 仅允许只读操作并拦截 `send` 与非 `diff` 的 `worktree`）；启用编排模式时 `swarm` 的 `parentModel` 解析为当前配置的底模，同时完整保留 `PI_WEBUI_*` 环境变量与 `allowedExtensions` 兼容语义。
+
+### 内联斜杠命令令牌与热更新源码/文档同步（v0.17.1）
+
+- **发布包附带完整文档**：`package.json#files` 补充 `SPEC.md` 与 `HANDOFF.md`，确保每个托管版本目录（`releases/<ver>/`）均携带与运行代码一致的 `README.md`、`SPEC.md` 与 `HANDOFF.md`。
+- **热更新安全同步本地源码仓库（`WebUiUpdateService`）**：托管 `systemd-release` 安装切换并 `daemon-reload` 成功后，最佳努力扫描已注册工作区及其 `pi-codex-webui/` 子目录；仅在同时满足远端匹配 `Katercong/pi-codex-webui`、当前位于 `main` 分支且 `git status --porcelain` 完全干净时，执行 `git fetch --tags` 与 `--ff-only` 同步至对应版本标签或 `origin/main`（脏工作区、非 `main` 分支、无关仓库或离线/分叉异常静默跳过，绝不覆写用户改动，也不影响已完成的发版安装）。
+- **内联斜杠命令高亮令牌（`slashToken.ts`、`Composer.tsx`、`MessageBubble.tsx`）**：输入框通过等排版镜像层高亮已选中的 `/command`（`0px` 光标偏移，兼容中文 IME）；尾部 `Backspace` / 头部 `Delete` 整块原子删除，进入令牌内部编辑或粘连字符即自动退化为普通文本；已发送用户消息同步将合法前导 `/command` 渲染为 `.slash-cmd-chip`（严格排除 `/Users/...`、`/api/...` 等路径）。

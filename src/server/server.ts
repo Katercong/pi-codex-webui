@@ -110,7 +110,7 @@ export function buildInteractiveWorkerArgs(extensionPaths?: string | string[]): 
   return args;
 }
 
-const DEFAULT_VERSION = "0.17.0";
+const DEFAULT_VERSION = "0.17.1";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -524,6 +524,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     getMemoryTier: () => workerPool.getSystemMetrics().memoryTier,
   });
   const updater = new WebUiUpdateService({
+    listWorkspacePaths: () => sessionIndex.listWorkspaces().map((w) => w.path),
     ...options.webUiUpdateOptions, agentDir, currentVersion: version,
     canApplyNow: () => workerPool.getSystemMetrics().workers.every((w) => w.status === "idle" && !w.pendingUiCount) &&
       (options.webUiUpdateOptions?.canApplyNow?.() ?? true),
