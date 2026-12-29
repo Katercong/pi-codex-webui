@@ -1,3 +1,4 @@
+import { resolvePresetMemoryTier } from "./memory-policy-config.js";
 import { readPermissionConfigCached } from "./permission-guard.js";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -128,7 +129,7 @@ export class SwarmService extends EventEmitter {
     return readSwarmConfigCached(this.opts.agentDir);
   }
   private get limit() {
-    return this.config.maxConcurrencyByTier[this.opts.getMemoryTier()];
+    return this.config.maxConcurrencyByTier[resolvePresetMemoryTier(this.opts.getMemoryTier())];
   }
   private root(id: string) {
     return checkedFile(path.resolve(this.opts.agentDir), "swarm/" + safe(id));

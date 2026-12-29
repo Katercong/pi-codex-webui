@@ -1,3 +1,4 @@
+import { resolvePresetMemoryTier } from "./memory-policy-config.js";
 import type { OrchestratorRuntimeState } from "../shared/orchestrator.js";
 import { isOrchestratorModel, orchestratorEntryState } from "./orchestrator-core.js";
 import { extractSwarmSnapshotFromToolResult, type SwarmSessionSnapshot } from "../shared/swarm.js";
@@ -17,6 +18,7 @@ import type {
   LiveActivitySnapshot,
   LiveActivityStage,
   MemoryTier,
+  PresetMemoryTier,
   QueueState,
   RetryNotice,
   SystemMetrics,
@@ -32,7 +34,7 @@ const GB = 1024 * 1024 * 1024;
 const MB = 1024 * 1024;
 const DEFAULT_REAPER_INTERVAL_MS = 15_000;
 
-const TIER_POLICIES: Record<MemoryTier, TierPolicy> = {
+const TIER_POLICIES: Record<PresetMemoryTier, TierPolicy> = {
   low: {
     memoryTier: "low",
     maxWorkers: 2,
@@ -217,7 +219,7 @@ export function resolveTierPolicy(
   totalBytes: number,
   overrides?: { maxWorkers?: number; idleTtlSec?: number; memoryTier?: MemoryTier },
 ): TierPolicy {
-  let inferredTier: MemoryTier;
+  let inferredTier: PresetMemoryTier;
   if (totalBytes <= 2 * GB) {
     inferredTier = "low";
   } else if (totalBytes <= 6 * GB) {
@@ -227,6 +229,18 @@ export function resolveTierPolicy(
   }
 
   const tier = overrides?.memoryTier ?? inferredTier;
+  if (tier === "custom") {
+    const base = TIER_POLICIES[inferredTier];
+    const positive = (value: number | undefined, fallback: number) =>
+      value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+    const maxWorkers = positive(overrides?.maxWorkers, base.maxWorkers);
+    return {
+      ...TIER_POLICIES[resolvePresetMemoryTier(tier, maxWorkers)],
+      memoryTier: tier,
+      maxWorkers,
+      idleTtlSec: positive(overrides?.idleTtlSec, base.idleTtlSec),
+    };
+  }
   const base = TIER_POLICIES[tier];
 
   const maxWorkers =
@@ -700,9 +714,9 @@ export class WorkerPool extends EventEmitter {
     return true;
   }
 
-  setMemoryTier(tier: MemoryTier): SystemMetrics {
+  setMemoryTier(tier: MemoryTier, custom?: { maxWorkers?: number; idleTtlSec?: number }): SystemMetrics {
     const host = collectHostMemory();
-    this.policy = resolveTierPolicy(host.totalBytes, { memoryTier: tier });
+    this.policy = resolveTierPolicy(host.totalBytes, { memoryTier: tier, ...(tier === "custom" ? custom : {}) });
     const metrics = this.getSystemMetrics();
     this.emit("metricsChanged", metrics);
     return metrics;

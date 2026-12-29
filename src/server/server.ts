@@ -38,7 +38,6 @@ import type {
   FsExistsRequest,
   GitDiscardRequest,
   HealthResponse,
-  MemoryTier,
   ProbeProviderRequest,
   ProviderUpsertRequest,
   RenameSessionRequest,
@@ -76,6 +75,7 @@ import {
   readSessionImage,
   readUserEntryForRewind,
 } from "./session-reader.js";
+import { readMemoryPolicyConfigSync, resolvePresetMemoryTier, writeMemoryPolicyConfig } from "./memory-policy-config.js";
 import {
   isValidImageBudgetMb,
   readImageBudgetConfig,
@@ -113,7 +113,7 @@ export function buildInteractiveWorkerArgs(extensionPaths?: string | string[]): 
   return args;
 }
 
-const DEFAULT_VERSION = "0.18.0";
+const DEFAULT_VERSION = "0.19.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -516,17 +516,19 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   const resources = new Resources(agentDir, pathGuard, { piBin: options.piBin, ...options.resourcesOptions });
   const modelsService = new ModelsService({ agentDir });
   const gitService = new GitService(pathGuard);
-  const workerPool =
-    options.workerPool ??
-    new WorkerPool({
-      piBin: options.piBin,
-      maxWorkers: options.maxWorkers,
-      idleTtlSec: options.idleTimeoutSec,
-    });
-  const mcpPool = new McpClientPool({
-    agentDir,
-    getMemoryTier: () => workerPool.getSystemMetrics().memoryTier,
+  const policy = !options.workerPool && options.maxWorkers === undefined && options.idleTimeoutSec === undefined
+    ? readMemoryPolicyConfigSync(agentDir) : null;
+  const workerPool = options.workerPool ?? new WorkerPool({
+    piBin: options.piBin,
+    memoryTier: policy?.memoryTier,
+    maxWorkers: policy?.memoryTier === "custom" ? policy.maxWorkers : options.maxWorkers,
+    idleTtlSec: policy?.memoryTier === "custom" ? policy.idleTtlSec : options.idleTimeoutSec,
   });
+  const getMemoryTier = () => {
+    const m = workerPool.getSystemMetrics();
+    return resolvePresetMemoryTier(m.memoryTier, m.maxWorkers);
+  };
+  const mcpPool = new McpClientPool({ agentDir, getMemoryTier });
   const updater = new WebUiUpdateService({
     listWorkspacePaths: () => sessionIndex.listWorkspaces().map((w) => w.path),
     ...options.webUiUpdateOptions, agentDir, currentVersion: version,
@@ -814,7 +816,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     }
   };
   const swarmService = new SwarmService({
-    agentDir, getMemoryTier: () => workerPool.getSystemMetrics().memoryTier, piBin: options.piBin,
+    agentDir, getMemoryTier, piBin: options.piBin,
     permissionGuardExtensionPath: fsSync.existsSync(permissionGuardExtensionPath) ? permissionGuardExtensionPath : undefined,
     imageBudgetExtensionPath: fsSync.existsSync(imageBudgetExtensionPath) ? imageBudgetExtensionPath : undefined,
   });
@@ -1334,11 +1336,10 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     }
 
     if (method === "POST" && pathname === "/api/system/tier") {
-      const body = await readJsonBody<{ memoryTier?: unknown }>(req);
-      if (body.memoryTier !== "low" && body.memoryTier !== "standard" && body.memoryTier !== "high") {
-        throw new ServerApiError("BAD_REQUEST", "无效的内存档位", 400);
-      }
-      const metrics = workerPool.setMemoryTier(body.memoryTier as MemoryTier);
+      const body = await readJsonBody(req);
+      const saved = await writeMemoryPolicyConfig(agentDir, body);
+      const metrics = workerPool.setMemoryTier(saved.memoryTier, saved.memoryTier === "custom"
+        ? { maxWorkers: saved.maxWorkers, idleTtlSec: saved.idleTtlSec } : undefined);
       sendJson(res, 200, metrics);
       return;
     }
@@ -1351,8 +1352,8 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
 
     if (method === "POST" && pathname === "/api/system/image-budget") {
       const body = await readJsonBody<{ budgetMb?: unknown }>(req);
-      if (!isValidImageBudgetMb(body.budgetMb)) {
-        throw new ServerApiError("BAD_REQUEST", "图片上下文上限仅支持 2、4 或 8 MB", 400);
+      if (body.budgetMb === undefined || !isValidImageBudgetMb(body.budgetMb)) {
+        throw new ServerApiError("BAD_REQUEST", "图片上下文上限支持 2、4、8 MB，或自定义至少 0.5 MB，null 表示不限制", 400);
       }
       const saved = await writeImageBudgetConfig(agentDir, { budgetMb: body.budgetMb });
       sendJson(res, 200, { budgetMb: saved.budgetMb });

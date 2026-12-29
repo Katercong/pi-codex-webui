@@ -39,6 +39,7 @@ import type {
   GitChangedFile,
   ImageAttachment,
   MaskedProviderConfig,
+  MemoryPolicyUpdateRequest,
   MemoryTier,
   OrchestratorConfig,
   OrchestratorConfigUpdateRequest,
@@ -241,7 +242,7 @@ export interface AppState {
 
   /* 系统 */
   metrics: SystemMetrics | null;
-  setTier: (tier: MemoryTier) => Promise<void>;
+  setTier: (input: MemoryTier | MemoryPolicyUpdateRequest) => Promise<void>;
 
   /* 工作区与会话 */
   workspaces: WorkspaceSummary[];
@@ -3064,13 +3065,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
   /* ------------------------------ 指标与档位 ------------------------------ */
 
   const setTier = useCallback(
-    async (tier: MemoryTier) => {
+    async (input: MemoryTier | MemoryPolicyUpdateRequest) => {
       if (!transport) return;
-      const next = await transport.setMemoryTier(tier);
+      const next = await transport.setMemoryTier(input);
       setMetrics(next);
       const label =
-        next.memoryTier === "low" ? "1GB 低配" : next.memoryTier === "standard" ? "4GB 标准" : "16GB 高配";
-      pushToast(`已切换档位：${label}`);
+        next.memoryTier === "custom"
+          ? `自定义：${next.maxWorkers} 进程 · ${next.idleTtlSec} 秒`
+          : next.memoryTier === "low"
+            ? "1GB 低配"
+            : next.memoryTier === "standard"
+              ? "4GB 标准"
+              : "16GB 高配";
+      pushToast(next.memoryTier === "custom" ? `已设为${label}` : `已切换档位：${label}`);
     },
     [transport, pushToast],
   );

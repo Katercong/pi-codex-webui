@@ -38,6 +38,8 @@ import type {
   HealthResponse,
   ImageBudgetConfig,
   ImageBudgetMb,
+  MemoryPolicyUpdateRequest,
+  MemoryTier,
   MaskedWebSearchConfig,
   MkdirWorkspaceResponse,
   OrchestratorConfig,
@@ -719,10 +721,11 @@ export class LiveTransport implements CodexTransport {
     });
   }
 
-  setMemoryTier(tier: SystemMetrics["memoryTier"]): Promise<SystemMetrics> {
+  setMemoryTier(input: MemoryTier | MemoryPolicyUpdateRequest): Promise<SystemMetrics> {
+    const payload = typeof input === "string" ? { memoryTier: input } : input;
     return this.request<SystemMetrics>("/api/system/tier", {
       method: "POST",
-      body: JSON.stringify({ memoryTier: tier }),
+      body: JSON.stringify(payload),
     });
   }
 

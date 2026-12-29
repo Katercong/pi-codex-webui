@@ -120,7 +120,7 @@ export default function registerWebUiImageBudget(pi: PiExtensionApi) {
     const cfg = readImageBudgetConfigCached(agentDir);
     const result = await applyImageBudget(event.messages, {
       budgetMb: cfg.budgetMb,
-      pinnedIds: getPinnedForSession(cfg, sessionId),
+      pinnedIds: cfg.budgetMb === null ? undefined : getPinnedForSession(cfg, sessionId),
       compressImage: defaultCompressor,
       cache,
     });

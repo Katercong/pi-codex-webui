@@ -2007,6 +2007,90 @@
   color: var(--ink-1);
 }
 
+.vps-popover .segmented {
+  width: 100%;
+}
+
+.vps-popover .seg-tab {
+  min-width: 0;
+  padding: 0 4px;
+  font-size: var(--text-num);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vps-custom-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+}
+
+.vps-custom-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.vps-custom-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  font-size: var(--text-micro);
+  color: var(--ink-2);
+}
+
+.vps-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.vps-custom-unit {
+  flex-shrink: 0;
+  font-size: var(--text-num);
+  color: var(--ink-2);
+}
+
+.vps-num-input {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--bg-surface);
+  color: var(--ink-1);
+  font-size: var(--text-num);
+  transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+}
+
+.vps-num-input:focus {
+  outline: none;
+  border-color: var(--status-running);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.vps-custom-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.vps-custom-err {
+  min-width: 0;
+  font-size: var(--text-micro);
+  color: var(--status-err);
+  overflow-wrap: anywhere;
+}
+
 .vps-kv-list {
   display: flex;
   flex-direction: column;

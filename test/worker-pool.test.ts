@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { afterEach, describe, it } from "node:test";
+import fs from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createWebUiServer } from "../src/server/server.js";
+import { McpClientPool } from "../src/server/mcp-client.js";
+import { SwarmService } from "../src/server/swarm-service.js";
 import type { RpcResponse } from "../src/server/rpc-client.js";
 import {
   WorkerPool,
@@ -540,5 +546,117 @@ describe("WorkerPool", () => {
 
     client.emitRpcEvent({ type: "agent_settled", aborted: false });
     assert.equal(pool.getSnapshot("s-live")?.liveActivity, null);
+  });
+});
+
+describe("persistent memory policy", () => {
+  const policy = { memoryTier: "custom", maxWorkers: 5, idleTtlSec: 123 } as const;
+  const bad = { code: "BAD_REQUEST", statusCode: 400 };
+
+  it("maps custom event buffers independently of host defaults", () => {
+    for (const [maxWorkers, maxEvents, maxEventBytes] of [
+      [1, 512, MB], [2, 512, MB], [3, 1024, 2 * MB], [4, 1024, 2 * MB], [5, 2048, 4 * MB],
+    ]) {
+      assert.deepEqual(resolveTierPolicy(GB, { ...policy, maxWorkers }), {
+        ...policy, maxWorkers, maxEvents, maxEventBytes,
+      });
+    }
+    assert.deepEqual(resolveTierPolicy(GB, { memoryTier: "custom", maxWorkers: 1.5, idleTtlSec: -1 }),
+      { ...resolveTierPolicy(GB), memoryTier: "custom" });
+  });
+
+  it("validates exact policy shapes and replaces files atomically", async (t) => {
+    const { validateMemoryPolicyInput, writeMemoryPolicyConfig, readMemoryPolicyConfigStrict,
+      readMemoryPolicyConfigSync } = await import("../src/server/memory-policy-config.js");
+    const dir = await fs.mkdtemp(join(tmpdir(), "policy-"));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const file = join(dir, "webui-memory-policy.json");
+    assert.equal(readMemoryPolicyConfigStrict(dir), null);
+    for (const input of [null, [], {}, new Date(), { memoryTier: "unknown" }, { memoryTier: "custom" },
+      { memoryTier: "low", idleTtlSec: 10 }, { memoryTier: "high", maxWorkers: 4 }, { ...policy, extra: 1 },
+      ...[0, 65, 2.5, "4", undefined, NaN].map(maxWorkers => ({ ...policy, maxWorkers })),
+      ...[9, 86401, 20.5, Infinity, undefined].map(idleTtlSec => ({ ...policy, idleTtlSec })),
+    ]) assert.throws(() => validateMemoryPolicyInput(input), bad);
+    for (const [maxWorkers, idleTtlSec] of [[1, 10], [64, 86400]]) {
+      const input = { ...policy, maxWorkers, idleTtlSec };
+      assert.deepEqual(validateMemoryPolicyInput(input), input);
+    }
+    await writeMemoryPolicyConfig(dir, policy);
+    const before = await fs.stat(file);
+    assert.equal(before.mode & 0o777, 0o600);
+    assert.deepEqual(readMemoryPolicyConfigSync(dir), policy);
+    await writeMemoryPolicyConfig(dir, { memoryTier: "low" });
+    assert.notEqual((await fs.stat(file)).ino, before.ino);
+    assert.deepEqual(readMemoryPolicyConfigStrict(dir), { memoryTier: "low" });
+    for (const broken of ["{", '{"memoryTier":"custom"}']) {
+      await fs.writeFile(file, broken);
+      assert.equal(readMemoryPolicyConfigSync(dir), null);
+      await assert.rejects(writeMemoryPolicyConfig(dir, {}), {
+        ...bad, message: "内存策略配置文件损坏，拒绝覆盖",
+      });
+      assert.equal(await fs.readFile(file, "utf8"), broken);
+    }
+  });
+
+  it("persists POST before applying, reloads on restart and gives either CLI flag priority", async (t) => {
+    const agentDir = await fs.mkdtemp(join(tmpdir(), "tier-"));
+    t.after(() => fs.rm(agentDir, { recursive: true, force: true }));
+    const assertPolicy = ({ memoryTier, maxWorkers, idleTtlSec }: import("../src/shared/system.js").SystemMetrics) =>
+      assert.deepEqual({ memoryTier, maxWorkers, idleTtlSec }, policy);
+    const start = (flags: { maxWorkers?: number; idleTimeoutSec?: number } = {}) => createWebUiServer({ agentDir, host: "127.0.0.1", port: 0, ...flags });
+    const server = await start();
+    const post = (body: unknown) => fetch(server.url + "/api/system/tier", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    try {
+      assert.equal((await post({ ...policy, maxWorkers: 0 })).status, 400);
+      const response = await post(policy);
+      assert.equal(response.status, 200);
+      assertPolicy(await response.json());
+    } finally { await server.close(); }
+    for (const flags of [{}, { maxWorkers: 11 }, { idleTimeoutSec: 32 }]) {
+      const restarted = await start(flags);
+      try {
+        const metrics = await (await fetch(restarted.url + "/api/system/metrics")).json();
+        if (flags.maxWorkers || flags.idleTimeoutSec) {
+          assert.notEqual(metrics.memoryTier, "custom");
+          if (flags.maxWorkers) assert.equal(metrics.maxWorkers, 11);
+          else assert.equal(metrics.idleTtlSec, 32);
+        } else assertPolicy(metrics);
+      } finally { await restarted.close(); }
+    }
+    await fs.writeFile(join(agentDir, "webui-memory-policy.json"), "{");
+    const fallback = await start();
+    try {
+      const response = await fetch(fallback.url + "/api/system/tier", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(policy),
+      });
+      assert.equal(response.status, 400);
+      assert.notEqual((await (await fetch(fallback.url + "/api/system/metrics")).json()).memoryTier, "custom");
+    } finally { await fallback.close(); }
+  });
+
+  it("uses standard Swarm and MCP limits when custom lacks a worker count", async (t) => {
+    const agentDir = await fs.mkdtemp(join(tmpdir(), "custom-pools-"));
+    t.after(() => fs.rm(agentDir, { recursive: true, force: true }));
+    const options = { agentDir, getMemoryTier: () => "custom" as const };
+    const swarm = new SwarmService(options);
+    t.after(() => swarm.disposeAll());
+    assert.equal(swarm["limit"], 3);
+    const pool = new McpClientPool(options);
+    t.after(() => pool.disposeAll());
+    const script = `
+      require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+        const { id } = JSON.parse(line);
+        if (id) console.log(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [] } }));
+      });
+    `;
+    const names = ["a", "b", "c", "d", "e"];
+    const mcpServers = Object.fromEntries(names.map(name => [name, { command: process.execPath, args: ["-e", script] }]));
+    await fs.writeFile(join(agentDir, "mcp.json"), JSON.stringify({ mcpServers }));
+    for (const serverName of names) {
+      await pool.callTool({ serverName, trusted: true }, "test");
+    }
+    assert.equal(pool["clients"].size, 4);
   });
 });

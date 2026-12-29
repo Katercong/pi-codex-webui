@@ -475,8 +475,8 @@ try {
       // 3. SystemCapsule -> WebUiUpdateModal check + SwarmSettingsModal guardrails config (and verify Feedback entry lives inside popover)
       await page.locator(".vps-capsule").click();
       assert.equal(await page.getByRole("button", { name: "反馈", exact: true }).count(), 1);
-      await page.getByRole("button", { name: "检查更新", exact: true }).click();
-      const updateDialog = page.getByRole("dialog", { name: "WebUI 更新" });
+      await page.getByRole("button", { name: "版本与内核", exact: true }).click();
+      const updateDialog = page.getByRole("dialog", { name: "WebUI 与 pi 内核" });
       await updateDialog.waitFor();
       assert.equal(await updateDialog.locator("select").count(), 0);
       await updateDialog.getByRole("tab", { name: "6 小时", exact: true }).click();

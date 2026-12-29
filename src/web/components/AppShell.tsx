@@ -187,7 +187,13 @@ export function AppShell({ sidebar, drawer, children, showTopbar = true }: AppSh
               </span>
               {metrics && (
                 <span className="text-btn tnum" title="宿主机内存档位">
-                  {metrics.memoryTier === "low" ? "1GB" : metrics.memoryTier === "standard" ? "4GB" : "16GB"}
+                  {metrics.memoryTier === "low"
+                    ? "1GB"
+                    : metrics.memoryTier === "standard"
+                      ? "4GB"
+                      : metrics.memoryTier === "high"
+                        ? "16GB"
+                        : "自定义"}
                 </span>
               )}
               <button
