@@ -8,6 +8,7 @@ import {
   applyImageBudget,
   formatImageBudgetStatus,
   imageHash,
+  isValidImageBudgetMb,
   hasInlineImages,
   readImageBudgetConfigCached,
   readImageBudgetConfig,
@@ -268,12 +269,30 @@ describe("Lazy history images & HTTP image-budget endpoints", () => {
     try {
       // Budget config REST
       assert.deepEqual(await (await fetch(`${server.url}/api/system/image-budget`)).json(), { budgetMb: 4 });
-      const bad = await fetch(`${server.url}/api/system/image-budget`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ budgetMb: 99 }),
+      const url = server.url + "/api/system/image-budget";
+      const post = (budgetMb: unknown) => fetch(url, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ budgetMb }),
       });
-      assert.equal(bad.status, 400);
+      for (const value of [0, -1, 0.1, "bad", undefined]) {
+        assert.equal((await post(value)).status, 400);
+      }
+      for (const value of [16, 99, 0.5, 1.236, null]) {
+        const expected = { budgetMb: value === 1.236 ? 1.24 : value };
+        const response = await post(value);
+        assert.equal(response.status, 200);
+        assert.deepEqual(await response.json(), expected);
+        assert.deepEqual(await (await fetch(url)).json(), expected);
+        assert.deepEqual(readImageBudgetConfigCached(agentDir), expected);
+      }
+      const file = path.join(agentDir, "webui-image-budget.json");
+      for (const broken of ["{", '{"budgetMb":0}', '{"budgetMb":4,"pinnedBySession":{"a":1}}']) {
+        await fs.writeFile(file, broken);
+        assert.equal((await post(null)).status, 400);
+        assert.equal(await fs.readFile(file, "utf8"), broken);
+        assert.equal((await readImageBudgetConfig(agentDir)).budgetMb, 4);
+        assert.equal(readImageBudgetConfigCached(agentDir).budgetMb, 4);
+      }
+      await fs.unlink(file);
       const ok = await fetch(`${server.url}/api/system/image-budget`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -439,4 +458,60 @@ Image.frombytes("RGB", (1600,1600), os.urandom(1600*1600*3)).save(sys.stdout.buf
   return compressWithPillow(input, 1280, target).then((result) => {
     assert.ok(result && result.data.length > 0 && result.data.length <= target);
   });
+});
+
+it("persists custom and unlimited budgets without losing pins", async () => {
+  const dir = await makeTempDir("pi-images-custom-");
+  const pinnedBySession = { test: ["image"] };
+  await writeImageBudgetConfig(dir, { pinnedBySession });
+  for (const budgetMb of [16, 99, 0.5, Number.MAX_VALUE, null]) {
+    await writeImageBudgetConfig(dir, { budgetMb });
+    assert.deepEqual(await readImageBudgetConfig(dir), { budgetMb, pinnedBySession });
+    assert.deepEqual(readImageBudgetConfigCached(dir), { budgetMb, pinnedBySession });
+  }
+});
+
+it("rejects nonfinite budgets and protects corrupt image configuration", async () => {
+  const dir = await makeTempDir("pi-images-invalid-");
+  await fs.writeFile(path.join(dir, "webui-image-budget.json"), "{");
+  await assert.rejects(writeImageBudgetConfig(dir, { budgetMb: 4 }), {
+    code: "BAD_REQUEST", statusCode: 400, message: "图片上下文配置文件损坏，拒绝覆盖",
+  });
+  for (const value of [NaN, Infinity, -Infinity]) assert.equal(isValidImageBudgetMb(value), false);
+});
+
+it("uses only the byte limit for custom budgets without crowded compression", async () => {
+  const messages = [{ role: "user", content: Array(15).fill(fakeImage("small", 240 * 1024)) }];
+  const result = await applyImageBudget(messages, {
+    budgetMb: 16, compressImage: async () => assert.fail("unexpected compression"),
+  });
+  assert.equal(result.stats.keptImages, 15);
+  assert.ok((await applyImageBudget(messages, { budgetMb: 0.5 })).stats.omittedImages > 0);
+  for (const [budgetMb, count] of [[2, 6], [4, 8], [8, 12]]) {
+    assert.equal((await applyImageBudget(messages, { budgetMb })).stats.keptImages, count);
+  }
+});
+
+it("unlimited budget preserves expired tool images and bypasses compression and eviction", async () => {
+  const messages = [
+    { role: "toolResult", content: [fakeImage("old", 1024 * 1024)] },
+    { role: "assistant", content: "next" },
+    { role: "user", content: [fakeImage("new", 1024 * 1024)] },
+  ];
+  const result = await applyImageBudget(messages, {
+    budgetMb: null, maxKeptImages: 1, compressImage: async () => assert.fail("unexpected compression"),
+  });
+  assert.equal(result.changed, false);
+  assert.equal(result.messages, messages);
+  const { nonImageBytes, ...stats } = result.stats;
+  assert.ok(nonImageBytes && nonImageBytes > 0);
+  assert.deepEqual(stats, {
+    totalImages: 2, keptImages: 2, omittedImages: 0, keptBytes: 2097152, originalBytes: 2097152,
+    compressedCount: 0, budgetBytes: Infinity, ephemeralOmitted: 0, unlimited: true,
+  });
+  assert.equal(formatImageBudgetStatus(result.stats), "带图 2 张 · 约 2.0 MB · 不限");
+  assert.equal(formatImageBudgetStatus({
+    totalImages: 0, keptImages: 0, omittedImages: 0, keptBytes: 0, originalBytes: 0,
+    compressedCount: 0, budgetBytes: Infinity, unlimited: true,
+  }), "");
 });

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ImageBudgetMb,
   MemoryTier,
+  PresetMemoryTier,
   WebSearchProvider,
   WebUiUpdateStatus,
   WorkerSummary,
@@ -19,19 +20,35 @@ import { Popover } from "../ui/Popover";
 /* 内存格式化与档位表                                                           */
 /* -------------------------------------------------------------------------- */
 
-const TIERS: Array<{ tier: MemoryTier; label: string }> = [
-  { tier: "low", label: "1GB 低配" },
-  { tier: "standard", label: "4GB 标准" },
-  { tier: "high", label: "16GB 高配" },
+const TIERS: Array<{ tier: PresetMemoryTier; label: string; title: string }> = [
+  { tier: "low", label: "1GB", title: "1GB 低配" },
+  { tier: "standard", label: "4GB", title: "4GB 标准" },
+  { tier: "high", label: "16GB", title: "16GB 高配" },
 ];
 
-const IMAGE_BUDGETS: Array<{ mb: ImageBudgetMb; label: string }> = [
-  { mb: 2, label: "2 MB" },
-  { mb: 4, label: "4 MB" },
-  { mb: 8, label: "8 MB" },
+const IMAGE_BUDGETS: Array<{ mb: number | null; label: string; title: string }> = [
+  { mb: 2, label: "2 MB", title: "2 MB 上限" },
+  { mb: 4, label: "4 MB", title: "4 MB 上限" },
+  { mb: 8, label: "8 MB", title: "8 MB 上限" },
+  { mb: null, label: "不限", title: "不限制图片上下文" },
 ];
 
-const TIER_FALLBACK_BYTES: Record<MemoryTier, number> = {
+const PRESET_IMAGE_BUDGETS = new Set([2, 4, 8]);
+const MIN_CUSTOM_WORKERS = 1;
+const MAX_CUSTOM_WORKERS = 64;
+const MIN_CUSTOM_IDLE_TTL_SEC = 10;
+const MAX_CUSTOM_IDLE_TTL_SEC = 86400;
+const MIN_CUSTOM_IMAGE_BUDGET_MB = 0.5;
+
+const isPresetImageBudget = (value: ImageBudgetMb): boolean =>
+  value === null || PRESET_IMAGE_BUDGETS.has(value);
+
+const normalizeMb = (value: number): number => Math.round(value * 100) / 100;
+
+const formatImageBudgetLabel = (value: ImageBudgetMb): string =>
+  value === null ? "不限制" : `${value} MB`;
+
+const TIER_FALLBACK_BYTES: Record<PresetMemoryTier, number> = {
   low: 1024 ** 3,
   standard: 4 * 1024 ** 3,
   high: 16 * 1024 ** 3,
@@ -80,9 +97,24 @@ export function SystemCapsule({
   const { metrics, health, setTier, transport, pushToast, activeSessionId, selectSession } = useApp();
   const [open, setOpen] = useState(false);
   const [imageBudgetMb, setImageBudgetMb] = useState<ImageBudgetMb>(4);
+  const [tierCustomOpen, setTierCustomOpen] = useState(false);
+  const [customWorkersText, setCustomWorkersText] = useState("4");
+  const [customIdleText, setCustomIdleText] = useState("420");
+  const [tierError, setTierError] = useState<string | null>(null);
+  const [savingTier, setSavingTier] = useState(false);
+
+  const [imageCustomOpen, setImageCustomOpen] = useState(false);
+  const [customImageMbText, setCustomImageMbText] = useState("16");
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [savingImage, setSavingImage] = useState(false);
+
   const [searchProvider, setSearchProvider] = useState<WebSearchProvider>("auto");
   const [updateStatus, setUpdateStatus] = useState<WebUiUpdateStatus | null>(null);
   const anchorRef = useRef<HTMLButtonElement | null>(null);
+
+  const tier: MemoryTier = metrics?.memoryTier ?? "standard";
+  const maxWorkers = metrics?.maxWorkers ?? 0;
+  const idleTtlSec = metrics?.idleTtlSec ?? 0;
 
   useEffect(() => {
     if (!transport) return;
@@ -100,11 +132,31 @@ export function SystemCapsule({
 
   useEffect(() => {
     if (!open || !transport) return;
+    setTierError(null);
+    setImageError(null);
+    if (tier === "custom") {
+      setTierCustomOpen(true);
+      if (maxWorkers > 0) setCustomWorkersText(String(maxWorkers));
+      if (idleTtlSec > 0) setCustomIdleText(String(idleTtlSec));
+    } else {
+      setTierCustomOpen(false);
+      if (maxWorkers > 0) setCustomWorkersText(String(maxWorkers));
+      if (idleTtlSec > 0) setCustomIdleText(String(idleTtlSec));
+    }
+
     let active = true;
     void transport
       .getImageBudget()
       .then((cfg) => {
-        if (active) setImageBudgetMb(cfg.budgetMb);
+        if (!active) return;
+        setImageBudgetMb(cfg.budgetMb);
+        if (cfg.budgetMb !== null && !PRESET_IMAGE_BUDGETS.has(cfg.budgetMb)) {
+          setImageCustomOpen(true);
+          setCustomImageMbText(String(cfg.budgetMb));
+        } else {
+          setImageCustomOpen(false);
+          if (cfg.budgetMb !== null) setCustomImageMbText(String(cfg.budgetMb));
+        }
       })
       .catch(() => {});
     void transport
@@ -126,18 +178,49 @@ export function SystemCapsule({
 
   const handleImageBudget = useCallback(
     (next: ImageBudgetMb) => {
-      if (!transport || next === imageBudgetMb) return;
+      if (!transport || savingImage) return;
+      setImageCustomOpen(false);
+      setImageError(null);
+      if (next === imageBudgetMb) return;
+      const prev = imageBudgetMb;
       setImageBudgetMb(next);
+      setSavingImage(true);
       void transport
         .setImageBudget(next)
         .then((cfg) => {
           setImageBudgetMb(cfg.budgetMb);
-          pushToast(`图片上限已设为 ${cfg.budgetMb} MB`);
+          pushToast(`图片上限已设为${cfg.budgetMb === null ? "不限制" : ` ${cfg.budgetMb} MB`}`);
         })
-        .catch(() => pushToast("保存图片上限失败", "err"));
+        .catch((err) => {
+          setImageBudgetMb(prev);
+          pushToast(err instanceof Error ? err.message : "保存图片上限失败", "err");
+        })
+        .finally(() => setSavingImage(false));
     },
-    [transport, imageBudgetMb, pushToast],
+    [transport, imageBudgetMb, savingImage, pushToast],
   );
+
+  const handleApplyCustomImageBudget = useCallback(async () => {
+    if (!transport || savingImage) return;
+    const raw = Number(customImageMbText.trim());
+    if (!customImageMbText.trim() || !Number.isFinite(raw) || raw < MIN_CUSTOM_IMAGE_BUDGET_MB) {
+      setImageError("请输入不小于 0.5 的数字");
+      return;
+    }
+    const normalized = normalizeMb(raw);
+    setImageError(null);
+    setSavingImage(true);
+    try {
+      const cfg = await transport.setImageBudget(normalized);
+      setImageBudgetMb(cfg.budgetMb);
+      if (cfg.budgetMb !== null) setCustomImageMbText(String(cfg.budgetMb));
+      pushToast(`图片上限已设为 ${cfg.budgetMb} MB`);
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : "保存失败");
+    } finally {
+      setSavingImage(false);
+    }
+  }, [transport, savingImage, customImageMbText, pushToast]);
 
   const close = useCallback(() => setOpen(false), []);
 
@@ -154,26 +237,69 @@ export function SystemCapsule({
     [transport, pushToast],
   );
 
-  const tier = metrics?.memoryTier ?? "standard";
-  const totalBytes = metrics?.hostTotalBytes ?? TIER_FALLBACK_BYTES[tier];
+  const fallbackTier: PresetMemoryTier =
+    tier === "custom" ? (maxWorkers <= 2 ? "low" : maxWorkers <= 4 ? "standard" : "high") : tier;
+  const totalBytes = metrics?.hostTotalBytes ?? TIER_FALLBACK_BYTES[fallbackTier];
   const workers = metrics?.workers ?? [];
   const workerBytes = workers.reduce((sum, worker) => sum + (worker.rssBytes ?? 0), 0);
   const usedBytes = Math.min(totalBytes, (metrics?.serverRssBytes ?? 0) + workerBytes);
   const usedPct = totalBytes > 0 ? Math.round((usedBytes / totalBytes) * 100) : 0;
   const fillClass = usedPct >= 80 ? "err" : usedPct >= 60 ? "warn" : "";
   const activeCount = metrics?.activeWorkerCount ?? workers.length;
-  const maxWorkers = metrics?.maxWorkers ?? 0;
   const availableBytes = metrics?.hostAvailableBytes ?? Math.max(0, totalBytes - usedBytes);
-  const idleTtlSec = metrics?.idleTtlSec ?? 0;
   const piNeedsAttention = Boolean(health && (!health.piAvailable || health.piCompatible === false));
 
   const handleTier = useCallback(
-    (next: MemoryTier) => {
+    (next: PresetMemoryTier) => {
+      if (savingTier) return;
+      setTierCustomOpen(false);
+      setTierError(null);
       if (next === tier) return;
-      void setTier(next);
+      setSavingTier(true);
+      void setTier(next)
+        .catch((err) => {
+          pushToast(err instanceof Error ? err.message : "切换内存档位失败", "err");
+        })
+        .finally(() => setSavingTier(false));
     },
-    [setTier, tier],
+    [setTier, tier, savingTier, pushToast],
   );
+
+  const handleApplyCustomTier = useCallback(async () => {
+    if (savingTier) return;
+    const workersNum = Number(customWorkersText.trim());
+    const idleNum = Number(customIdleText.trim());
+    if (
+      !customWorkersText.trim() ||
+      !Number.isSafeInteger(workersNum) ||
+      workersNum < MIN_CUSTOM_WORKERS ||
+      workersNum > MAX_CUSTOM_WORKERS
+    ) {
+      setTierError("进程数须为 1 至 64 的整数");
+      return;
+    }
+    if (
+      !customIdleText.trim() ||
+      !Number.isSafeInteger(idleNum) ||
+      idleNum < MIN_CUSTOM_IDLE_TTL_SEC ||
+      idleNum > MAX_CUSTOM_IDLE_TTL_SEC
+    ) {
+      setTierError("回收秒数须为 10 至 86400 的整数");
+      return;
+    }
+    setTierError(null);
+    setSavingTier(true);
+    try {
+      await setTier({ memoryTier: "custom", maxWorkers: workersNum, idleTtlSec: idleNum });
+    } catch (err) {
+      setTierError(err instanceof Error ? err.message : "保存失败");
+    } finally {
+      setSavingTier(false);
+    }
+  }, [savingTier, customWorkersText, customIdleText, setTier]);
+
+  const isTierCustomSelected = tierCustomOpen || tier === "custom";
+  const isImageCustomSelected = imageCustomOpen || !isPresetImageBudget(imageBudgetMb);
 
   return (
     <div className="system-capsule-wrap">
@@ -221,6 +347,14 @@ export function SystemCapsule({
           </button>
         </div>
 
+        <div className="vps-kv-list">
+          <div className="kv-row">
+            <span>内存档位</span>
+            <strong className="tnum">
+              {maxWorkers} 进程 · {idleTtlSec} 秒
+            </strong>
+          </div>
+        </div>
         <div className="segmented" role="tablist" aria-label="内存档位">
           {TIERS.map((item) => (
             <button
@@ -228,33 +362,178 @@ export function SystemCapsule({
               className="seg-tab tnum"
               type="button"
               role="tab"
-              aria-selected={item.tier === tier}
+              title={item.title}
+              aria-selected={!tierCustomOpen && item.tier === tier}
+              disabled={savingTier}
               onClick={() => handleTier(item.tier)}
             >
               {item.label}
             </button>
           ))}
+          <button
+            className="seg-tab"
+            type="button"
+            role="tab"
+            title="自定义进程数与空闲回收秒数"
+            aria-selected={isTierCustomSelected}
+            disabled={savingTier}
+            onClick={() => {
+              setTierError(null);
+              if (!tierCustomOpen) {
+                if (maxWorkers > 0) setCustomWorkersText(String(maxWorkers));
+                if (idleTtlSec > 0) setCustomIdleText(String(idleTtlSec));
+              }
+              setTierCustomOpen(true);
+            }}
+          >
+            自定义
+          </button>
         </div>
+        {tierCustomOpen && (
+          <div className="vps-custom-panel">
+            <div className="vps-custom-grid">
+              <label className="vps-custom-field">
+                <span>最大进程数</span>
+                <input
+                  type="number"
+                  min={MIN_CUSTOM_WORKERS}
+                  max={MAX_CUSTOM_WORKERS}
+                  step={1}
+                  inputMode="numeric"
+                  className="vps-num-input tnum"
+                  aria-label="自定义最大进程数"
+                  value={customWorkersText}
+                  onChange={(e) => {
+                    setCustomWorkersText(e.target.value);
+                    setTierError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing && !savingTier) {
+                      e.preventDefault();
+                      void handleApplyCustomTier();
+                    }
+                  }}
+                />
+              </label>
+              <label className="vps-custom-field">
+                <span>空闲回收（秒）</span>
+                <input
+                  type="number"
+                  min={MIN_CUSTOM_IDLE_TTL_SEC}
+                  max={MAX_CUSTOM_IDLE_TTL_SEC}
+                  step={10}
+                  inputMode="numeric"
+                  className="vps-num-input tnum"
+                  aria-label="自定义空闲回收秒数"
+                  value={customIdleText}
+                  onChange={(e) => {
+                    setCustomIdleText(e.target.value);
+                    setTierError(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing && !savingTier) {
+                      e.preventDefault();
+                      void handleApplyCustomTier();
+                    }
+                  }}
+                />
+              </label>
+            </div>
+            <div className="vps-custom-foot">
+              <span className="vps-custom-err" role={tierError ? "alert" : undefined}>
+                {tierError ?? ""}
+              </span>
+              <button
+                type="button"
+                className="text-btn primary"
+                disabled={savingTier}
+                onClick={() => void handleApplyCustomTier()}
+              >
+                {savingTier ? "保存中…" : "应用"}
+              </button>
+            </div>
+          </div>
+        )}
 
-        <div className="vps-kv-list" style={{ marginTop: 8 }}>
+        <div className="vps-kv-list">
           <div className="kv-row">
             <span>图片上下文上限</span>
+            <strong className="tnum">{formatImageBudgetLabel(imageBudgetMb)}</strong>
           </div>
         </div>
         <div className="segmented" role="tablist" aria-label="图片上下文上限">
           {IMAGE_BUDGETS.map((item) => (
             <button
-              key={item.mb}
+              key={item.mb === null ? "unlimited" : item.mb}
               className="seg-tab tnum"
               type="button"
               role="tab"
-              aria-selected={item.mb === imageBudgetMb}
+              title={item.title}
+              aria-selected={!imageCustomOpen && item.mb === imageBudgetMb}
+              disabled={savingImage}
               onClick={() => handleImageBudget(item.mb)}
             >
               {item.label}
             </button>
           ))}
+          <button
+            className="seg-tab"
+            type="button"
+            role="tab"
+            title="自定义图片上下文上限（MB）"
+            aria-selected={isImageCustomSelected}
+            disabled={savingImage}
+            onClick={() => {
+              setImageError(null);
+              if (!imageCustomOpen && imageBudgetMb !== null) {
+                setCustomImageMbText(String(imageBudgetMb));
+              }
+              setImageCustomOpen(true);
+            }}
+          >
+            自定义
+          </button>
         </div>
+        {imageCustomOpen && (
+          <div className="vps-custom-panel">
+            <div className="vps-custom-row">
+              <input
+                type="number"
+                min={MIN_CUSTOM_IMAGE_BUDGET_MB}
+                step="any"
+                inputMode="decimal"
+                className="vps-num-input tnum"
+                aria-label="自定义图片上限 MB"
+                placeholder="至少 0.5"
+                value={customImageMbText}
+                onChange={(e) => {
+                  setCustomImageMbText(e.target.value);
+                  setImageError(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing && !savingImage) {
+                    e.preventDefault();
+                    void handleApplyCustomImageBudget();
+                  }
+                }}
+              />
+              <span className="vps-custom-unit tnum">MB</span>
+              <button
+                type="button"
+                className="text-btn primary"
+                disabled={savingImage}
+                onClick={() => void handleApplyCustomImageBudget()}
+              >
+                {savingImage ? "保存中…" : "应用"}
+              </button>
+            </div>
+            {imageError && (
+              <div className="vps-custom-err" role="alert">
+                {imageError}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="vps-kv-list">
           {onOpenWebSearch && (
@@ -292,7 +571,7 @@ export function SystemCapsule({
               <span>
                 WebUI{" "}
                 <span className="mono tnum">
-                  v{updateStatus?.currentVersion ?? health?.version ?? "0.18.0"}
+                  v{updateStatus?.currentVersion ?? health?.version ?? "0.19.0"}
                 </span>
                 {updateStatus?.updateAvailable && (
                   <span className="ov-badge warn" style={{ marginLeft: 6 }}>

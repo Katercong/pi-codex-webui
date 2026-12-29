@@ -32,6 +32,8 @@ import type {
   GitStatusResponse,
   HealthResponse,
   MaskedWebSearchConfig,
+  MemoryPolicyUpdateRequest,
+  MemoryTier,
   MkdirWorkspaceResponse,
   OrchestratorConfig,
   OrchestratorConfigUpdateRequest,
@@ -232,10 +234,10 @@ export interface CodexTransport {
   /** 立即试跑一次定时任务。 */
   runScheduleNow(id: string): Promise<{ triggered: boolean }>;
 
-  /** 切换宿主机内存档位（低配 / 标准 / 高配）。 */
-  setMemoryTier(tier: SystemMetrics["memoryTier"]): Promise<SystemMetrics>;
+  /** 切换宿主机内存档位（预设或自定义）。 */
+  setMemoryTier(input: MemoryTier | MemoryPolicyUpdateRequest): Promise<SystemMetrics>;
 
-  /** 图片上下文预算上限（2 / 4 / 8 MB）。 */
+  /** 图片上下文预算上限（2 / 4 / 8 MB 预设、>= 0.5 自定义或 null 不限制）。 */
   getImageBudget(): Promise<ImageBudgetConfig>;
   setImageBudget(budgetMb: ImageBudgetMb): Promise<ImageBudgetConfig>;
 

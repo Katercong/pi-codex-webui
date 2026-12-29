@@ -3,8 +3,12 @@ import { readFileSync, statSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export type ImageBudgetMb = 2 | 4 | 8;
-export const IMAGE_BUDGET_OPTIONS: readonly ImageBudgetMb[] = [2, 4, 8];
+import { ServerApiError } from "./path-guard.js";
+
+export type ImageBudgetPresetMb = 2 | 4 | 8;
+export type ImageBudgetMb = number | null;
+export const MIN_CUSTOM_IMAGE_BUDGET_MB = 0.5;
+export const IMAGE_BUDGET_OPTIONS = [2, 4, 8] as const;
 export const DEFAULT_IMAGE_BUDGET_MB: ImageBudgetMb = 4;
 export interface PersistedImageBudget {
   budgetMb: ImageBudgetMb;
@@ -15,7 +19,12 @@ const configPath = (dir: string) => join(dir, "webui-image-budget.json");
 const defaults = (): PersistedImageBudget => ({ budgetMb: DEFAULT_IMAGE_BUDGET_MB });
 
 export function isValidImageBudgetMb(value: unknown): value is ImageBudgetMb {
-  return IMAGE_BUDGET_OPTIONS.some((option) => option === value);
+  return value === null || (typeof value === "number" && Number.isFinite(value) && value >= MIN_CUSTOM_IMAGE_BUDGET_MB);
+}
+
+export function normalizeImageBudgetMb(value: ImageBudgetMb): ImageBudgetMb {
+  if (value === null || value > Number.MAX_VALUE / 100) return value;
+  return Math.round(value * 100) / 100;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -24,12 +33,15 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function parseConfig(text: string): PersistedImageBudget {
   const cfg: unknown = JSON.parse(text);
-  if (!record(cfg) || !isValidImageBudgetMb(cfg.budgetMb)) return defaults();
+  if (!record(cfg) || !isValidImageBudgetMb(cfg.budgetMb) ||
+      Object.keys(cfg).some(key => key !== "budgetMb" && key !== "pinnedBySession")) {
+    throw new Error("无效的图片上下文配置");
+  }
   const pins = cfg.pinnedBySession;
   if (pins === undefined) return { budgetMb: cfg.budgetMb };
   if (!record(pins) || !Object.values(pins).every(
     (ids) => Array.isArray(ids) && ids.every((id) => typeof id === "string"),
-  )) return defaults();
+  )) throw new Error("无效的固定图片列表");
   return { budgetMb: cfg.budgetMb, pinnedBySession: pins as Record<string, string[]> };
 }
 
@@ -85,8 +97,19 @@ export async function writeImageBudgetConfig(
   agentDir: string,
   patch: Partial<PersistedImageBudget>,
 ): Promise<PersistedImageBudget> {
-  const cfg = await readImageBudgetConfig(agentDir);
-  if (isValidImageBudgetMb(patch.budgetMb)) cfg.budgetMb = patch.budgetMb;
+  let cfg: PersistedImageBudget;
+  try {
+    cfg = parseConfig(await readFile(configPath(agentDir), "utf8"));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw new ServerApiError("BAD_REQUEST", "图片上下文配置文件损坏，拒绝覆盖", 400);
+    }
+    cfg = defaults();
+  }
+  if (patch.budgetMb !== undefined) {
+    if (!isValidImageBudgetMb(patch.budgetMb)) throw new ServerApiError("BAD_REQUEST", "无效的图片上下文上限", 400);
+    cfg.budgetMb = normalizeImageBudgetMb(patch.budgetMb);
+  }
   if (patch.pinnedBySession !== undefined) cfg.pinnedBySession = patch.pinnedBySession;
   await mkdir(agentDir, { recursive: true });
   const file = configPath(agentDir);
@@ -147,6 +170,7 @@ export interface ImageBudgetOptions {
 }
 
 export interface ImageBudgetStats {
+  unlimited?: boolean;
   totalImages: number;
   keptImages: number;
   omittedImages: number;
@@ -166,6 +190,7 @@ function formatMb(bytes: number): string {
 export function formatImageBudgetStatus(stats: ImageBudgetStats): string {
   if (!stats.totalImages) return "";
   const status = `带图 ${stats.keptImages} 张 · 约 ${formatMb(stats.keptBytes)}`;
+  if (stats.unlimited) return status + " · 不限";
   return stats.omittedImages ? status + ` · 已省略 ${stats.omittedImages} 张` : status;
 }
 
@@ -298,13 +323,23 @@ export async function applyImageBudget<T extends Message>(
   messages: readonly T[], options: ImageBudgetOptions,
 ): Promise<{ messages: T[]; changed: boolean; stats: ImageBudgetStats }> {
   const { images, lastTurn } = scan(messages);
-  const rawBudgetBytes = options.budgetMb * MB;
   const nonImageBytes = estimateNonImageBytes(messages);
+  const originalBytes = images.reduce((n, img) => n + img.bytes, 0);
+  if (options.budgetMb === null) {
+    return {
+      messages: messages as T[], changed: false,
+      stats: {
+        totalImages: images.length, keptImages: images.length, omittedImages: 0,
+        keptBytes: originalBytes, originalBytes, compressedCount: 0, budgetBytes: Number.POSITIVE_INFINITY,
+        nonImageBytes, ephemeralOmitted: 0, unlimited: true,
+      },
+    };
+  }
+  const rawBudgetBytes = options.budgetMb * MB;
   // 扣减文本/工具参数请求体余量，避免超长文本叠加图片意外撞上网关上限。
   const HEADROOM_STEP = 128 * 1024;
   const reservedNonImageBytes = nonImageBytes > 0 ? Math.ceil(nonImageBytes / HEADROOM_STEP) * HEADROOM_STEP : 0;
   const budgetBytes = Math.max(512 * 1024, rawBudgetBytes - reservedNonImageBytes);
-  const originalBytes = images.reduce((n, img) => n + img.bytes, 0);
 
   function tier(img: Candidate) {
     const pins = options.pinnedIds;
@@ -322,8 +357,10 @@ export async function applyImageBudget<T extends Message>(
   const ephemeralOmitted = omitted.size;
 
   const active = images.filter((img) => !omitted.has(img));
-  const maxKeptImages = options.maxKeptImages ?? (options.budgetMb <= 2 ? 6 : options.budgetMb <= 4 ? 8 : 12);
-  const crowded = active.length >= 6;
+  const preset = IMAGE_BUDGET_OPTIONS.find(value => value === options.budgetMb);
+  const maxKeptImages = options.maxKeptImages ??
+    (preset === undefined ? Number.POSITIVE_INFINITY : { 2: 6, 4: 8, 8: 12 }[preset]);
+  const crowded = preset !== undefined && active.length >= 6;
   if (options.compressImage) {
     for (const img of active) {
       if (img.bytes > (crowded ? 220 : 300) * 1024) {

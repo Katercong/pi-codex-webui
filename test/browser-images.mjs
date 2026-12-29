@@ -51,16 +51,66 @@ try {
       await page.getByRole("button", { name: "在此目录新建会话" }).first().click();
       await page.waitForTimeout(450);
 
-      // 1. Toggle image budget in SystemCapsule and verify persistence
+      // 1. Toggle image budget & custom memory policy in SystemCapsule and verify persistence + reload echo
       if (width === 390 && (await btn("展开侧栏").isVisible())) await btn("展开侧栏").click();
       await page.locator(".vps-capsule").click();
+      const vpsDialog = page.getByRole("dialog", { name: "内存与活跃进程" });
+      await vpsDialog.waitFor();
       await page.getByRole("tab", { name: "2 MB" }).click();
       await page.waitForTimeout(250);
       assert.deepEqual(await (await fetch(`${server.url}/api/system/image-budget`)).json(), { budgetMb: 2 });
       await page.getByRole("tab", { name: "4 MB" }).click();
       await page.waitForTimeout(250);
       assert.deepEqual(await (await fetch(`${server.url}/api/system/image-budget`)).json(), { budgetMb: 4 });
-      await page.getByRole("dialog", { name: "内存与活跃进程" }).getByRole("button", { name: "关闭" }).click();
+
+      // Unlimited image budget
+      const imgTablist = page.getByRole("tablist", { name: "图片上下文上限" });
+      await imgTablist.getByRole("tab", { name: "不限" }).click();
+      await page.waitForTimeout(250);
+      assert.deepEqual(await (await fetch(`${server.url}/api/system/image-budget`)).json(), { budgetMb: null });
+
+      // Custom image budget (16 MB)
+      await imgTablist.getByRole("tab", { name: "自定义" }).click();
+      await page.getByLabel("自定义图片上限 MB").fill("16");
+      await page.getByLabel("自定义图片上限 MB").press("Enter");
+      await page.waitForTimeout(250);
+      assert.deepEqual(await (await fetch(`${server.url}/api/system/image-budget`)).json(), { budgetMb: 16 });
+
+      // Custom memory policy (8 workers / 240s)
+      const tierTablist = page.getByRole("tablist", { name: "内存档位" });
+      await tierTablist.getByRole("tab", { name: "自定义" }).click();
+      await page.getByLabel("自定义最大进程数").fill("8");
+      await page.getByLabel("自定义空闲回收秒数").fill("240");
+      await page.getByLabel("自定义空闲回收秒数").press("Enter");
+      await page.waitForTimeout(300);
+      const savedMetrics = await (await fetch(`${server.url}/api/system/metrics`)).json();
+      assert.equal(savedMetrics.memoryTier, "custom");
+      assert.equal(savedMetrics.maxWorkers, 8);
+      assert.equal(savedMetrics.idleTtlSec, 240);
+
+      // Zero horizontal overflow inside .vps-popover
+      const popOverflow = await vpsDialog.evaluate((el) => el.scrollWidth - el.clientWidth);
+      assert.ok(popOverflow <= 1, `vps-popover overflowed horizontally by ${popOverflow}px`);
+
+      // Reload page and confirm custom values echo back
+      await page.reload();
+      if (width === 390 && (await btn("展开侧栏").isVisible())) await btn("展开侧栏").click();
+      await page.locator(".vps-capsule").click();
+      await vpsDialog.waitFor();
+      await page.getByLabel("自定义最大进程数").waitFor();
+      await page.getByLabel("自定义图片上限 MB").waitFor();
+      assert.equal(await page.getByRole("tablist", { name: "内存档位" }).getByRole("tab", { name: "自定义" }).getAttribute("aria-selected"), "true");
+      assert.equal(await page.getByLabel("自定义最大进程数").inputValue(), "8");
+      assert.equal(await page.getByLabel("自定义空闲回收秒数").inputValue(), "240");
+      assert.equal(await page.getByRole("tablist", { name: "图片上下文上限" }).getByRole("tab", { name: "自定义" }).getAttribute("aria-selected"), "true");
+      assert.equal(await page.getByLabel("自定义图片上限 MB").inputValue(), "16");
+
+      // Restore defaults before upload assertions
+      await page.getByRole("tablist", { name: "内存档位" }).getByRole("tab", { name: "4GB" }).click();
+      await page.getByRole("tablist", { name: "图片上下文上限" }).getByRole("tab", { name: "4 MB" }).click();
+      await page.waitForTimeout(250);
+      assert.deepEqual(await (await fetch(`${server.url}/api/system/image-budget`)).json(), { budgetMb: 4 });
+      await vpsDialog.getByRole("button", { name: "关闭" }).click();
       if (width === 390 && (await btn("收起侧栏").isVisible())) {
         await btn("收起侧栏").click();
         await page.waitForTimeout(280);

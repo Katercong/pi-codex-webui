@@ -22,8 +22,18 @@ export interface ApiError {
   details?: Record<string, unknown>;
 }
 
+/** 预设内存档位（SPEC §3.2 / §8.2）。 */
+export type PresetMemoryTier = "low" | "standard" | "high";
+
 /** 内存档位（SPEC §3.2 / §8.2）。 */
-export type MemoryTier = "low" | "standard" | "high";
+export type MemoryTier = PresetMemoryTier | "custom";
+
+/** 更新内存策略请求（POST /api/system/tier）。 */
+export interface MemoryPolicyUpdateRequest {
+  memoryTier: MemoryTier;
+  maxWorkers?: number;
+  idleTtlSec?: number;
+}
 
 /** Worker 运行状态（SPEC §8.2）。 */
 export type WorkerStatus = "starting" | "idle" | "running" | "compacting" | "waitingUi" | "error";
@@ -138,8 +148,8 @@ export interface GeminiPurgeActionResponse {
   message: string;
 }
 
-/** 图片上下文预算档位（MB）。 */
-export type ImageBudgetMb = 2 | 4 | 8;
+/** 图片上下文预算上限（MB）；2/4/8 为预设，>=0.5 任意有限数为自定义（不设张数硬顶），null 为不限制。 */
+export type ImageBudgetMb = number | null;
 
 /** 图片上下文预算配置。 */
 export interface ImageBudgetConfig {

@@ -107,6 +107,9 @@ pi-codex-webui/
 | 低内存档（含 1GB VPS） | `"low"` | `<= 2 GB` | `2` | `180`（3 分钟） | `512` 条 / `1 MB` |
 | 标准档 | `"standard"` | `> 2 GB` 且 `<= 6 GB` | `4` | `420`（7 分钟） | `1024` 条 / `2 MB` |
 | 高内存档 | `"high"` | `> 6 GB` | `6` | `600`（10 分钟） | `2048` 条 / `4 MB` |
+| 自定义档 | `"custom"` | 手动配置 | `1..64`（整数） | `10..86400`（秒） | 按 `maxWorkers` 映射至基础档位 |
+
+自定义与选定档位原子持久化于 `<agentDir>/webui-memory-policy.json`（权限 `0o600`），配置文件损坏时拒绝覆写；CLI `--max-workers` / `--idle-timeout` 启动参数优先于持久化配置。Swarm 与 MCP 进程池对 `"custom"` 按 `maxWorkers` 映射至对应基础档位（`<= 2` 为 `"low"`、`<= 4` 为 `"standard"`、`> 4` 为 `"high"`），保持 `webui-swarm.json` 三键结构兼容。
 
 ### 3.3 驱逐与防 OOM 保护
 
@@ -305,7 +308,14 @@ export interface ApiError {
 ### 8.2 核心数据结构
 
 ```ts
-export type MemoryTier = "low" | "standard" | "high";
+export type PresetMemoryTier = "low" | "standard" | "high";
+export type MemoryTier = PresetMemoryTier | "custom";
+export interface MemoryPolicyUpdateRequest {
+  memoryTier: MemoryTier;
+  maxWorkers?: number;
+  idleTtlSec?: number;
+}
+export type ImageBudgetMb = number | null;
 export type WorkerStatus = "starting" | "idle" | "running" | "compacting" | "waitingUi" | "error";
 
 export interface SystemMetrics {
@@ -624,7 +634,7 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
 
 ### 图片上下文预算与历史图片懒加载（v0.5.0）
 
-- 图片上下文预算：`GET /api/system/image-budget` 返回 `{ budgetMb: 2 | 4 | 8 }`；`POST /api/system/image-budget` 接收 `{ budgetMb: 2 | 4 | 8 }`（默认 `4 MB`），原子写入 `<agentDir>/webui-image-budget.json`（`0o600`），实时生效无需重启 Worker。
+- 图片上下文预算：`GET /api/system/image-budget` 返回 `{ budgetMb: number | null }`；`POST /api/system/image-budget` 接收 `{ budgetMb: 2 | 4 | 8 }`（预设，默认 `4 MB`）、`{ budgetMb: <number >= 0.5> }`（自定义上限，不设张数硬顶且不触发预设 `crowded` 收紧）或 `{ budgetMb: null }`（不限制，跳过图片压缩、Read-Once 过期与淘汰），原子写入 `<agentDir>/webui-image-budget.json`（`0o600`），配置文件损坏时拒绝覆写，实时生效无需重启 Worker。
 - Worker 自动挂载：交互会话启动 `pi --mode rpc` 时自动附加 `-e image-budget-extension.js` 与 `PI_WEBUI_AGENT_DIR` / `PI_WEBUI_SESSION_ID`。扩展在 `context` 钩子内执行二段压缩（优先调用 `pi` 内置 `image-resize-core`，回退 `python3` + `PIL`）与分级淘汰（固定参考图 > 最近 1–2 轮 > 首轮参考图 > 更早 `read` 临时图），不改写磁盘 JSONL 原图；被省略图片替换为带文件路径的文本占位，状态经 `setStatus("image-budget", ...)` 展示。
 - 双通道图片上传：模型支持图像输入时，上传/粘贴图片（`<= 50 MB`）并行走两条通道：无损原图落盘至 `<agentDir>/uploads/<sessionId>/` 并在消息附带路径供工作流读取与原图灯箱查看；前端 Canvas 自动压缩轻量看图版（长边 `<= 1536px`、目标 `<= 320 KB`）发给模型。移除附件同步清理磁盘原图。
 - 历史图片懒加载：`GET /api/sessions/:id/history` 启用 `lazyImages: true`，将内联 base64 替换为 `/api/sessions/:id/images/:imageId` 引用；新增 `GET/HEAD /api/sessions/:id/images/:imageId` 按需读取活动分支单个图片块并支持 `ETag` / `304`，SVG 附加 `Content-Security-Policy: sandbox` 与 `X-Content-Type-Options: nosniff`。

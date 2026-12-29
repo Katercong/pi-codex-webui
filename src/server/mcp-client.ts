@@ -1,3 +1,4 @@
+import { resolvePresetMemoryTier } from "./memory-policy-config.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -201,7 +202,7 @@ export class McpClientPool {
   private async request(scope: Scope, method: string, params: Result) {
     const config = await this.config(scope);
     if (!config) throw bad();
-    const tier = this.options.getMemoryTier?.() ?? "standard";
+    const preset = resolvePresetMemoryTier(this.options.getMemoryTier?.() ?? "standard");
     const key = JSON.stringify([scope.cwd, scope.serverName]);
     let client = this.clients.get(key);
     if (client && JSON.stringify(client.config) !== JSON.stringify(config)) {
@@ -211,7 +212,7 @@ export class McpClientPool {
     if (!client) {
       if (!config.url) {
         const workers = [...this.clients.values()].filter(c => !c.config.url);
-        while (workers.length >= { low: 2, standard: 4, high: 6 }[tier]) {
+        while (workers.length >= { low: 2, standard: 4, high: 6 }[preset]) {
           const index = workers.findIndex(c => !c.busy);
           if (index < 0) throw new ServerApiError("WORKER_LIMIT_REACHED", "MCP 进程繁忙", 429);
           workers.splice(index, 1)[0].close();
@@ -228,7 +229,7 @@ export class McpClientPool {
         // Map 顺序按最近一次空闲时间排列。
         this.clients.delete(key);
         this.clients.set(key, client);
-        client.idle = setTimeout(client.close, { low: 90, standard: 180, high: 300 }[tier] * 1000).unref();
+        client.idle = setTimeout(client.close, { low: 90, standard: 180, high: 300 }[preset] * 1000).unref();
       }
     }
   }

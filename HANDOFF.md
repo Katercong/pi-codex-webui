@@ -1,4 +1,4 @@
-# v0.18.0 开发交接
+# v0.19.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,13 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **自定义内存策略持久化与图片上下文上限自定义/不限模式（v0.19.0）**：
+  - **共享契约与规范（`src/shared/system.ts`、`SPEC.md`）**：新增 `PresetMemoryTier`、`MemoryPolicyUpdateRequest`，扩展 `MemoryTier = PresetMemoryTier | "custom"` 与 `ImageBudgetMb = number | null`。
+  - **自定义内存策略（`memory-policy-config.ts`、`worker-pool.ts`、`swarm-service.ts`、`mcp-client.ts`、`server.ts`）**：新增 `custom` 档位（`maxWorkers` `1..64`、`idleTtlSec` `10..86400`）校验与 `0o600` 原子持久化（`webui-memory-policy.json`，损坏拒写，CLI `--max-workers`/`--idle-timeout` 启动优先）；Swarm 与 MCP 进程池通过 `resolvePresetMemoryTier` 统一映射至基础档位，保持 `webui-swarm.json` 三键结构、`pi-gemini-purge` 与 `PI_WEBUI_*` 完全兼容。
+  - **图片上下文上限自定义与不限模式（`image-budget-core.ts`、`image-budget-extension.ts`、`server.ts`）**：在 `2 / 4 / 8 MB` 预设外支持任意 `>= 0.5 MB` 自定义上限（不设张数硬顶、不触发预设 `crowded` 收紧）与 `null` 不限模式（跳过 Read-Once 过期、压缩与淘汰，状态文案带「`· 不限`」，0 张图时保持返回空字符串）；写入前严格校验已有配置文件防止损坏覆盖，并修复 `patch.budgetMb !== undefined` 判断避免漏写 `null`。
+  - **前端 UI 与回归修复（`SystemCapsule.tsx`、`AppShell.tsx`、`AppProvider.tsx`、`transport.ts`、`liveTransport.ts`、`shell.css`、`browser-images.mjs`、`browser-swarm.mjs`）**：内存档位新增「自定义」（进程数 + 空闲回收秒数，支持 Enter 应用与回显），顶栏徽标支持显示「自定义」；图片上下文上限新增「不限」与「自定义」（`>= 0.5 MB` 无上界）；扩充 `browser-images.mjs` 断言并同步更新 `browser-swarm.mjs` 中 `v0.18.0` 遗留的「版本与内核」/「WebUI 与 pi 内核」选择器。
+  - **验证**：`pnpm typecheck`、`pnpm build`、全量 **176/176** 单测与集成测试及隔离浏览器回归（`browser-images`、`browser-swarm`、`browser-panels`）全部通过。
 
 - **轻量一体产品化：`pi` 内核引导升级、`pi-gemini-purge` 一键挂载与容器化（v0.18.0）**：
   - **分支与原则**：基于 `feat/pi-runtime-onboarding` 开发（未直接 push 至受保护 `main`，未发 Release、未部署 VPS）。不拷贝、不修改 `pi` 内核源码，保持零 npm 运行时依赖与 `pi --mode rpc` 按需懒启动架构。
