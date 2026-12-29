@@ -1,3 +1,4 @@
+import { evaluateToolCallPermission, readPermissionConfig } from "./permission-guard.js";
 import { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -16,7 +17,7 @@ import type {
 import type { MemoryTier } from "../shared/system.js";
 import { resolvePresetMemoryTier } from "./memory-policy-config.js";
 import { ServerApiError } from "./path-guard.js";
-import { runCommand, cleanOutput } from "./managed-command.js";
+import { runCommand, cleanOutput, utf8Prefix } from "./managed-command.js";
 type Source = "user" | "agent";
 const now = () => new Date().toISOString();
 function bad(): never {
@@ -92,7 +93,12 @@ export class JobsService extends EventEmitter {
   private dir: string;
   private active = new Map<string, { cancel: () => void; done: Promise<void> }>();
   private closing?: Promise<void>;
-  constructor(private options: { agentDir: string; getMemoryTier: () => MemoryTier }) {
+  get permissionDir() {
+    return this.options.permissionDir ?? this.options.agentDir;
+  }
+  constructor(
+    private options: { agentDir: string; permissionDir?: string; getMemoryTier: () => MemoryTier },
+  ) {
     super();
     this.dir = path.join(options.agentDir, "cache", "jobs");
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
@@ -331,7 +337,9 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
       if (p) {
         // Mirror the quota on every branch so retention can safely remove the original root.
         const root = this.db
-          .prepare("SELECT max(auto_retry_count) n,min(max_auto_retries) cap FROM job_runs WHERE root_job_id=?")
+          .prepare(
+            "SELECT max(auto_retry_count) n,min(max_auto_retries) cap FROM job_runs WHERE root_job_id=?",
+          )
           .get(j.rootJobId)!;
         j.autoRetryCount = Number(root.n);
         j.maxAutoRetries = Number(root.cap);
@@ -418,32 +426,55 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
     }
     const buffers = ["", "", ""],
       prefix = "@@WEBUI_JOB_EVENT@@ ";
+    const dropping = [false, false, false];
+    let events = 0,
+      limited = false;
+    function limitEvents() {
+      if (!limited) log("任务事件已达上限，停止读取");
+      limited = true;
+    }
     function feed(chunk: string, index: number, end = false) {
-      const lines = (buffers[index] + chunk).split("\n");
-      buffers[index] = end ? "" : lines.pop()!.slice(0, 65536);
-      if (end && !lines.at(-1)) lines.pop();
-      for (const raw of lines) {
-        const s = raw.replace(/\r/g, "");
-        if (index === 2 ? event(s) : index === 0 && s.startsWith(prefix) && event(s.slice(prefix.length)))
-          continue;
+      const parts = chunk.split("\n");
+      for (const [n, part] of parts.entries()) {
+        if (index === 2 && limited) break;
+        const last = n === parts.length - 1;
+        if (!dropping[index]) {
+          const combined = buffers[index] + part;
+          dropping[index] = Buffer.byteLength(combined) > 65536;
+          buffers[index] = dropping[index] ? utf8Prefix(combined, 65536) : combined;
+        }
+        if (last && (!end || !buffers[index])) break;
+        const s = buffers[index].replace(/\r/g, "");
+        buffers[index] = "";
+        dropping[index] = false;
+        if (index === 2 || (index === 0 && s.startsWith(prefix))) {
+          if (++events > 5000 || limited) {
+            limitEvents();
+            continue;
+          }
+          if (event(index === 2 ? s : s.slice(prefix.length))) continue;
+        }
         log(s);
       }
     }
     const decoder = new StringDecoder("utf8");
-    function poll(final = false) {
+    function poll() {
+      if (limited) return;
       let fd: number | undefined;
       try {
         fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
         const stat = fs.fstatSync(fd);
         if (!stat.isFile()) return;
         const buf = Buffer.alloc(65536);
-        const end = Math.min(stat.size, offset + (final ? stat.size : 262144));
-        while (offset < end) {
+        const end = Math.min(stat.size, offset + 262144, 4194304);
+        while (!limited && offset < end) {
           const n = fs.readSync(fd, buf, 0, Math.min(buf.length, end - offset), offset);
-          if (!n) break;
+          if (!n) return;
           offset += n;
           feed(decoder.write(buf.subarray(0, n)), 2);
         }
+        if (offset >= 4194304 && stat.size > offset) limitEvents();
+        return !limited && offset < stat.size;
       } catch {
       } finally {
         if (fd !== undefined) fs.closeSync(fd);
@@ -479,7 +510,10 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
         PI_WEBUI_JOB_EVENT_FILE: file,
       });
     } catch (e) {
-      proc = { stop() {}, done: Promise.resolve({ code: null, signal: null, error: cleanOutput(String(e)) }) };
+      proc = {
+        stop() {},
+        done: Promise.resolve({ code: null, signal: null, error: cleanOutput(String(e)) }),
+      };
     }
     const timer = setInterval(() => {
       try {
@@ -489,39 +523,49 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
         console.warn("任务进度保存失败", id, err);
       }
     }, 120);
-    const done = proc.done
-      .then(({ code, signal, error }) => {
-        clearInterval(timer);
-        poll(true);
-        feed("", 0, true);
-        feed("", 1, true);
-        feed(decoder.end(), 2, true);
-        if (logFd >= 0) fs.closeSync(logFd);
+    const done = proc.done.then(async ({ code, signal, error }) => {
+      clearInterval(timer);
+      while (poll()) await new Promise<void>((resolve) => setImmediate(resolve));
+      feed("", 0, true);
+      feed("", 1, true);
+      feed(decoder.end(), 2, true);
+      if (logFd >= 0) fs.closeSync(logFd);
+      try {
+        fs.unlinkSync(file);
+      } catch {}
+      j.exitCode = code;
+      j.signal = signal;
+      j.error = error;
+      j.finishedAt = now();
+      j.durationMs = Date.now() - Date.parse(j.createdAt);
+      const incomplete = j.items.some((i) => !["done", "skipped"].includes(i.status));
+      j.status = cancelled
+        ? "cancelled"
+        : !error && code === 0 && !incomplete
+          ? "succeeded"
+          : j.items.some((i) => i.status === "done")
+            ? "partial"
+            : "failed";
+      for (const item of j.items) {
+        if (item.status !== "running") continue;
+        item.status = "failed";
+        item.finishedAt = j.finishedAt;
+        item.error = error || (cancelled ? "任务已取消" : "任务中断");
+      }
+      dirty = true;
+      for (let attempt = 1; ; attempt++) {
         try {
-          fs.unlinkSync(file);
-        } catch {}
-        j.exitCode = code;
-        j.signal = signal;
-        j.error = error;
-        j.finishedAt = now();
-        j.durationMs = Date.now() - Date.parse(j.createdAt);
-        const incomplete = j.items.some((i) => !["done", "skipped"].includes(i.status));
-        j.status = cancelled
-          ? "cancelled"
-          : !error && code === 0 && !incomplete
-            ? "succeeded"
-            : j.items.some((i) => i.status === "done")
-              ? "partial"
-              : "failed";
-        this.active.delete(id);
-        dirty = true;
-        flush();
-        if (!cancelled) this.emit("jobTerminal", this.getJob(id));
-      })
-      .catch((e) => {
-        this.active.delete(id);
-        console.error("任务收尾失败", e);
-      });
+          flush();
+          break;
+        } catch (err) {
+          if (attempt >= 3) throw err;
+          await new Promise((resolve) => setTimeout(resolve, attempt * 50));
+        }
+      }
+      this.active.delete(id);
+      if (!cancelled) this.emit("jobTerminal", this.getJob(id));
+    });
+    void done.catch((err) => console.error("任务收尾失败", id, err));
     this.active.set(id, {
       cancel() {
         cancelled = true;
@@ -539,12 +583,15 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
     return this.getJob(id);
   }
   close() {
-    return (this.closing ??= Promise.all(
+    return (this.closing ??= Promise.allSettled(
       [...this.active.values()].map((t) => {
         t.cancel();
         return t.done;
       }),
-    ).then(() => this.db.close()));
+    ).then((results) => {
+      this.db.close();
+      for (const result of results) if (result.status === "rejected") throw result.reason;
+    }));
   }
 }
 export interface JobsInternalRequest {
@@ -553,20 +600,30 @@ export interface JobsInternalRequest {
   sessionId?: string | null;
   params?: Partial<Start> & Retry & { jobId?: string; offset?: number; limit?: number; status?: string };
 }
-export async function dispatchInternalJob(
-  service: JobsService,
-  body: JobsInternalRequest,
-  opts?: { checkCommand?: (command: string) => void },
-) {
+export async function dispatchInternalJob(service: JobsService, body: JobsInternalRequest) {
   const { action, cwd, sessionId } = body,
     p = body.params ?? {},
     id = p.jobId;
   if (!cwd || typeof cwd !== "string" || (sessionId != null && typeof sessionId !== "string")) bad();
   const target = action === "start" ? p.retryOf : id;
+  let command = p.command;
   if (target) {
     const job = service.getJob(target);
     if (job.cwd !== path.resolve(cwd) || job.sessionId !== (sessionId ?? null)) bad();
-    if (action === "retry" && !p.command) opts?.checkCommand?.(job.command);
+    if (action === "retry") command ??= job.command;
+  }
+  if (["start", "retry", "cancel"].includes(action)) {
+    const agentDir = service.permissionDir;
+    const decision = evaluateToolCallPermission({
+      mode: readPermissionConfig(agentDir).mode,
+      agentDir,
+      cwd,
+      toolName: "job_" + action,
+      args: { command },
+      interactive: false,
+    });
+    if (decision.decision !== "allow")
+      throw new ServerApiError("FORBIDDEN_PATH", "当前权限禁止此后台任务操作", 403);
   }
   switch (action) {
     case "start":

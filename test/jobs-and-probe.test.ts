@@ -1,3 +1,7 @@
+import { runCommand, cleanOutput } from "../src/server/managed-command.js";
+import { writePermissionConfig } from "../src/server/permission-guard.js";
+import { dispatchInternalJob } from "../src/server/jobs-service.js";
+
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -270,6 +274,18 @@ test("回环 HTTP 鉴权、确认、日志分页与会话投递", async (t) => {
       );
       assert.equal(r.status, 200);
       assert.ok((await r.json()).notifiedAt);
+      writePermissionConfig(agentDir, "read_only");
+      for (const action of ["start", "retry", "cancel"]) {
+        const denied = await post(
+          "internal/jobs",
+          { cwd, sessionId, action, params: { jobId: id, command: body.command } },
+          false,
+          base,
+          token,
+        );
+        assert.equal(denied.status, 403);
+      }
+      writePermissionConfig(agentDir, "unrestricted");
     }
     busy = true;
     assert.equal((await post("jobs/" + id + "/notify")).status, 200);
@@ -289,7 +305,10 @@ test("回环 HTTP 鉴权、确认、日志分页与会话投递", async (t) => {
       ).status,
       200,
     );
-    assert.equal((await (await post("compute-probe/check", { cwd }, false)).json()).snapshot.status, "active");
+    assert.equal(
+      (await (await post("compute-probe/check", { cwd }, false)).json()).snapshot.status,
+      "active",
+    );
     assert.equal((await (await post("compute-probe/stop", { cwd })).json()).snapshot.status, "idle");
   } finally {
     await server.close();
@@ -314,6 +333,7 @@ test("CLI 内置工具注册、回退执行与清理", async (t) => {
   const { default: register } = await import("../src/server/webui-tools-extension.js");
   type Api = Parameters<typeof register>[0];
   const tools = new Map<string, Parameters<Api["registerTool"]>[0]>();
+  let registrations = 0;
   let shutdown: (() => Promise<void>) | undefined;
   const old = process.env;
   process.env = {
@@ -330,7 +350,8 @@ test("CLI 内置工具注册、回退执行与清理", async (t) => {
       registerCommand() {},
       sendUserMessage() {},
       on(name, fn) {
-        if (String(name) === "session_shutdown") shutdown = fn as unknown as () => Promise<void>;
+        if (String(name) === "session_shutdown")
+          (registrations++, (shutdown = fn as unknown as () => Promise<void>));
       },
     });
     for (const name of ["start", "status", "logs", "cancel", "retry"]) assert.ok(tools.has("job_" + name));
@@ -342,8 +363,177 @@ test("CLI 内置工具注册、回退执行与清理", async (t) => {
     await until(async () => (await call("status", { jobId: id })).finishedAt);
     assert.deepEqual((await call("logs", { jobId: id })).lines, ["local"]);
     assert.ok(shutdown);
+    writePermissionConfig(agentDir, "read_only");
+    await assert.rejects(call("retry", { jobId: id }), { statusCode: 403 });
+    await shutdown();
+    await call("status", {});
+    assert.equal(registrations, 1, "P3-01");
   } finally {
     await shutdown?.();
     process.env = old;
   }
+});
+
+test("P1-01 内部变更逐项检查", async (t) => {
+  const { jobs, cwd, agentDir } = fixture(t);
+  const cmd = command("process.exit(0)");
+  const parent = await finish(jobs, jobs.startJob({ cwd, command: cmd }));
+  writePermissionConfig(agentDir, "read_only");
+  const jobId = parent.id;
+  for (const [action, params] of [
+    ["cancel", { jobId }],
+    ["retry", { jobId }],
+    ["retry", { jobId, command: cmd }],
+    ["start", { command: cmd }],
+    ["start", { retryOf: jobId, command: cmd }],
+  ] as const) {
+    await assert.rejects(dispatchInternalJob(jobs, { cwd, action, params }), {
+      code: "FORBIDDEN_PATH",
+      statusCode: 403,
+    });
+  }
+  for (const mode of ["workspace_only", "guardrail"] as const) {
+    writePermissionConfig(agentDir, mode);
+    for (const action of ["retry", "start"])
+      await assert.rejects(
+        dispatchInternalJob(jobs, { cwd, action, params: { jobId, command: cmd + " # cat .env" } }),
+        { statusCode: 403 },
+      );
+  }
+});
+test("P1-02 正常退出清理进程组和继承管道", { skip: process.platform === "win32" }, async (t) => {
+  const { cwd } = fixture(t);
+  const proc = runCommand(
+    cwd,
+    command("setTimeout(()=>{},6000)") + " & " + command("process.exit(0)"),
+    0,
+    () => {},
+  );
+  const start = Date.now();
+  await proc.done;
+  assert.ok(Date.now() - start < 4500);
+});
+test("P2-03 中断分项收尾", async (t) => {
+  const { jobs, cwd } = fixture(t);
+  const j = await finish(
+    jobs,
+    jobs.startJob({
+      cwd,
+      command: command(`console.log('@@WEBUI_JOB_EVENT@@ {"type":"item","itemId":"a","status":"running"}')`),
+    }),
+  );
+  assert.equal(j.runningItems, 0);
+  assert.ok(j.items[0].finishedAt && j.items[0].error);
+});
+test("P2-04 事件文件限额", async (t) => {
+  const { jobs, cwd } = fixture(t);
+  const j = await finish(
+    jobs,
+    jobs.startJob({
+      cwd,
+      command: command(
+        `require('fs').writeFileSync(process.env.PI_WEBUI_JOB_EVENT_FILE,('{"type":"stage","stage":"a"}'+String.fromCharCode(10)).repeat(5100))`,
+      ),
+    }),
+  );
+  assert.equal(j.logTail.filter((x) => x.includes("上限")).length, 1);
+});
+test("P2-05 拒绝覆写损坏条目", (t) => {
+  const { agentDir, cwd } = fixture(t),
+    p = new ComputeProbeService({ agentDir });
+  fs.writeFileSync(
+    path.join(agentDir, "webui-compute-probes.json"),
+    JSON.stringify({ other: { enabled: 1 } }),
+  );
+  assert.throws(() => p.saveConfig(cwd, {}), /配置损坏/);
+});
+for (const [key, msg, status] of [
+  ["P2-06", "???", "unknown"],
+  ["P3-02", "中".repeat(24000) + " idle", "idle"],
+]) {
+  test(key + " 探针输出", async (t) => {
+    const { agentDir, cwd } = fixture(t),
+      p = new ComputeProbeService({ agentDir });
+    p.saveConfig(cwd, { enabled: true, statusCommand: command("console.log(" + JSON.stringify(msg) + ")") });
+    const s = (await p.runCheck(cwd)).snapshot;
+    assert.ok(s.outputTail && msg.endsWith(s.outputTail) && Buffer.byteLength(s.outputTail) <= 32768);
+    assert.equal(s.status, status);
+  });
+}
+test("P2-08 终态写入短暂失败", async (t) => {
+  const { jobs, cwd } = fixture(t);
+  const j = jobs.startJob({ cwd, command: waitCommand });
+  const save = jobs["save"].bind(jobs);
+  let failures = 0;
+  jobs["save"] = (job, insert) => {
+    if (job.finishedAt && failures++ < 2) throw Error("mock");
+    save(job, insert);
+  };
+  assert.equal((await jobs.cancelJob(j.id)).status, "cancelled");
+});
+test("P3-03 UTF8 完整边界", () => {
+  assert.equal(cleanOutput("中�", 6), "中�");
+  assert.equal(cleanOutput("中", 2), "");
+});
+test("P3-03 超长行丢弃后缀", async (t) => {
+  const { jobs, cwd } = fixture(t);
+  const j = await finish(
+    jobs,
+    jobs.startJob({ cwd, command: command('console.log("\\r".repeat(70000)+"suffix");console.log("next")') }),
+  );
+  assert.deepEqual(j.logTail, ["", "next"]);
+});
+
+for (const defect of ["P2-01", "P2-02"])
+  test(defect + " 自动通知", async (t) => {
+    const { jobs, agentDir, cwd } = fixture(t);
+    await jobs.close();
+    const pool = new WorkerPool({ reaperIntervalMs: 0 });
+    const sent: string[] = [];
+    pool.ensureWorker = async () => {};
+    pool.getWorkerStatus = () => "idle";
+    const server = await createWebUiServer({ host: "127.0.0.1", port: 0, agentDir, workerPool: pool });
+    const post = (route: string, body: unknown) =>
+      fetch(server.url + "/api/" + route, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-webui-action": "confirm" },
+        body: JSON.stringify(body),
+      });
+    try {
+      await post("workspaces", { path: cwd });
+      const sessionId = (await (await post("sessions", { cwd, title: "jobs" })).json()).id;
+      const body = { cwd, sessionId, notifyOnComplete: true, command: command("process.exit(0)") };
+      let completed = false;
+      pool.sendCommand = async (_, command) => {
+        sent.push(command);
+        await delay(150);
+        completed = true;
+        return { type: "response", command, success: false };
+      };
+      const { id } = await (await post("jobs", body)).json();
+      await until(() => sent.length);
+      if (defect === "P2-01") {
+        await until(() => completed);
+        assert.equal((await (await fetch(server.url + "/api/jobs/" + id)).json()).notifiedAt, null);
+      } else {
+        await server.close();
+        assert.ok(completed);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
+test("P2-08 连续失败向取消与关闭方报告", async (t) => {
+  const { cwd, options } = fixture(t);
+  const jobs = new JobsService({ ...options, agentDir: path.join(cwd, "isolated") });
+  const j = jobs.startJob({ cwd, command: waitCommand });
+  let attempts = 0;
+  jobs["save"] = () => {
+    attempts++;
+    throw Error("mock disk failure");
+  };
+  await assert.rejects(jobs.cancelJob(j.id), /mock disk failure/);
+  assert.equal(attempts, 3);
+  await assert.rejects(jobs.close(), /mock disk failure/);
 });

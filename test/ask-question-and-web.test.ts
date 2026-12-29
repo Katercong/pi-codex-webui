@@ -76,7 +76,7 @@ describe("/grill-me", () => {
           commands.set(name, command);
         },
         on(name, handler) {
-          assert.ok(name === "context" || name === "tool_call");
+          assert.ok(name === "context" || name === "tool_call" || name === "session_shutdown");
           if (name === "context") context = handler;
         },
         sendUserMessage(content, options) {

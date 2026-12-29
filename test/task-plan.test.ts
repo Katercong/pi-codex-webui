@@ -94,7 +94,7 @@ function extension(branch: unknown[]) {
   register({
     registerTool(tool) { tools.set(tool.name, tool); },
     registerCommand(name, command) { commands.set(name, command); },
-    on(name, fn) { assert.ok(name === "context" || name === "tool_call"); if (name === "context") context = fn; },
+    on(name, fn) { assert.ok(name === "context" || name === "tool_call" || name === "session_shutdown"); if (name === "context") context = fn; },
     appendEntry(customType, data) { branch.push({ type: "custom", customType, data }); leaf += "+"; },
     sendUserMessage(...args) { sent.push(args); },
   });

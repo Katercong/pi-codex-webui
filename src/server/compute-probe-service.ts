@@ -29,13 +29,26 @@ export class ComputeProbeService {
         !data ||
         typeof data !== "object" ||
         Array.isArray(data) ||
-        Object.values(data).some((v) => !v || typeof v !== "object" || Array.isArray(v))
+        Object.values<ComputeProbeConfig>(data).some(
+          (v) =>
+            !v ||
+            typeof v !== "object" ||
+            Array.isArray(v) ||
+            typeof v.enabled !== "boolean" ||
+            ![v.label, v.statusCommand, v.stopCommand].every(
+              (x) => typeof x === "string" && !x.includes("\0"),
+            ) ||
+            !Number.isInteger(v.timeoutSec) ||
+            v.timeoutSec < 5 ||
+            v.timeoutSec > 300 ||
+            (v.updatedAt !== null && typeof v.updatedAt !== "string"),
+        )
       )
         throw invalid();
       return data;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === "ENOENT") return {};
-      throw invalid();
+      throw new ServerApiError("BAD_REQUEST", "算力探针配置损坏或无法读取", 400);
     }
   }
   getSnapshot(dir: string): ComputeProbeSnapshot {
@@ -102,7 +115,10 @@ export class ComputeProbeService {
     let output = "";
     const start = Date.now(),
       proc = runCommand(cwd, command, config.timeoutSec, (s) => {
-        if (output.length < 65536) output += s.slice(0, 65536 - output.length);
+        const bytes = Buffer.from(output + s);
+        let start = Math.max(0, bytes.length - 32768);
+        while ((bytes[start] & 0xc0) === 0x80) start++;
+        output = bytes.toString("utf8", start);
       });
     this.inFlight.set(cwd, proc);
     try {
@@ -113,22 +129,25 @@ export class ComputeProbeService {
         state = text;
       try {
         const obj = JSON.parse(text);
-        if (typeof obj.activeCount === "number") count = obj.activeCount;
-        if (typeof obj.status === "string") state = obj.status;
+        if (Array.isArray(obj) && !obj.length) count = 0;
+        if (Number.isSafeInteger(obj?.activeCount) && obj.activeCount >= 0) count = obj.activeCount;
+        state = typeof obj === "string" ? obj : typeof obj?.status === "string" ? obj.status : "";
       } catch {}
       const status = !ok
         ? "error"
-        : /offline/i.test(state)
+        : /\boffline\b/i.test(state)
           ? "offline"
           : count !== null
             ? count > 0
               ? "active"
               : "idle"
-            : /\b(idle|0 sessions?|no active|inactive|stopped)\b/i.test(state)
+            : /\b(idle|0 sessions?|no active|no sessions?|inactive|stopped)\b/i.test(state)
               ? "idle"
-              : /\b(active|running)\b/i.test(state)
-                ? "active"
-                : "idle";
+              : /\bnot (active|running)\b/i.test(state)
+                ? "unknown"
+                : /\b(active|running|[1-9]\d* sessions?)\b/i.test(state)
+                  ? "active"
+                  : "unknown";
       const message = error || text.split("\n")[0] || (ok ? "执行成功" : "执行失败");
       const snapshot: ComputeProbeSnapshot = {
         cwd,

@@ -1,11 +1,16 @@
 import { spawn } from "node:child_process";
 import { sanitizeSecretText } from "./feedback-service.js";
+export function utf8Prefix(text: string, max: number) {
+  const bytes = Buffer.from(text);
+  while (max > 0 && (bytes[max] & 0xc0) === 0x80) max--;
+  return bytes.toString("utf8", 0, max);
+}
 export function cleanOutput(value: string, max = 2048) {
   const text = sanitizeSecretText(value.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "")).replace(
     /(\b[\w-]{0,128}(?:TOKEN|SECRET|PASSWORD|API_KEY)\s*=\s*)\S+/gi,
     "$1[已脱敏]",
   );
-  return Buffer.from(text).subarray(0, max).toString().replace(/�$/, "");
+  return utf8Prefix(text, max);
 }
 export function runCommand(
   cwd: string,
@@ -30,31 +35,75 @@ export function runCommand(
       return false;
     }
   }
-  let resolveKill: () => void;
-  const killed = new Promise<void>((r) => (resolveKill = r));
-  function stop() {
-    if (stopping) return;
-    stopping = true;
-    signal("SIGTERM");
-    force = setTimeout(() => {
-      signal("SIGKILL");
-      resolveKill();
-    }, 3000);
-  }
+  let exited = false,
+    closed = false,
+    settled = false;
+  let code: number | null = null,
+    exitSignal: string | null = null;
+  let drain: NodeJS.Timeout | undefined;
+  let resolveDone!: (result: { code: number | null; signal: string | null; error: string | null }) => void;
+  const done = new Promise<Parameters<typeof resolveDone>[0]>((resolve) => {
+    resolveDone = resolve;
+  });
   const timer = timeout
     ? setTimeout(() => {
         error = "命令超时";
         stop();
       }, timeout * 1000)
     : undefined;
-  child.on("error", (e) => (error = cleanOutput(e.message)));
-  const done = new Promise<{ code: number | null; signal: string | null; error: string | null }>((resolve) => {
-    child.once("close", async (code, sig) => {
-      clearTimeout(timer);
-      if (stopping && group && signal(0)) await killed;
+  function finish() {
+    if (settled || !closed || force) return;
+    settled = true;
+    clearTimeout(timer);
+    clearTimeout(drain);
+    resolveDone({ code, signal: exitSignal, error });
+  }
+  function drainPipes() {
+    if (closed || drain) return;
+    drain = setTimeout(() => {
+      child.stdout.destroy();
+      child.stderr.destroy();
+      closed = true;
+      finish();
+    }, 500);
+  }
+  function stop() {
+    if (stopping || settled) return;
+    stopping = true;
+    signal("SIGTERM");
+    force = setTimeout(() => {
+      signal("SIGKILL");
+      force = undefined;
+      drainPipes();
+      finish();
+    }, 3000);
+  }
+  child.on("error", (e) => {
+    error = cleanOutput(e.message);
+  });
+  child.once("exit", (value, sig) => {
+    exited = true;
+    code = value;
+    exitSignal = sig;
+    clearTimeout(timer);
+    if (group && child.pid && signal(0)) stop();
+    else {
       clearTimeout(force);
-      resolve({ code, signal: sig, error });
-    });
+      force = undefined;
+    }
+    drainPipes();
+  });
+  child.once("close", (value, sig) => {
+    closed = true;
+    if (!exited) {
+      code = value;
+      exitSignal = sig;
+    }
+    if (!group || !child.pid || !signal(0)) {
+      clearTimeout(force);
+      force = undefined;
+    }
+    finish();
   });
   return { stop, done };
 }

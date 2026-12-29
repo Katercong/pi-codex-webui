@@ -92,6 +92,8 @@ export function isOrchestratorPlanReadOnlyAllowed(
   cwd = process.cwd(),
   agentDir?: string,
 ) {
+  if (["job_status", "job_logs"].includes(toolName)) return true;
+  if (["job_start", "job_retry", "job_cancel"].includes(toolName)) return false;
   if (["write", "edit", "bash", "powershell"].includes(toolName))
     return (
       evaluateToolCallPermission({
