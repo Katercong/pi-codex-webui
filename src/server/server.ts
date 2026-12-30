@@ -123,7 +123,7 @@ export function buildInteractiveWorkerArgs(extensionPaths?: string | string[]): 
   return args;
 }
 
-const DEFAULT_VERSION = "0.22.0";
+const DEFAULT_VERSION = "0.22.1";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -1129,7 +1129,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       case "subscribe": {
         conn.subscribedSessions.add(msg.sessionId);
         const runId = workerPool.getSnapshot(msg.sessionId)?.runId;
-        conn.sendJson({ type: "subscribed", sessionId: msg.sessionId, runId });
+        conn.sendJson({ type: "subscribed", sessionId: msg.sessionId, runId, hasWorker: Boolean(runId) });
         const result = workerPool.subscribe(
           msg.sessionId,
           msg.runId && msg.runId !== runId ? undefined : msg.lastSeq,
@@ -2447,9 +2447,15 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     }
 
     if (method === "GET" && pathname === "/api/feedback") {
-      const limitRaw = url.searchParams.get("limit");
-      const limit = limitRaw ? Number(limitRaw) : 50;
-      sendJson(res, 200, await feedbackService.list(limit));
+      const limit = parseOptionalInt(url.searchParams.get("limit")) ?? 50;
+      const offset = parseOptionalInt(url.searchParams.get("offset")) ?? 0;
+      if (limit < 1) {
+        throw new ServerApiError("BAD_REQUEST", "limit 必须大于等于 1", 400);
+      }
+      if (offset < 0) {
+        throw new ServerApiError("BAD_REQUEST", "offset 不能为负数", 400);
+      }
+      sendJson(res, 200, await feedbackService.list(limit, offset));
       return;
     }
 

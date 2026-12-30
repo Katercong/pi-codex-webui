@@ -6,6 +6,7 @@ import { pathToFileURL } from "node:url";
 
 import {
   applyImageBudget,
+  computeLoopGuardTurnSignature,
   computeTurnSignature,
   countUserTurns,
   estimateNonImageBytes,
@@ -13,6 +14,7 @@ import {
   getPinnedForSession,
   hasInlineImages,
   ImagePayloadRecoveryState,
+  ImageReadLoopGuard,
   readImageBudgetConfigCached,
   type ImageCompressor,
   type ImageCompressResult,
@@ -31,6 +33,7 @@ type Message = {
 };
 
 interface ExtensionHookCtx {
+  cwd?: string;
   ui?: {
     setStatus?: (key: string, value: string) => void;
     notify?: (message: string, level?: "info" | "warning" | "error") => void;
@@ -38,6 +41,30 @@ interface ExtensionHookCtx {
 }
 
 interface PiExtensionApi {
+  on(
+    name: "before_agent_start",
+    handler: () => Promise<unknown> | unknown,
+  ): void;
+  on(
+    name: "tool_call",
+    handler: (
+      event: { toolName: string; toolCallId?: string; input?: Record<string, unknown> },
+      ctx?: ExtensionHookCtx,
+    ) => Promise<{ block: true; reason: string } | undefined> | { block: true; reason: string } | undefined,
+  ): void;
+  on(
+    name: "tool_result",
+    handler: (
+      event: {
+        toolName: string;
+        toolCallId?: string;
+        input?: Record<string, unknown>;
+        content?: unknown;
+        isError?: boolean;
+      },
+      ctx?: ExtensionHookCtx,
+    ) => Promise<{ content?: Array<Record<string, unknown>> } | undefined> | { content?: Array<Record<string, unknown>> } | undefined,
+  ): void;
   on(
     name: "before_provider_request",
     handler: (
@@ -235,6 +262,28 @@ function buildTelemetryEntry(
 export default function registerWebUiImageBudget(pi: PiExtensionApi) {
   let lastStatus = "";
   const recovery = new ImagePayloadRecoveryState();
+  const readLoopGuard = new ImageReadLoopGuard();
+
+  pi.on("before_agent_start", () => {
+    readLoopGuard.resetTurn();
+    return undefined;
+  });
+
+  pi.on("tool_call", (event, ctx) =>
+    readLoopGuard.checkBeforeRead(event.toolName, event.input, ctx?.cwd, event.toolCallId),
+  );
+
+  pi.on("tool_result", (event, ctx) => {
+    const res = readLoopGuard.inspectToolResult(
+      event.toolName,
+      event.input,
+      event.content,
+      ctx?.cwd,
+      event.isError,
+      event.toolCallId,
+    );
+    return res.replaced ? { content: res.content } : undefined;
+  });
 
   const handleEscalation = (
     ctx: ExtensionHookCtx | undefined,
@@ -294,6 +343,8 @@ export default function registerWebUiImageBudget(pi: PiExtensionApi) {
   pi.on("context", async (event, ctx) => {
     const agentDir = process.env.PI_WEBUI_AGENT_DIR;
     const sessionId = process.env.PI_WEBUI_SESSION_ID;
+    const turnSignature = computeTurnSignature(event.messages);
+    readLoopGuard.syncTurnSignature(computeLoopGuardTurnSignature(event.messages));
     if (!hasInlineImages(event.messages)) {
       recovery.beginTextOnlyAttempt({
         nonImageBytes: estimateNonImageBytes(event.messages),
@@ -312,7 +363,6 @@ export default function registerWebUiImageBudget(pi: PiExtensionApi) {
     const configKey = JSON.stringify(cfg.budgetMb);
     recovery.syncConfig(configKey);
     const currentTurn = countUserTurns(event.messages);
-    const turnSignature = computeTurnSignature(event.messages);
     const overrides = recovery.getContextOverrides(currentTurn, cfg.budgetMb, turnSignature);
     const result = await applyImageBudget(event.messages, {
       budgetMb: cfg.budgetMb,

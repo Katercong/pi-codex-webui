@@ -1,8 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
-import type { FeedbackCategory, FeedbackDiagnostics, FeedbackEntry } from "@shared/index";
+import {
+  sanitizeSecretText,
+  type FeedbackCategory,
+  type FeedbackDiagnostics,
+  type FeedbackEntry,
+} from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
 import { copyText } from "../chat/MarkdownRenderer";
@@ -28,6 +33,51 @@ const CATEGORY_LABEL: Record<FeedbackCategory, string> = {
 };
 
 const GITHUB_NEW_ISSUE_URL = "https://github.com/Katercong/pi-codex-webui/issues/new";
+const MAX_GITHUB_ISSUE_URL_LEN = 7500;
+const PAGE_SIZE = 50;
+const TRUNCATED_ISSUE_NOTICE = "\n\n> 正文较长已截断，请粘贴完整 Issue 文本。";
+
+function redactNullable(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = sanitizeSecretText(value);
+  return cleaned ? cleaned : null;
+}
+
+function buildGithubIssueUrl(title: string, body: string): string {
+  const params = new URLSearchParams();
+  if (title) params.set("title", title);
+  params.set("body", body);
+  return `${GITHUB_NEW_ISSUE_URL}?${params.toString()}`;
+}
+
+function truncateGithubIssueUrl(title: string, fullBody: string): { url: string; truncated: boolean } {
+  const direct = buildGithubIssueUrl(title, fullBody);
+  if (direct.length <= MAX_GITHUB_ISSUE_URL_LEN) {
+    return { url: direct, truncated: false };
+  }
+  const safeTitle =
+    buildGithubIssueUrl(title, TRUNCATED_ISSUE_NOTICE).length <= MAX_GITHUB_ISSUE_URL_LEN
+      ? title
+      : "";
+  let low = 0;
+  let high = fullBody.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const candidate = fullBody.slice(0, mid) + TRUNCATED_ISSUE_NOTICE;
+    if (buildGithubIssueUrl(safeTitle, candidate).length <= MAX_GITHUB_ISSUE_URL_LEN) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  // 避免在 UTF-16 代理对中间截断
+  if (low > 0 && low < fullBody.length) {
+    const prev = fullBody.charCodeAt(low - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) low -= 1;
+  }
+  const body = low > 0 ? fullBody.slice(0, low) + TRUNCATED_ISSUE_NOTICE : TRUNCATED_ISSUE_NOTICE.trimStart();
+  return { url: buildGithubIssueUrl(safeTitle, body), truncated: true };
+}
 
 function formatIssueMarkdown(
   category: FeedbackCategory,
@@ -36,25 +86,32 @@ function formatIssueMarkdown(
   steps: string,
   diagnostics: FeedbackDiagnostics | null,
 ): string {
+  const safeTitle = sanitizeSecretText(title.trim());
+  const safeDescription = sanitizeSecretText(description.trim());
+  const safeSteps = sanitizeSecretText(steps.trim());
   const lines: string[] = [
     `## 类型`,
     CATEGORY_LABEL[category],
     "",
     `## 描述`,
-    description.trim() || title.trim(),
+    safeDescription || safeTitle,
   ];
-  if (steps.trim()) {
-    lines.push("", `## 复现步骤`, steps.trim());
+  if (safeSteps) {
+    lines.push("", `## 复现步骤`, safeSteps);
   }
   if (diagnostics) {
     lines.push("", `## 环境摘要（已脱敏）`);
-    if (diagnostics.version) lines.push(`- 版本: \`${diagnostics.version}\``);
-    if (diagnostics.modelId) lines.push(`- 模型: \`${diagnostics.modelId}\``);
-    if (diagnostics.thinkingLevel) lines.push(`- 思考档位: \`${diagnostics.thinkingLevel}\``);
+    if (diagnostics.version) lines.push(`- 版本: \`${sanitizeSecretText(diagnostics.version)}\``);
+    if (diagnostics.modelId) lines.push(`- 模型: \`${sanitizeSecretText(diagnostics.modelId)}\``);
+    if (diagnostics.thinkingLevel) {
+      lines.push(`- 思考档位: \`${sanitizeSecretText(diagnostics.thinkingLevel)}\``);
+    }
     lines.push(`- 连接状态: \`${diagnostics.connectionState}\``);
     if (diagnostics.workerStatus) lines.push(`- 进程状态: \`${diagnostics.workerStatus}\``);
-    if (diagnostics.viewport) lines.push(`- 视口: \`${diagnostics.viewport}\``);
-    if (diagnostics.recentError) lines.push(`- 最近错误: \`${diagnostics.recentError}\``);
+    if (diagnostics.viewport) lines.push(`- 视口: \`${sanitizeSecretText(diagnostics.viewport)}\``);
+    if (diagnostics.recentError) {
+      lines.push(`- 最近错误: \`${sanitizeSecretText(diagnostics.recentError)}\``);
+    }
   }
   return lines.join("\n");
 }
@@ -95,7 +152,15 @@ export function FeedbackModal({ open, onClose }: FeedbackModalProps) {
   const [error, setError] = useState<string | null>(null);
   const [savedItems, setSavedItems] = useState<FeedbackEntry[]>([]);
   const [savedTotal, setSavedTotal] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
   const [loadingList, setLoadingList] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [deletingIds, setDeletingIds] = useState<Set<string>>(() => new Set());
+  const loadSeqRef = useRef(0);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const savedCountRef = useRef(0);
+  savedCountRef.current = savedItems.length;
 
   const diagnostics = useMemo<FeedbackDiagnostics>(() => {
     const viewport =
@@ -103,42 +168,67 @@ export function FeedbackModal({ open, onClose }: FeedbackModalProps) {
     const userAgent =
       typeof navigator !== "undefined" ? navigator.userAgent.slice(0, 180) : null;
     return {
-      version: health?.version ?? null,
-      modelId: activeModelId ?? selectedModelId ?? null,
-      thinkingLevel: activeThinkingLevel ?? null,
+      version: redactNullable(health?.version),
+      modelId: redactNullable(activeModelId ?? selectedModelId),
+      thinkingLevel: redactNullable(activeThinkingLevel),
       connectionState,
       workerStatus: streamingStatus,
-      viewport,
-      userAgent,
-      recentError,
+      viewport: redactNullable(viewport),
+      userAgent: redactNullable(userAgent),
+      recentError: redactNullable(recentError),
     };
   }, [health?.version, activeModelId, selectedModelId, activeThinkingLevel, connectionState, streamingStatus, recentError]);
 
-  const loadList = useCallback(async () => {
-    if (!transport) return;
-    setLoadingList(true);
-    try {
-      const res = await transport.listFeedback(50);
-      setSavedItems(res.items);
-      setSavedTotal(res.total);
-    } catch {
-      pushToast("读取已保存反馈失败", "err");
-    } finally {
-      setLoadingList(false);
-    }
-  }, [transport, pushToast]);
+  const loadList = useCallback(
+    async (limit = PAGE_SIZE, isMore = false) => {
+      if (!transport) return;
+      const seq = ++loadSeqRef.current;
+      if (isMore) {
+        setLoadingMore(true);
+      } else {
+        setLoadingList(true);
+      }
+      try {
+        const safeLimit = Math.max(PAGE_SIZE, Math.min(200, limit));
+        const res = await transport.listFeedback(safeLimit, 0);
+        if (seq !== loadSeqRef.current || !openRef.current) return;
+        setSavedItems(res.items);
+        setSavedTotal(res.total);
+        setHasMore(res.hasMore);
+      } catch {
+        if (seq === loadSeqRef.current && openRef.current) {
+          pushToast("读取已保存反馈失败", "err");
+        }
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoadingList(false);
+          setLoadingMore(false);
+        }
+      }
+    },
+    [transport, pushToast],
+  );
 
   useEffect(() => {
-    if (!open) return;
+    openRef.current = open;
+    if (!open) {
+      loadSeqRef.current += 1;
+      setLoadingList(false);
+      setLoadingMore(false);
+      return;
+    }
     setError(null);
-    void loadList();
+    void loadList(PAGE_SIZE, false);
   }, [open, loadList]);
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (!transport || submitting) return;
-    const trimmedTitle = title.trim();
-    const trimmedDesc = description.trim();
+    const submittedTitle = title;
+    const submittedDesc = description;
+    const submittedSteps = steps;
+    const trimmedTitle = submittedTitle.trim();
+    const trimmedDesc = submittedDesc.trim();
     if (!trimmedTitle) {
       setError("请填写反馈标题");
       return;
@@ -150,23 +240,27 @@ export function FeedbackModal({ open, onClose }: FeedbackModalProps) {
     setSubmitting(true);
     setError(null);
     try {
-      const created = await transport.createFeedback({
+      await transport.createFeedback({
         category,
         title: trimmedTitle,
         description: trimmedDesc,
-        steps: steps.trim() || undefined,
+        steps: submittedSteps.trim() || undefined,
         includeDiagnostics,
         diagnostics: includeDiagnostics ? diagnostics : undefined,
       });
-      setSavedItems((prev) => [created, ...prev]);
-      setSavedTotal((prev) => prev + 1);
-      setTitle("");
-      setDescription("");
-      setSteps("");
-      setTab("saved");
-      pushToast("反馈已保存");
+      const refreshLimit = Math.max(PAGE_SIZE, Math.min(200, savedCountRef.current + 1));
+      await loadList(refreshLimit, false);
+      setTitle((prev) => (prev === submittedTitle ? "" : prev));
+      setDescription((prev) => (prev === submittedDesc ? "" : prev));
+      setSteps((prev) => (prev === submittedSteps ? "" : prev));
+      if (openRef.current) {
+        setTab("saved");
+        pushToast("反馈已保存");
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "保存反馈失败");
+      if (openRef.current) {
+        setError(err instanceof Error ? err.message : "保存反馈失败");
+      }
     } finally {
       setSubmitting(false);
     }
@@ -179,36 +273,63 @@ export function FeedbackModal({ open, onClose }: FeedbackModalProps) {
     st: string,
     diag: FeedbackDiagnostics | null,
   ) => {
-    const md = `# ${t.trim() || "反馈"}\n\n${formatIssueMarkdown(cat, t, desc, st, diag)}`;
+    const safeTitle = sanitizeSecretText(t.trim()) || "反馈";
+    const md = `# ${safeTitle}\n\n${formatIssueMarkdown(cat, t, desc, st, diag)}`;
     const ok = await copyText(md).catch(() => false);
     pushToast(ok ? "已复制 Issue 文本" : "复制失败", ok ? "ok" : "err");
   };
 
   const handleOpenGithub = () => {
-    const trimmedTitle = title.trim();
-    const body = formatIssueMarkdown(
+    const safeTitle = sanitizeSecretText(title.trim());
+    const fullBody = formatIssueMarkdown(
       category,
-      trimmedTitle,
+      safeTitle,
       description,
       steps,
       includeDiagnostics ? diagnostics : null,
     );
-    const params = new URLSearchParams();
-    if (trimmedTitle) params.set("title", trimmedTitle);
-    params.set("body", body);
-    const url = `${GITHUB_NEW_ISSUE_URL}?${params.toString()}`;
+    const { url, truncated } = truncateGithubIssueUrl(safeTitle, fullBody);
     window.open(url, "_blank", "noopener,noreferrer");
+    if (truncated) {
+      void copyText(fullBody)
+        .catch(() => false)
+        .then((copied) => {
+          pushToast(
+            copied
+              ? "内容较长，完整正文已复制到剪贴板，打开 GitHub 后可直接粘贴"
+              : "内容较长已截断，请先点击「复制为 Issue 文本」后粘贴",
+            copied ? "ok" : "warn",
+          );
+        });
+    }
   };
 
   const handleDelete = async (id: string) => {
-    if (!transport) return;
+    if (!transport || deletingIds.has(id)) return;
+    setDeletingIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
     try {
       await transport.deleteFeedback(id);
-      setSavedItems((prev) => prev.filter((item) => item.id !== id));
-      setSavedTotal((prev) => Math.max(0, prev - 1));
-      pushToast("已删除反馈记录", "warn");
+      if (!openRef.current) return;
+      const refreshLimit = Math.max(PAGE_SIZE, Math.min(200, savedCountRef.current));
+      await loadList(refreshLimit, false);
+      if (openRef.current) {
+        pushToast("已删除反馈记录", "warn");
+      }
     } catch {
-      pushToast("删除失败", "err");
+      if (openRef.current) {
+        pushToast("删除失败", "err");
+      }
+    } finally {
+      setDeletingIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -262,6 +383,7 @@ export function FeedbackModal({ open, onClose }: FeedbackModalProps) {
                     className="seg-tab"
                     role="tab"
                     aria-selected={category === item.key}
+                    disabled={submitting}
                     onClick={() => setCategory(item.key)}
                   >
                     {item.label}
@@ -279,6 +401,7 @@ export function FeedbackModal({ open, onClose }: FeedbackModalProps) {
                 className="ov-input"
                 type="text"
                 maxLength={120}
+                disabled={submitting}
                 placeholder="简要概括问题或建议"
                 value={title}
                 onChange={(e) => {
@@ -297,6 +420,7 @@ export function FeedbackModal({ open, onClose }: FeedbackModalProps) {
                 className="ov-input"
                 rows={4}
                 maxLength={4000}
+                disabled={submitting}
                 placeholder="描述遇到了什么情况，或期望的改进效果"
                 value={description}
                 onChange={(e) => {
@@ -315,6 +439,7 @@ export function FeedbackModal({ open, onClose }: FeedbackModalProps) {
                 className="ov-input"
                 rows={2}
                 maxLength={2000}
+                disabled={submitting}
                 placeholder="例如：上传多张图片后切换会话再返回"
                 value={steps}
                 onChange={(e) => setSteps(e.target.value)}
@@ -324,6 +449,7 @@ export function FeedbackModal({ open, onClose }: FeedbackModalProps) {
             <label className="ov-check-row">
               <input
                 type="checkbox"
+                disabled={submitting}
                 checked={includeDiagnostics}
                 onChange={(e) => setIncludeDiagnostics(e.target.checked)}
               />
@@ -371,44 +497,61 @@ export function FeedbackModal({ open, onClose }: FeedbackModalProps) {
             ) : savedItems.length === 0 ? (
               <div className="ov-empty">暂无已保存反馈</div>
             ) : (
-              savedItems.map((entry) => (
-                <div key={entry.id} className="ov-row-card">
-                  <div className="ov-row-main">
-                    <div className="ov-row-title">
-                      <span className="ov-badge">{CATEGORY_LABEL[entry.category]}</span>
-                      <span>{entry.title}</span>
+              <>
+                {savedItems.map((entry) => (
+                  <div key={entry.id} className="ov-row-card">
+                    <div className="ov-row-main">
+                      <div className="ov-row-title">
+                        <span className="ov-badge">{CATEGORY_LABEL[entry.category]}</span>
+                        <span>{entry.title}</span>
+                      </div>
+                      <div className="ov-row-desc" style={{ whiteSpace: "pre-wrap" }}>
+                        {entry.description}
+                      </div>
+                      <div className="ov-row-meta tnum">{formatTime(entry.createdAt)}</div>
                     </div>
-                    <div className="ov-row-desc" style={{ whiteSpace: "pre-wrap" }}>
-                      {entry.description}
+                    <div className="ov-row-actions">
+                      <button
+                        type="button"
+                        className="text-btn"
+                        onClick={() =>
+                          void handleCopyMarkdown(
+                            entry.category,
+                            entry.title,
+                            entry.description,
+                            entry.steps,
+                            entry.diagnostics,
+                          )
+                        }
+                      >
+                        复制
+                      </button>
+                      <button
+                        type="button"
+                        className="text-btn danger"
+                        disabled={deletingIds.has(entry.id)}
+                        onClick={() => void handleDelete(entry.id)}
+                      >
+                        删除
+                      </button>
                     </div>
-                    <div className="ov-row-meta tnum">{formatTime(entry.createdAt)}</div>
                   </div>
-                  <div className="ov-row-actions">
+                ))}
+                {hasMore && (
+                  <div className="ov-foot-bar">
                     <button
                       type="button"
-                      className="text-btn"
-                      onClick={() =>
-                        void handleCopyMarkdown(
-                          entry.category,
-                          entry.title,
-                          entry.description,
-                          entry.steps,
-                          entry.diagnostics,
-                        )
-                      }
+                      className="text-btn bordered"
+                      disabled={loadingMore}
+                      onClick={() => void loadList(Math.min(200, savedItems.length + PAGE_SIZE), true)}
                     >
-                      复制
-                    </button>
-                    <button
-                      type="button"
-                      className="text-btn danger"
-                      onClick={() => void handleDelete(entry.id)}
-                    >
-                      删除
+                      {loadingMore
+                        ? "加载中…"
+                        : `加载更多（剩余 ${Math.max(0, savedTotal - savedItems.length)} 条）`}
                     </button>
                   </div>
-                </div>
-              ))
+                )}
+              </>
             )}
           </div>
         )}

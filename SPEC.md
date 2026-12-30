@@ -160,7 +160,7 @@ pi-codex-webui/
 
 1. **多批次图片上下文治理**（`src/server/image-budget-core.ts`、`src/server/image-budget-extension.ts`）：
    - `ImageBudgetOptions` 新增可选 `maxKeptImages`（默认按预算档位：`<= 2 MB` 为 `6`、`<= 4 MB` 为 `8`、`> 4 MB` 为 `12`）。
-   - `scan` 记录每张候选图的 `assistantStep`；第一段（Read-Once）在原有跨用户轮次淘汰基础上，对同一用户轮次内被更新 `assistantStep` 工具读图替代的非固定临时 `toolResult` 图片也自动过期为路径占位并计入 `ephemeralOmitted`。
+   - `scan` 记录每张候选图的 `assistantStep`；第一段淘汰策略现行口径以本节下方「图片上下文预算与历史图片懒加载」为准（跨用户轮次淘汰早于当前回合的非固定临时 `toolResult` 图片，同一用户回合内不再按 `assistantStep` 激进淘汰，仅去重同路径/同哈希旧副本并在预算与张数上限内保留多批不同图片）。
    - 第二段自适应主动压缩：存活图 `>= 6` 张时使用 `{ maxDim: 1280, targetMaxBytes: 200 KiB }`（阈值 `220 KiB`），否则维持 `{ maxDim: 1536, targetMaxBytes: 280 KiB }`（阈值 `300 KiB`）；压缩缓存键升级为 `${hash}:${maxDim}:${targetMaxBytes}`。
    - 溢出二次收紧与数量硬上限：若压缩后仍超出 `budgetBytes`，按 `tightTarget`（最低 `96 KiB`、`maxDim: 1024`）执行二次压缩；第三段在超出 `budgetBytes` 或 `maxKeptImages` 时按优先级与数量上限联合淘汰，保留既有 `128 KiB` 文本预留与单图兜底规则。
    - `image-budget-extension.ts` 将 `targetMaxBytes` 透传给 `resizeImageInProcess` 与 `compressWithPillow`（Pillow 按 `max_dim` / `max_raw` 执行多档质量与降采样，全部超限时输出最小 JPEG 兜底）。
@@ -547,7 +547,7 @@ export type ServerWsMessage =
 | **M4：双入口打包、1GB VPS 压测与发布** | `bin/pi-codex-webui.mjs` + `index.ts`（`pi --web`）预编译打包、低内存环境压测（Node RSS `<= 50MB`、空闲自动回收验证）、端到端烟雾测试与发布文档 | 干净环境免构建启动成功，烟雾测试全绿 |
 
 ### 运行实例与订阅确认
-客户端 subscribe 可带 runId 与 lastSeq。服务器先返回 subscribed（sessionId、可选 runId），再按现有契约发送快照或重放。rpcEvent 与 threadSnapshot 携带运行实例 runId，实例变化时清空旧序号。未确认的发送在重连后先核对历史，禁止自动重复投递。
+客户端 subscribe 可带 runId 与 lastSeq。服务器先返回 subscribed（sessionId、可选 runId 与可选 hasWorker），再按现有契约发送快照或重放。rpcEvent 与 threadSnapshot 携带运行实例 runId，实例变化时清空旧序号。未确认的发送在重连后先核对历史，禁止自动重复投递。当 subscribed 返回 `hasWorker: false` 或心跳 `systemMetrics` 显示后端 Worker 已不存在/已空闲时，前端主动收敛残留运行态与计时器。
 
 ### 索引更新
 每轮结束后通过 sessionUpdated 推送最新 session 摘要。GET /api/sessions 的 q 兼查活动分支的用户及助手正文，不索引思考、工具输出或图片。SQLite 版本 1 增加 search_text，旧库启动时从 JSONL 重建。
@@ -635,7 +635,8 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
 ### 图片上下文预算与历史图片懒加载（v0.5.0）
 
 - 图片上下文预算：`GET /api/system/image-budget` 返回 `{ budgetMb: number | null }`；`POST /api/system/image-budget` 接收 `{ budgetMb: 2 | 4 | 8 }`（预设，默认 `4 MB`）、`{ budgetMb: <number >= 0.5> }`（自定义上限，不设张数硬顶且不触发预设 `crowded` 收紧）或 `{ budgetMb: null }`（不限制，跳过图片压缩、Read-Once 过期与淘汰），原子写入 `<agentDir>/webui-image-budget.json`（`0o600`），配置文件损坏时拒绝覆写，实时生效无需重启 Worker。
-- Worker 自动挂载：交互会话启动 `pi --mode rpc` 时自动附加 `-e image-budget-extension.js` 与 `PI_WEBUI_AGENT_DIR` / `PI_WEBUI_SESSION_ID`。扩展在 `context` 钩子内执行二段压缩（优先调用 `pi` 内置 `image-resize-core`，回退 `python3` + `PIL`）与分级淘汰（固定参考图 > 最近 1–2 轮 > 首轮参考图 > 更早 `read` 临时图），不改写磁盘 JSONL 原图；被省略图片替换为带文件路径的文本占位，状态经 `setStatus("image-budget", ...)` 展示。
+- Worker 自动挂载：交互会话启动 `pi --mode rpc` 时自动附加 `-e image-budget-extension.js` 与 `PI_WEBUI_AGENT_DIR` / `PI_WEBUI_SESSION_ID`。扩展在 `context` 钩子内执行二段压缩（优先调用 `pi` 内置 `image-resize-core`，回退 `python3` + `PIL`）与分级淘汰（固定参考图 > 最近 1–2 轮 > 首轮参考图 > 早于当前回合的临时图；当前回合内按路径/哈希去重旧副本并在预算与张数上限内保留多批不同图片），不改写磁盘 JSONL 原图；被省略图片替换为不含诱导重读指令的中性文本占位（保留文件路径），状态经 `setStatus("image-budget", ...)` 展示。
+  - 同回合重复读图熔断（`ImageReadLoopGuard`）：扩展通过 `before_agent_start`、`tool_call`、`tool_result` 与独立于压缩摘要的用户回合签名跟踪同一用户回合内返回过内联图片的 `read` 调用。对已确认图片路径（规范化 `file://` 与符号链接，并跟踪 `toolCallId` 在途并发读图），若未变更文件（校验 `mtimeMs:size`，无法 `stat` 时不误阻断）在同回合读取达到上限（默认 `2` 次），`tool_call` 直接阻断后续重复 `read`；`tool_result` 按路径与图片内容 `hash` 双重兜底剥离重复 `image` 块防止重复 Base64 膨胀会话 JSONL；文件变更、读取期间文件变更、文本/代码文件或进入新用户回合时自动放行/重置。
 - JPEG `/9j/` 兼容、真实开销核算与 `413/502` 自适应降载（v0.19.0）：
   - 外链判断（`isExternalImageRef`）区分 `/9j/` 等合法 Base64 与 `/api/`、`https://`、`blob:`、`file://` 及纯路径，避免 JPEG 绕过图片预算。
   - 非图片字节核算补全 `compactionSummary`、`branchSummary`、`bashExecution` 与实时协议开销（默认 `256 KiB`，按 `before_provider_request` 实测动态修正，兼容 OpenAI Chat `image_url`、OpenAI Responses `input_image`、Anthropic `image.source.base64` 与 Gemini `inlineData` / `inline_data`）；有限预算移除会超额的硬下限与溢出兜底；存在压缩摘要时剔除压缩边界前的未固定旧图，且不再将压缩后首条用户消息误提升为首轮参考图。
@@ -645,7 +646,7 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
 
 ### 前端图片画廊、路径自动预览与灯箱 A/B 对比（v0.6.0）
 
-- 上下文图片主动瘦身：对齐成熟 Agent（Read-Once 语义），超过最近 2 轮且未固定的 `toolResult` 临时看图自动过期为带路径的文本占位；仍保留且 `> 300 KB` 的内联图片主动压缩至 `<= 280 KB`（LRU 缓存复用）；同时扣减非图片文本/工具字节估算，预留网关请求体余量。
+- 上下文图片主动瘦身（后续由现行回合去重 + 预算/张数淘汰策略统一演进）：早于当前用户回合且未固定的 `toolResult` 临时看图自动过期为不含重读诱导指令的中性路径占位；仍保留且 `> 300 KB` 的内联图片主动压缩至 `<= 280 KB`（LRU 缓存复用）；同时扣减非图片文本/工具字节估算，预留网关请求体余量。
 - 实时出图与自适应画廊：`tool_execution_end` 实时提取返回图片并直接渲染在助手消息可见画廊中（移除 `ProcessPanel` 折叠区重复渲染）。画廊去除默认棋盘格改为干净纯色底 `var(--bg-subtle)`，按 `data-count="1" | "2" | "many"` 自动切换单图宽幅、双图并排与 2×2 多图网格，加载后补全真实分辨率。
 - 工作区与上传目录图片路径自动预览：从助手正文、工具参数与输出安全提取本地图片路径（支持 Markdown 链接、行内代码、工作区相对/绝对路径及 `uploads/<sessionId>/<id>`），过滤外链与 `..` 越界，单条上限 16 张；通过 URL 懒加载直接预览且绝不把图片塞回模型上下文；缺失路径静默隐藏零破图。
 - 全屏灯箱升级：缩放上限提升至 `800%`（支持双击缩放与 `+`/`-`/`0`/`1`/`C`/`←`/`→`/`Esc` 快捷键）；多图时底部渲染跨会话缩略图胶片条；支持「单图」「并排对比」「卷帘对比」三种模式（双图共享缩放与拖拽平移，支持选 B 图与一键交换 A/B，卷帘分割线支持鼠标/触控拖拽与键盘调节）。本版不提供「固定参考图」与「引用继续对话」按钮。
@@ -657,8 +658,8 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - `GeneratedImageAsset` 新增可选 `sourceToolName?: string | null` 与 `toolCallId?: string | null`，由 `session-reader.ts` 与前端 `tool_execution_end` 统一写入，用于区分 `read` 过程看图与非 `read` 工具产出图。
   - `WorkerPool` 完整跟踪 `auto_retry_start/end`、`summarization_retry_scheduled/finished`、`compaction_start/end`（含 `reason` 与 `willRetry`）及 `agent_end`（`willRetry: true` 时保持流式状态），并在 `agent_settled` 时清空。
 - 用户反馈接口：
-  - `GET /api/feedback?limit=50` 返回 `FeedbackListResponse`（`{ items, total }`）。
-  - `POST /api/feedback` 接收 `FeedbackCreateRequest`（`category`: `"bug" | "ux" | "feature" | "other"`、`title`、`description`、可选 `steps`、`includeDiagnostics`、`diagnostics`），自动对诊断字段中的密钥/令牌执行脱敏并原子写入 `<agentDir>/feedback/items.json`（上限 `200` 条，`0o600`），返回 `201 FeedbackEntry`。
+  - `GET /api/feedback?limit=50&offset=0` 返回 `FeedbackListResponse`（`{ items, total, limit, offset, hasMore }`）；`limit` 需为 `>= 1` 的整数（服务端收敛至 `1..200`），`offset` 需为 `>= 0` 的整数。
+  - `POST /api/feedback` 接收 `FeedbackCreateRequest`（严格校验 `category`: `"bug" | "ux" | "feature" | "other"`、`title`、`description`、可选 `steps`、`includeDiagnostics` 布尔值与可选 `diagnostics` 对象）；对正文与诊断字段中的密钥/令牌/URL 内嵌凭据统一执行脱敏（`src/shared/redact.ts`）；仅当 `includeDiagnostics === true` 或未显式传 `false` 且附带 `diagnostics` 对象时写入脱敏诊断摘要，否则存为 `null`；原子写入 `<agentDir>/feedback/items.json`（上限 `200` 条，`0o600`，失败自动清理临时文件），返回 `201 FeedbackEntry`。
   - `DELETE /api/feedback/:id` 删除指定记录；前端反馈入口位于左下角系统状态浮层（与联网搜索、多代理协同同列，`v0.13.1` 调整）。
 - 插件更新检查与自动更新接口：
   - `GET /api/extensions/auto-update` 与 `POST /api/extensions/auto-update` 读写 `<agentDir>/webui-plugin-updates.json`（对外返回 `{ checkEnabled, autoApply, intervalHours: 6 | 12 | 24, lastCheckedAt, lastUpdatedAt, lastSummary, availableCount }`；内部维护 `availableByScope` 按作用域汇总 `availableCount` 且不对外暴露，兼容仅含 `availableCount` 的旧版配置迁移；默认 `checkEnabled: true`、`autoApply: false`、`intervalHours: 12`）。开启 `autoApply: true` 时必须携带 `X-Webui-Action: confirm`。

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { FeedbackService, sanitizeSecretText } from "../src/server/feedback-service.js";
+import { cleanOutput } from "../src/server/managed-command.js";
 import { Resources } from "../src/server/resources.js";
 import { PathGuard } from "../src/server/path-guard.js";
 import { createWebUiServer } from "../src/server/server.js";
@@ -46,6 +47,9 @@ describe("feedback API and plugin update API", () => {
       assert.equal(listRes.status, 200);
       const list = await listRes.json();
       assert.equal(list.total, 1);
+      assert.equal(list.limit, 50);
+      assert.equal(list.offset, 0);
+      assert.equal(list.hasMore, false);
       assert.equal(list.items[0].id, created.id);
 
       const delRes = await fetch(`${server.url}/api/feedback/${encodeURIComponent(created.id)}`, {
@@ -54,6 +58,86 @@ describe("feedback API and plugin update API", () => {
       assert.equal(delRes.status, 200);
       const listAfter = await (await fetch(`${server.url}/api/feedback`)).json();
       assert.equal(listAfter.total, 0);
+      assert.equal(listAfter.hasMore, false);
+    } finally {
+      await server.close();
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("redacts feedback body fields, validates inputs, avoids fake diagnostics, and paginates", async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "pi-webui-feedback-strict-"));
+    const agentDir = path.join(tmp, "agent");
+    const server = await createWebUiServer({ host: "127.0.0.1", port: 0, agentDir });
+    try {
+      // Body fields redacted & omitted diagnostics stay null
+      const bodyRes = await fetch(`${server.url}/api/feedback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          category: "ux",
+          title: "报错 client_secret=topsecret123",
+          description: "请求 https://alice:s3cr3t@example.com/api?refresh_token=ref999 失败 max_tokens=2048",
+          steps: "Authorization: Basic dXNlcjpwYXNz db_password=pw123",
+        }),
+      });
+      assert.equal(bodyRes.status, 201);
+      const bodyEntry = await bodyRes.json();
+      assert.equal(bodyEntry.diagnostics, null);
+      assert.equal(bodyEntry.title.includes("topsecret123"), false);
+      assert.equal(bodyEntry.description.includes("s3cr3t"), false);
+      assert.equal(bodyEntry.description.includes("ref999"), false);
+      assert.equal(bodyEntry.description.includes("max_tokens=2048"), true);
+      assert.equal(bodyEntry.steps.includes("dXNlcjpwYXNz"), false);
+      assert.equal(bodyEntry.steps.includes("pw123"), false);
+
+      // Explicit invalid inputs rejected with 400
+      for (const badBody of [
+        { category: "invalid", title: "a", description: "b" },
+        { category: "bug", title: "a", description: "b", steps: {} },
+        { category: "bug", title: "a", description: "b", steps: 123 },
+        { category: "bug", title: "a", description: "b", includeDiagnostics: "yes" },
+        { category: "bug", title: "a", description: "b", diagnostics: [] },
+        { category: "bug", title: "a", description: "b", diagnostics: "bad" },
+      ]) {
+        const res = await fetch(`${server.url}/api/feedback`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(badBody),
+        });
+        assert.equal(res.status, 400);
+      }
+
+      // Add 2 more entries and test pagination
+      for (const i of [1, 2]) {
+        const r = await fetch(`${server.url}/api/feedback`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ category: "other", title: `条目${i}`, description: `内容${i}` }),
+        });
+        assert.equal(r.status, 201);
+      }
+
+      const page = await (await fetch(`${server.url}/api/feedback?limit=2&offset=1`)).json();
+      assert.equal(page.total, 3);
+      assert.equal(page.limit, 2);
+      assert.equal(page.offset, 1);
+      assert.equal(page.hasMore, false);
+      assert.equal(page.items.length, 2);
+      assert.equal(page.items[0].title, "条目1");
+
+      const firstPage = await (await fetch(`${server.url}/api/feedback?limit=2&offset=0`)).json();
+      assert.equal(firstPage.hasMore, true);
+      assert.equal(firstPage.items[0].title, "条目2");
+
+      for (const badQuery of ["limit=0", "limit=abc", "limit=1.5", "offset=-1", "offset=xyz"]) {
+        const res = await fetch(`${server.url}/api/feedback?${badQuery}`);
+        assert.equal(res.status, 400, `Expected 400 for ${badQuery}`);
+      }
+
+      // Verify no stray temp files left behind
+      const files = await fs.readdir(path.join(agentDir, "feedback"));
+      assert.deepEqual(files, ["items.json"]);
     } finally {
       await server.close();
       await fs.rm(tmp, { recursive: true, force: true });
@@ -226,6 +310,87 @@ it("redacts JSON secrets without breaking escaped values or adjacent fields", ()
   assert.equal(sanitizeSecretText("secret=foo}bar"), "secret=[已脱敏]");
   assert.equal(sanitizeSecretText('password="sensitiveValue\\'), 'password="[已脱敏]"');
   assert.equal(sanitizeSecretText("api_key='sensitiveValue\\"), "api_key='[已脱敏]'");
+
+  // Extended prefixed keys, Basic auth, GitHub tokens, URL creds
+  const extended = [
+    ["client_secret=s123", "client_secret=[已脱敏]"],
+    ["refresh_token=r456", "refresh_token=[已脱敏]"],
+    ["auth_token=a789", "auth_token=[已脱敏]"],
+    ["db_password=p012", "db_password=[已脱敏]"],
+    ["x-api-key: xkey345", "x-api-key: [已脱敏]"],
+    ["Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic [已脱敏]"],
+    [`ghp_${"a".repeat(24)}`, "[已脱敏]"],
+    [`github_pat_${"b".repeat(24)}`, "[已脱敏]"],
+    [
+      "https://user:pass@example.com/path?token=xyz&ok=1",
+      "https://[已脱敏]@example.com/path?token=[已脱敏]&ok=1",
+    ],
+    ["https://:hunter2@host/a", "https://[已脱敏]@host/a"],
+    ["https://private-token@host/a", "https://[已脱敏]@host/a"],
+    ["https://foo:abc'xyz@host/a", "https://[已脱敏]@host/a"],
+    ["postgres://admin:s3cr3t@db.internal:5432/app", "postgres://[已脱敏]@db.internal:5432/app"],
+    ["redis://:p4ss@host/0", "redis://[已脱敏]@host/0"],
+    ["Authorization: Basic YTpi", "Authorization: Basic [已脱敏]"],
+    ["max_tokens=4096 tokenCount=123", "max_tokens=4096 tokenCount=123"],
+    ["Basic information about settings", "Basic information about settings"],
+    ["costPerToken=10 isSecret=false hasPassword=true", "costPerToken=10 isSecret=false hasPassword=true"],
+  ] as const;
+  for (const [input, expected] of extended) {
+    const once = sanitizeSecretText(input);
+    assert.equal(once, expected, `Input: ${input}`);
+    assert.equal(sanitizeSecretText(once), once, `Not idempotent: ${input}`);
+  }
+
+  // Pretty-printed non-secret JSON keeps original formatting untouched
+  const prettySafe = '{\n  "a": 1,\n  "note": "ok"\n}';
+  assert.equal(sanitizeSecretText(prettySafe), prettySafe);
+
+  // Additional secret keys (privateKey / accessKey / secretKey / authorization)
+  const extraKeyJson = JSON.stringify({
+    privateKey: "-----BEGIN PRIVATE KEY-----abc",
+    secretKey: "sec123",
+    accessKey: "ak123",
+    authorization: "Custom xyz",
+    ok: true,
+  });
+  assert.deepEqual(JSON.parse(sanitizeSecretText(extraKeyJson)), {
+    privateKey: "[已脱敏]",
+    secretKey: "[已脱敏]",
+    accessKey: "[已脱敏]",
+    authorization: "[已脱敏]",
+    ok: true,
+  });
+
+  // Nested JSON objects & escaped KV inside JSON strings preserve valid JSON without leaking secrets
+  const nestedObj = JSON.stringify({ refreshToken: { value: "example", ttl: 42 }, ok: true });
+  assert.deepEqual(JSON.parse(sanitizeSecretText(nestedObj)), { refreshToken: "[已脱敏]", ok: true });
+
+  const escapedInner = JSON.stringify({ message: 'client_secret="hunter2"', ok: true });
+  const redactedInner = sanitizeSecretText(escapedInner);
+  assert.equal(redactedInner.includes("hunter2"), false);
+  assert.deepEqual(JSON.parse(redactedInner), { message: 'client_secret="[已脱敏]"', ok: true });
+
+  // cleanOutput preserves JSON validity when KV appears inside a JSON string
+  const cmdJson = JSON.stringify({ msg: "CLIENT_SECRET=xyz", ok: true });
+  const cleanedCmd = cleanOutput(cmdJson);
+  assert.equal(cleanedCmd.includes("xyz"), false);
+  assert.deepEqual(JSON.parse(cleanedCmd), { msg: "CLIENT_SECRET=[已脱敏]", ok: true });
+});
+
+it("caps feedback storage at 200 items retaining newest entries", async (t) => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "feedback-cap-"));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const service = new FeedbackService(tmp);
+  for (let i = 1; i <= 205; i++) {
+    await service.create({ category: "other", title: `item-${i}`, description: `desc-${i}` }, "test");
+  }
+  const page = await service.list(200, 0);
+  assert.equal(page.total, 200);
+  assert.equal(page.hasMore, false);
+  assert.equal(page.items[0]?.title, "item-205");
+  assert.equal(page.items[199]?.title, "item-6");
+  const files = await fs.readdir(path.join(tmp, "feedback"));
+  assert.deepEqual(files, ["items.json"]);
 });
 
 it("blocks feedback writes on corrupt or unreadable storage", async (t) => {
@@ -235,7 +400,17 @@ it("blocks feedback writes on corrupt or unreadable storage", async (t) => {
   const file = path.join(tmp, "feedback", "items.json");
   await fs.mkdir(path.dirname(file));
   const error = { code: "INTERNAL_ERROR", statusCode: 500 };
-  for (const raw of ["[", "{}"]) {
+  for (const raw of [
+    "[",
+    "{}",
+    "[null]",
+    '["bad"]',
+    '[{"id":"1"}]',
+    '[{"id":"1","title":"a"}]',
+    '[{"id":"1","category":"bad","title":"a","description":"b","steps":"","createdAt":"2026-01-01T00:00:00.000Z","diagnostics":null}]',
+    '[{"id":"1","category":"bug","title":"a","description":"b","steps":123,"createdAt":"2026-01-01T00:00:00.000Z","diagnostics":null}]',
+    '[{"id":"1","category":"bug","title":"a","description":"b","steps":"","createdAt":"2026-01-01T00:00:00.000Z","diagnostics":[]}]',
+  ]) {
     await fs.writeFile(file, raw);
     await assert.rejects(service.create({ category: "bug", title: "a", description: "b" }, "test"), error);
     await assert.rejects(service.remove("id"), error);
