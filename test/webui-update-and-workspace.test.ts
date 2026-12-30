@@ -333,3 +333,11 @@ test("periodic checks honor settings, elapsed interval and automatic installatio
   assert.equal(checked, 2);
   assert.equal(applied, 1);
 });
+
+test("module entry outside the package finds the local HANDOFF", async t => {
+  const agentDir = await fixture(t);
+  const { version } = JSON.parse(await fs.readFile("package.json", "utf8"));
+  const service = new WebUiUpdateService({ agentDir, currentVersion: version,
+    entryScriptPath: path.join(agentDir, "scripts", "embed.mjs") });
+  assert.equal(service.getCurrentReleaseNote().source, "local");
+});

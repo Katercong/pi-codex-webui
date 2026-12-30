@@ -215,19 +215,24 @@ try {
   await anDialog.getByText("50.0%").first().waitFor(); // 重画率 1/2 = 50.0%, 一致率 1/2 = 50.0%
   await anDialog.locator(".an-kpi-card", { hasText: "分镜重画率" }).getByText("1/2 组").waitFor();
   await anDialog.locator(".an-kpi-card", { hasText: "质检一致率" }).getByText("误放行 1").waitFor();
-  await anDialog.getByRole("tab", { name: "全部" }).click();
-  await anDialog.getByRole("tab", { name: "当前工作区" }).click();
+  await anDialog.getByRole("tab", { name: "全部", exact: true }).click();
+  await anDialog.getByRole("tab", { name: "当前工作区", exact: true }).click();
   assert.equal(await anDialog.locator("select").count(), 0, "评测看板不应使用原生 <select>");
 
-  // 点击批次直达评审台 -> 从评审台顶栏再打开评测看板
+  // 点击批次直达评审台 -> 打开返工确认态 -> 从评审台顶栏再打开评测看板 -> Escape 先关评测看板（AN-08）
   await anDialog.locator(".an-batch-row.is-btn", { hasText: "评测批次" }).click();
   await anDialog.waitFor({ state: "hidden" });
   const studio = page2.getByRole("dialog", { name: "产物评审台" });
   await studio.waitFor({ state: "visible" });
+  await studio.getByRole("button", { name: "发给 Agent 返工" }).click();
+  await studio.getByRole("button", { name: "确认派发" }).waitFor({ state: "visible" });
   await studio.getByRole("button", { name: "评测看板" }).click();
   await anDialog.waitFor({ state: "visible" });
   await page2.keyboard.press("Escape");
   await anDialog.waitFor({ state: "hidden" });
+  assert.equal(await studio.getByRole("button", { name: "确认派发" }).isVisible(), true, "Escape 应关闭顶层评测看板并保留底层确认态");
+  await page2.keyboard.press("Escape");
+  assert.equal(await studio.getByRole("button", { name: "确认派发" }).count(), 0);
   await page2.keyboard.press("Escape");
   await studio.waitFor({ state: "hidden" });
 

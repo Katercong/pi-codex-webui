@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { EvaluatedVerdict, WorkbenchAnalyticsResponse } from "@shared/index";
 
@@ -52,6 +52,8 @@ export function AnalyticsModal() {
     analyticsOpen,
     closeAnalyticsModal,
     activeSession,
+    sessions,
+    selectSession,
     transport,
     openArtifactStudio,
     pushToast,
@@ -62,22 +64,26 @@ export function AnalyticsModal() {
   const [data, setData] = useState<WorkbenchAnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
 
   const cwdFilter = scope === "current" && activeSession?.cwd ? activeSession.cwd : undefined;
 
   const loadAnalytics = useCallback(async () => {
     if (!transport) return;
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     setErrorMsg(null);
     try {
       const res = await transport.getWorkbenchAnalytics({ cwd: cwdFilter, days });
+      if (seq !== reqSeqRef.current) return;
       setData(res);
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       const msg = err instanceof Error ? err.message : "读取评测数据失败";
       setErrorMsg(msg);
       pushToast(msg, "warn");
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) setLoading(false);
     }
   }, [transport, cwdFilter, days, pushToast]);
 
@@ -99,9 +105,17 @@ export function AnalyticsModal() {
     ? Math.max(1, data.jobs.succeeded + data.jobs.partial + data.jobs.failed + data.jobs.cancelled + data.jobs.running + data.jobs.queued)
     : 1;
 
-  const handleOpenBatch = (batchId: string) => {
+  const handleOpenBatch = (batch: { batchId: string; cwd: string }) => {
+    if (!activeSession?.cwd || batch.cwd !== activeSession.cwd) {
+      const targetSession = sessions.find((s) => s.cwd === batch.cwd);
+      if (!targetSession) {
+        pushToast("请先切换到该工作区会话", "warn");
+        return;
+      }
+      selectSession(targetSession.id, targetSession);
+    }
     closeAnalyticsModal();
-    openArtifactStudio(null, batchId);
+    openArtifactStudio(null, batch.batchId);
   };
 
   return (
@@ -382,7 +396,7 @@ export function AnalyticsModal() {
                       key={`${batch.cwd}:${batch.batchId}`}
                       type="button"
                       className="an-batch-row is-btn"
-                      onClick={() => handleOpenBatch(batch.batchId)}
+                      onClick={() => handleOpenBatch(batch)}
                     >
                       <span className="an-batch-title" title={batch.title}>
                         {batch.title}

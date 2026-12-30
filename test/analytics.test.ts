@@ -126,16 +126,16 @@ test("top failures redact credentials and paths and retain six highest counts", 
   ] as const;
   let count = 0;
   for (const [prefix, reason, repeat] of rows) for (let i = 0; i < repeat; i++)
-    db.prepare("INSERT INTO job_items VALUES(?,?,?,?,?)").run("j", prefix + count++, "skipped", null, reason);
+    db.prepare("INSERT INTO job_items VALUES(?,?,?,?,?)").run("j", prefix + count++, "failed", null, reason);
   db.close();
   const service = new AnalyticsService({ agentDir, listAllowedWorkspaces: () => [allowed] });
   const failures = (await service.getAnalytics()).topFailures;
   assert.equal(failures.length, 6);
   assert.equal(failures[0].reason, "common");
   assert.equal(failures[0].count, 3);
-  assert.ok(failures.some(item => item.reason === "token=[REDACTED] [PATH]"));
+  assert.ok(failures.some(item => item.reason === "token=[REDACTED] <path>"));
   assert.ok(failures.some(item => item.reason === "Bearer [REDACTED]"));
-  assert.ok(failures.some(item => item.reason === "[PATH]"));
+  assert.ok(failures.some(item => item.reason === "<path>"));
   assert.ok(failures.some(item => item.reason === "[REDACTED]"));
   assert.ok(failures.every(item => Array.from(item.reason).length <= 120));
   assert.ok(failures.some(item => item.reason.endsWith("…") && Array.from(item.reason).length === 120));
@@ -167,28 +167,29 @@ test("artifact groups, confusion matrix, batches and daily trend use the documen
   db.close();
   const service = new AnalyticsService({ agentDir, listAllowedWorkspaces: () => [allowed] });
   const result = await service.getAnalytics({ days: 30 });
-  assert.deepEqual(result.artifacts, { totalVersions: 11, groupCount: 10, reworkedGroupCount: 1, reworkRate: 10,
-    avgVersionsPerGroup: 1.1, passedCount: 4, reviseCount: 3, rejectCount: 3, pendingCount: 0, pinnedCount: 2 });
-  assert.equal(result.vlmAgreement.pairedCount, 9);
-  assert.equal(result.vlmAgreement.exactMatchCount, 3);
-  assert.ok(Math.abs(result.vlmAgreement.exactAgreementRate! - 100 / 3) < 1e-9);
-  assert.equal(result.vlmAgreement.passMatchCount, 5);
-  assert.ok(Math.abs(result.vlmAgreement.passAgreementRate! - 500 / 9) < 1e-9);
+  assert.deepEqual(result.artifacts, { totalVersions: 12, groupCount: 11, reworkedGroupCount: 1, reworkRate: 1 / 11 * 100,
+    avgVersionsPerGroup: 12 / 11, passedCount: 5, reviseCount: 3, rejectCount: 3, pendingCount: 0, pinnedCount: 2 });
+  assert.equal(result.vlmAgreement.pairedCount, 10);
+  assert.equal(result.vlmAgreement.exactMatchCount, 4);
+  assert.equal(result.vlmAgreement.exactAgreementRate, 40);
+  assert.equal(result.vlmAgreement.passMatchCount, 6);
+  assert.equal(result.vlmAgreement.passAgreementRate, 60);
   assert.equal(result.vlmAgreement.falsePositiveCount, 2);
   assert.equal(result.vlmAgreement.falseNegativeCount, 2);
-  assert.equal(result.vlmAgreement.matrix.pass.pass, 1);
+  assert.equal(result.vlmAgreement.matrix.pass.pass, 2);
   assert.equal(result.vlmAgreement.matrix.pass.revise, 1);
   assert.equal(result.vlmAgreement.matrix.pass.reject, 1);
   assert.equal(result.vlmAgreement.matrix.revise.pass, 1);
   assert.equal(result.vlmAgreement.matrix.reject.reject, 1);
   assert.equal(result.vlmAgreement.avgVlmScore, 100);
-  assert.equal(result.vlmAgreement.avgVlmScoreWhenHumanPass, 70);
+  assert.equal(result.vlmAgreement.avgVlmScoreWhenHumanPass, 77.5);
   assert.equal(result.vlmAgreement.avgVlmScoreWhenHumanRevise, 115);
-  assert.equal(result.batches.length, 1);
-  assert.equal(result.batches[0].batchId, "batch-a");
-  assert.equal(result.batches[0].groupCount, 10);
-  assert.equal(result.batches[0].reworkedGroupCount, 1);
-  assert.equal(result.batches[0].pairedCount, 9);
+  assert.equal(result.batches.length, 2);
+  assert.ok(result.batches.some(batch => batch.batchId === "old-batch"));
+  const batchA = result.batches.find(batch => batch.batchId === "batch-a")!;
+  assert.equal(batchA.groupCount, 10);
+  assert.equal(batchA.reworkedGroupCount, 1);
+  assert.equal(batchA.pairedCount, 9);
   assert.equal(result.dailyTrend.find(point => point.date === yesterday.slice(0, 10))?.artifactVersions, 10);
   assert.equal(result.dailyTrend.find(point => point.date === now.slice(0, 10))?.reviewsCount, 2);
   assert.equal(result.dailyTrend.find(point => point.date === old.slice(0, 10)), undefined);
@@ -222,4 +223,68 @@ test("GET /api/analytics is available through the real loopback HTTP server", as
   assert.equal(body.days, 7);
   assert.equal(body.jobs.total, 0);
   assert.equal(body.vlmAgreement.matrix.pass.pass, 0);
+});
+
+function analyticsFixture(t: TestContext) {
+  const { agentDir, allowed } = fixture(t);
+  const db = createDatabase(path.join(agentDir, "webui-workbench.sqlite"));
+  const service = new AnalyticsService({ agentDir });
+  t.after(() => { service.close(); db.close(); });
+  return { db, service, allowed };
+}
+
+test("AN-01 masks credentials and absolute paths before grouping", async t => {
+  const { db, service, allowed } = analyticsFixture(t);
+  const now = atDaysAgo(1);
+  const errors = ["API_KEY=privateValue", "ghp_privateToken", "AIzaPrivateKey", "/srv/private/file",
+    "D:\\project\\private", "Authorization: Bearer privateBearer"];
+  for (const [i, reason] of errors.entries())
+    db.prepare("INSERT INTO job_runs VALUES(?,?,?,?,?,?,?)").run(String(i), allowed, "failed", now, now, 1, reason);
+  const { topFailures } = await service.getAnalytics();
+  assert.deepEqual(topFailures.map(f => f.reason).sort(),
+    ["API_KEY=[REDACTED]", "Authorization: [REDACTED]", "[REDACTED]", "<path>"].sort());
+  assert.equal(topFailures.reduce((sum, f) => sum + f.count, 0), errors.length);
+});
+
+test("AN-02 counts only failed items and failed or partial jobs", async t => {
+  const { db, service, allowed } = analyticsFixture(t);
+  const now = atDaysAgo(1);
+  for (const status of ["cancelled", "failed", "partial"])
+    db.prepare("INSERT INTO job_runs VALUES(?,?,?,?,?,?,?)").run(status, allowed, status, now, now, 1, status);
+  for (const status of ["skipped", "failed"])
+    db.prepare("INSERT INTO job_items VALUES(?,?,?,?,?)").run("partial", status, status, 1, "item " + status);
+  assert.deepEqual((await service.getAnalytics()).topFailures.map(f => f.reason).sort(), ["failed", "item failed", "partial"]);
+});
+
+test("AN-03 includes re-evaluations without counting old versions as new", async t => {
+  const { db, service, allowed } = analyticsFixture(t);
+  const old = atDaysAgo(100), recent = atDaysAgo(1);
+  for (const id of ["both", "review", "update"]) {
+    db.prepare("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").run(id, allowed, id, id, id, 1,
+      "pass", "pass", "pass", 90, 0, old, id === "review" ? old : recent);
+    if (id !== "update") db.prepare("INSERT INTO artifact_reviews VALUES(?,?,?)").run(id, id, recent);
+  }
+  const result = await service.getAnalytics({ days: 7 });
+  assert.equal(result.vlmAgreement.pairedCount, 3);
+  assert.equal(result.artifacts.passedCount, 3);
+  assert.deepEqual(result.batches.map(b => b.batchId).sort(), ["both", "review", "update"]);
+  assert.ok(result.batches.every(batch => batch.updatedAt === recent));
+  assert.deepEqual(result.dailyTrend, [{ date: recent.slice(0, 10), jobsTotal: 0, jobsFailed: 0, artifactVersions: 0, reviewsCount: 2 }]);
+});
+
+test("AN-07 excludes future timestamps only in finite windows", async t => {
+  const { db, service, allowed } = analyticsFixture(t);
+  const future = atDaysAgo(-2);
+  db.prepare("INSERT INTO job_runs VALUES(?,?,?,?,?,?,?)").run("j", allowed, "failed", future, future, 1, "future");
+  db.prepare("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)").run("a", allowed, "b", "b", "g", 1,
+    "pass", "pass", "pass", 90, 0, future, future);
+  db.prepare("INSERT INTO artifact_reviews VALUES(?,?,?)").run("r", "a", future);
+  for (const days of [7, 30, "all"]) {
+    const result = await service.getAnalytics({ days });
+    const count = days === "all" ? 1 : 0;
+    assert.equal(result.jobs.total, count);
+    assert.equal(result.artifacts.totalVersions, count);
+    assert.equal(result.dailyTrend.length, count);
+    assert.equal(result.dailyTrend[0]?.reviewsCount ?? 0, count);
+  }
 });

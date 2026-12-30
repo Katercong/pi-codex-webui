@@ -195,6 +195,7 @@ export function ArtifactStudioModal() {
     if (!artifactStudioOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || lightbox.open) return;
+      if (document.querySelector(".modal-backdrop.open")) return;
       if (confirmDeleteId) {
         event.preventDefault();
         event.stopPropagation();

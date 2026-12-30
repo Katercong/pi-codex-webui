@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { WebUiReleaseNote, WebUiUpdateConfig, WebUiUpdateStatus, WebUiUpdateApplyResponse } from "../shared/system.js";
 import { ServerApiError } from "./path-guard.js";
@@ -138,7 +139,10 @@ export class WebUiUpdateService {
     this.file = path.join(options.agentDir, "webui-self-update.json");
     this.dropIn = options.dropInPath ?? path.join(home, ".config/systemd/user", unit + ".d", "90-release.conf");
     this.currentDir = path.resolve(options.entryScriptPath ?? process.argv[1] ?? "", "../..");
-    this.handoffPath = options.handoffPath ?? path.resolve(this.currentDir, "HANDOFF.md");
+    const entryHandoff = path.resolve(this.currentDir, "HANDOFF.md");
+    const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+    this.handoffPath = options.handoffPath ?? [entryHandoff, path.resolve(moduleDir, "../../HANDOFF.md"),
+      path.resolve(moduleDir, "../../../HANDOFF.md")].find(file => fs.existsSync(file)) ?? entryHandoff;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
@@ -223,7 +227,7 @@ export class WebUiUpdateService {
           const rest = text.slice(sectionStart).split(/\r?\n/);
           const headingEnd = rest.findIndex((line, index) => index > 0 && /^##\s+/.test(line));
           const section = headingEnd > 0 ? rest.slice(0, headingEnd) : rest;
-          const versionPattern = new RegExp(`\\(v${escapeRegExp(currentVersion)}\\)`);
+          const versionPattern = new RegExp(`[（(]v${escapeRegExp(currentVersion)}[）)]`);
           const start = section.findIndex(line => /^\s*[-*+]\s+/.test(line) && versionPattern.test(line));
           if (start >= 0) {
             const lines = [section[start]];

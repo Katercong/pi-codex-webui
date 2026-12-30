@@ -67,17 +67,14 @@ function timestamp(row: { created_at?: string | null; updated_at?: string | null
   return row.created_at ?? row.updated_at ?? null;
 }
 
-function isInWindow(value: string | null | undefined, since: string | null) {
-  return !since || (!!value && value >= since);
-}
-
 function firstLine(value: unknown) {
   if (typeof value !== "string") return "";
   let result = value.split(/\r?\n/, 1)[0].trim();
-  result = result.replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [REDACTED]")
-    .replace(/\btoken\s*[:=]\s*[^\s,;]+/gi, "token=[REDACTED]")
-    .replace(/\bsk-[A-Za-z0-9_-]{3,}/g, "[REDACTED]")
-    .replace(/(?:[A-Za-z]:\\|\/)(?:Users|home|root|private|var|tmp|Volumes|mnt|opt|workspace|workspaces)(?:\\|\/)[^\s"'<>|,)]+/gi, "[PATH]");
+  result = result.replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password|passwd|authorization)\s*[:=]\s*)(?:Bearer\s+)?[^\s,;'"&]+/gi, "$1[REDACTED]")
+    .replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [REDACTED]")
+    .replace(/(?:ghp_|gho_|github_pat_|sk-|AIza|xox[baprs]-)[A-Za-z0-9_-]+/g, "[REDACTED]")
+    .replace(/[A-Za-z]:\\[^\s'":,;]+/g, "<path>")
+    .replace(/(^|[\s'":=(])\/(?:Users|home|srv|var|etc|opt|tmp|root|mnt|data|workspace|app|private|Volumes|workspaces)\/[^\s'":,;)]+/gi, "$1<path>");
   const characters = Array.from(result);
   if (characters.length > 120) result = characters.slice(0, 119).join("") + "…";
   return result;
@@ -168,7 +165,11 @@ export class AnalyticsService {
     else throw new ServerApiError("BAD_REQUEST", "时间窗参数无效", 400);
 
     const scope = await this.resolveCwd(params.cwd);
-    const since = days === null ? null : new Date(Date.now() - days * 86_400_000).toISOString();
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const sinceIso = days === null ? null : new Date(now.getTime() - days * 86_400_000).toISOString();
+    const isInWindow = (ts: string | null | undefined) =>
+      sinceIso === null || (ts != null && ts >= sinceIso && ts <= nowIso);
     const jobsRaw = this.readTable<JobRow>("job_runs", ["id", "cwd", "status", "created_at", "updated_at", "duration_ms", "error"]);
     const itemsRaw = this.readTable<ItemRow>("job_items", ["job_id", "status", "duration_ms", "error"]);
     const artifactsRaw = this.readTable<ArtifactRow>("artifacts", ["cwd", "batch_id", "group_key", "version", "latest_verdict",
@@ -179,13 +180,19 @@ export class AnalyticsService {
       if (scope.cwd !== null) return resolved === scope.cwd;
       return !scope.allowed || scope.allowed.has(resolved);
     };
-    const jobs = jobsRaw.filter(row => inScope(row.cwd) && isInWindow(timestamp(row), since));
+    const jobs = jobsRaw.filter(row => inScope(row.cwd) && isInWindow(timestamp(row)));
     const jobIds = new Set(jobs.map(job => String(job.id)));
     const items = itemsRaw.filter(item => jobIds.has(String(item.job_id)));
     const scopedArtifacts = artifactsRaw.filter(row => inScope(row.cwd));
-    const artifacts = scopedArtifacts.filter(row => isInWindow(timestamp(row), since));
     const artifactIds = new Set(scopedArtifacts.map(row => String(row.id)));
-    const reviews = reviewsRaw.filter(row => artifactIds.has(String(row.artifact_id)) && isInWindow(row.created_at, since));
+    const reviews = reviewsRaw.filter(row => artifactIds.has(String(row.artifact_id)) && isInWindow(row.created_at));
+    const latestReview = new Map<string, string>();
+    for (const review of reviews) {
+      const id = String(review.artifact_id);
+      if (review.created_at && review.created_at > (latestReview.get(id) ?? "")) latestReview.set(id, review.created_at);
+    }
+    const artifacts = scopedArtifacts.filter(row =>
+      isInWindow(row.updated_at ?? row.created_at) || latestReview.has(String(row.id)));
 
     const statusCounts = { total: jobs.length, queued: 0, running: 0, succeeded: 0, partial: 0, failed: 0, cancelled: 0 };
     for (const job of jobs) if (Object.hasOwn(statusCounts, String(job.status)))
@@ -211,8 +218,8 @@ export class AnalyticsService {
       if (item) item.count++;
       else failures.set(key, { source, reason, count: 1 });
     };
-    for (const job of jobs) addFailure("job", job.error);
-    for (const item of items) addFailure("item", item.error);
+    for (const job of jobs) if (job.status === "failed" || job.status === "partial") addFailure("job", job.error);
+    for (const item of items) if (item.status === "failed") addFailure("item", item.error);
     const topFailures = [...failures.values()].sort((a, b) => b.count - a.count || a.source.localeCompare(b.source) || a.reason.localeCompare(b.reason)).slice(0, 6);
 
     const groups = new Map<string, ArtifactRow[]>();
@@ -284,7 +291,9 @@ export class AnalyticsService {
           if (human === vlm) batchAgreement.exactMatchCount++;
         }
       }
-      const updatedAt = selectedArtifacts.map(row => row.updated_at || row.created_at || "").sort().at(-1) || "";
+      const updatedAt = selected.flatMap(group => group.versions.flatMap(row => [
+        row.updated_at ?? row.created_at ?? "", latestReview.get(String(row.id)) ?? "",
+      ])).filter(isInWindow).sort().at(-1) || "";
       return { batchId: String(first.batch_id ?? ""), cwd: String(first.cwd ?? ""), title: String(first.batch_title || first.batch_id || ""),
         ...stats, avgVlmScore: average(selectedArtifacts.filter(row => typeof row.latest_vlm_score === "number" && Number.isFinite(row.latest_vlm_score))
           .map(row => Number(row.latest_vlm_score))), pairedCount: batchAgreement.pairedCount,
@@ -302,8 +311,9 @@ export class AnalyticsService {
       const date = timestamp(job)?.slice(0, 10);
       if (date) { const value = point(date); value.jobsTotal++; if (job.status === "failed") value.jobsFailed++; }
     }
-    for (const artifact of artifacts) {
-      const date = timestamp(artifact)?.slice(0, 10);
+    for (const artifact of scopedArtifacts) {
+      if (!isInWindow(artifact.created_at)) continue;
+      const date = artifact.created_at?.slice(0, 10);
       if (date) point(date).artifactVersions++;
     }
     for (const review of reviews) {
@@ -311,7 +321,7 @@ export class AnalyticsService {
       if (date) point(date).reviewsCount++;
     }
     const dailyTrend = [...trend.values()].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 30).sort((a, b) => a.date.localeCompare(b.date));
-    return { cwd: scope.cwd, days, generatedAt: new Date().toISOString(), jobs: jobsResponse,
+    return { cwd: scope.cwd, days, generatedAt: nowIso, jobs: jobsResponse,
       jobDuration, itemDuration, topFailures, artifacts: artifactStats, vlmAgreement: agreement, batches, dailyTrend };
   }
 

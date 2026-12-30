@@ -685,6 +685,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const seenSessionVersionRef = useRef<string | null>(null);
   const releaseNotePromptedVersionRef = useRef<string | null>(null);
+  const initialReleaseCheckPendingRef = useRef(false);
 
   /* ------------------------------ 数据状态 ------------------------------ */
 
@@ -4161,12 +4162,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
         void transport
           .getCurrentReleaseNote()
           .then((note) => {
+            const matched = note.version.replace(/^v/, "") === nextVersion;
             setReleaseNoteModal({
               open: true,
-              note: {
-                ...note,
-                previousVersion: note.previousVersion ?? prevSessionVersion,
-              },
+              note: matched
+                ? { ...note, previousVersion: note.previousVersion ?? prevSessionVersion }
+                : {
+                    version: nextVersion,
+                    previousVersion: prevSessionVersion,
+                    title: `v${nextVersion}`,
+                    notes: `服务已升级至 v${nextVersion}，刷新页面即可应用最新界面。`,
+                    releaseUrl: null,
+                    publishedAt: null,
+                    source: "fallback",
+                  },
               needsReload: true,
             });
           })
@@ -4188,7 +4197,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      if (prevSessionVersion) return;
+      if (prevSessionVersion && !initialReleaseCheckPendingRef.current) return;
       seenSessionVersionRef.current = nextVersion;
 
       let storedVersion: string | null = null;
@@ -4199,6 +4208,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
 
       if (storedVersion) {
+        initialReleaseCheckPendingRef.current = false;
         if (compareSemverClient(nextVersion, storedVersion) > 0) {
           if (releaseNotePromptedVersionRef.current === nextVersion) return;
           releaseNotePromptedVersionRef.current = nextVersion;
@@ -4219,10 +4229,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      // 全新浏览器：仅当刚完成内置热更新（installedRelease.version === nextVersion）时弹出一次
+      // 全新浏览器：仅当刚完成内置热更新（installedRelease.version === nextVersion）时弹出一次；
+      // 若请求失败，保持待重试状态，下次健康轮询继续核查，不提前写入已读版本。
+      initialReleaseCheckPendingRef.current = true;
       void transport
         .getWebUiUpdateStatus()
         .then((status) => {
+          initialReleaseCheckPendingRef.current = false;
           const installed = status.installedRelease;
           if (installed && installed.version.replace(/^v/, "") === nextVersion) {
             if (releaseNotePromptedVersionRef.current === nextVersion) return;
@@ -4237,11 +4250,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           }
         })
         .catch(() => {
-          try {
-            window.localStorage.setItem(LAST_SEEN_VERSION_KEY, nextVersion);
-          } catch {
-            /* 忽略存储受限 */
-          }
+          /* 保持 initialReleaseCheckPendingRef 为 true，等待下次轮询重试 */
         });
     },
     [transport],
