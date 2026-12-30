@@ -61,7 +61,7 @@ function piRuntimeBadge(pi: PiRuntimeStatus): { label: string; tone: string } {
  * WebUI 本体与 pi 内核版本管理弹窗。
  */
 export function WebUiUpdateModal({ open, onClose }: WebUiUpdateModalProps) {
-  const { transport, pushToast, refreshHealth } = useApp();
+  const { transport, pushToast, refreshHealth, openReleaseNotesModal } = useApp();
   const [status, setStatus] = useState<WebUiUpdateStatus | null>(null);
   const [piStatus, setPiStatus] = useState<PiRuntimeStatus | null>(null);
   const [loading, setLoading] = useState(false);
@@ -279,30 +279,38 @@ export function WebUiUpdateModal({ open, onClose }: WebUiUpdateModalProps) {
                 </div>
               </div>
 
-              {(status.updateAvailable || status.releaseUrl) && (
-                <div className="ov-foot-bar" style={{ justifyContent: "flex-start" }}>
-                  {status.updateAvailable && status.canSelfUpdate && (
-                    <button
-                      type="button"
-                      className="text-btn primary"
-                      disabled={applying || checking}
-                      onClick={() => void handleApply()}
-                    >
-                      {applying ? "更新中…" : "立即更新"}
-                    </button>
-                  )}
-                  {status.releaseUrl && (
-                    <a
-                      className="text-btn bordered"
-                      href={status.releaseUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      查看发布页
-                    </a>
-                  )}
-                </div>
-              )}
+              <div className="ov-foot-bar" style={{ justifyContent: "flex-start" }}>
+                {status.updateAvailable && status.canSelfUpdate && (
+                  <button
+                    type="button"
+                    className="text-btn primary"
+                    disabled={applying || checking}
+                    onClick={() => void handleApply()}
+                  >
+                    {applying ? "更新中…" : "立即更新"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="text-btn bordered"
+                  onClick={() => {
+                    onClose();
+                    void openReleaseNotesModal();
+                  }}
+                >
+                  本版更新说明
+                </button>
+                {status.releaseUrl && (
+                  <a
+                    className="text-btn bordered"
+                    href={status.releaseUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    查看发布页
+                  </a>
+                )}
+              </div>
             </section>
 
             <section className="ov-card ov-stack">

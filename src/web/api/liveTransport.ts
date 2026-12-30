@@ -67,9 +67,11 @@ import type {
   PiRuntimeStatus,
   WebSearchConfigUpdateRequest,
   WebSearchTestResponse,
+  WebUiReleaseNote,
   WebUiUpdateApplyResponse,
   WebUiUpdateConfigUpdateRequest,
   WebUiUpdateStatus,
+  WorkbenchAnalyticsResponse,
   PanelDescriptor,
   PanelMcpResourceResponse,
   PanelMcpToolCallRequest,
@@ -880,6 +882,19 @@ export class LiveTransport implements CodexTransport {
       headers: { "X-Webui-Action": "confirm" },
       body: JSON.stringify(expectedVersion ? { expectedVersion } : {}),
     });
+  }
+
+  getCurrentReleaseNote(): Promise<WebUiReleaseNote> {
+    return this.request<WebUiReleaseNote>("/api/system/release-notes");
+  }
+
+  getWorkbenchAnalytics(params?: {
+    cwd?: string;
+    days?: 7 | 30 | 90 | "all";
+  }): Promise<WorkbenchAnalyticsResponse> {
+    return this.request<WorkbenchAnalyticsResponse>(
+      `/api/analytics${this.qs({ cwd: params?.cwd, days: params?.days })}`,
+    );
   }
 
   /* ------------------------------ pi 内核管理 ------------------------------ */

@@ -8,3 +8,4 @@ export * from "./orchestrator.js";
 export * from "./jobs.js";
 export * from "./handoff.js";
 export * from "./artifacts.js";
+export * from "./analytics.js";

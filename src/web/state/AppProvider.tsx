@@ -75,6 +75,7 @@ import type {
   ThinkingLevel,
   ToolExecutionItem,
   ToolUiResourceRef,
+  WebUiReleaseNote,
   UploadedFileItem,
   WorkerStatus,
   WorkspaceSummary,
@@ -255,6 +256,14 @@ export interface AppState {
     version: string;
   } | null;
   refreshHealth: () => Promise<void>;
+
+  /* 更新说明与评测看板 */
+  releaseNoteModal: { open: boolean; note: WebUiReleaseNote | null; needsReload: boolean };
+  openReleaseNotesModal: () => Promise<void>;
+  dismissReleaseNotesModal: () => void;
+  analyticsOpen: boolean;
+  openAnalyticsModal: () => void;
+  closeAnalyticsModal: () => void;
 
   /* 系统 */
   metrics: SystemMetrics | null;
@@ -668,6 +677,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     version: string;
   } | null>(null);
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
+  const [releaseNoteModal, setReleaseNoteModal] = useState<{
+    open: boolean;
+    note: WebUiReleaseNote | null;
+    needsReload: boolean;
+  }>({ open: false, note: null, needsReload: false });
+  const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const seenSessionVersionRef = useRef<string | null>(null);
+  const releaseNotePromptedVersionRef = useRef<string | null>(null);
 
   /* ------------------------------ 数据状态 ------------------------------ */
 
@@ -4070,6 +4087,166 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [transport, pushToast],
   );
 
+  const LAST_SEEN_VERSION_KEY = "pi-codex-webui:last-seen-version";
+
+  const compareSemverClient = (a: string, b: string): number => {
+    const parse = (raw: string) => {
+      const m = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(
+        raw.trim(),
+      );
+      if (!m) return null;
+      return { core: [BigInt(m[1]!), BigInt(m[2]!), BigInt(m[3]!)], pre: m[4]?.split(".") ?? null };
+    };
+    const left = parse(a);
+    const right = parse(b);
+    if (!left || !right) return 0;
+    for (let i = 0; i < 3; i += 1) {
+      if (left.core[i] !== right.core[i]) return left.core[i]! > right.core[i]! ? 1 : -1;
+    }
+    if (!left.pre || !right.pre) return Number(!left.pre) - Number(!right.pre);
+    for (let i = 0; i < Math.min(left.pre.length, right.pre.length); i += 1) {
+      const x = left.pre[i]!;
+      const y = right.pre[i]!;
+      if (x === y) continue;
+      const nx = /^\d+$/.test(x);
+      const ny = /^\d+$/.test(y);
+      if (nx !== ny) return nx ? -1 : 1;
+      return (nx ? BigInt(x) > BigInt(y) : x > y) ? 1 : -1;
+    }
+    return Math.sign(left.pre.length - right.pre.length);
+  };
+
+  const openReleaseNotesModal = useCallback(async () => {
+    if (!transport) return;
+    try {
+      const note = await transport.getCurrentReleaseNote();
+      setReleaseNoteModal((prev) => ({
+        open: true,
+        note,
+        needsReload: prev.needsReload && prev.note?.version === note.version,
+      }));
+    } catch {
+      pushToast("读取更新说明失败", "warn");
+    }
+  }, [transport, pushToast]);
+
+  const dismissReleaseNotesModal = useCallback(() => {
+    setReleaseNoteModal((prev) => {
+      const version = prev.note?.version ?? seenSessionVersionRef.current;
+      if (version) {
+        try {
+          window.localStorage.setItem(LAST_SEEN_VERSION_KEY, version.replace(/^v/, ""));
+        } catch {
+          /* 忽略存储受限 */
+        }
+      }
+      return { ...prev, open: false };
+    });
+  }, []);
+
+  const openAnalyticsModal = useCallback(() => setAnalyticsOpen(true), []);
+  const closeAnalyticsModal = useCallback(() => setAnalyticsOpen(false), []);
+
+  const handleVersionCheck = useCallback(
+    (nextVersionRaw: string) => {
+      if (!transport || !nextVersionRaw) return;
+      const nextVersion = nextVersionRaw.replace(/^v/, "");
+      const prevSessionVersion = seenSessionVersionRef.current;
+
+      // 标签页运行期间检测到服务端升级（热更新重启完成）
+      if (prevSessionVersion && compareSemverClient(nextVersion, prevSessionVersion) > 0) {
+        seenSessionVersionRef.current = nextVersion;
+        if (releaseNotePromptedVersionRef.current === nextVersion) return;
+        releaseNotePromptedVersionRef.current = nextVersion;
+        void transport
+          .getCurrentReleaseNote()
+          .then((note) => {
+            setReleaseNoteModal({
+              open: true,
+              note: {
+                ...note,
+                previousVersion: note.previousVersion ?? prevSessionVersion,
+              },
+              needsReload: true,
+            });
+          })
+          .catch(() => {
+            setReleaseNoteModal({
+              open: true,
+              note: {
+                version: nextVersion,
+                previousVersion: prevSessionVersion,
+                title: `v${nextVersion}`,
+                notes: `服务已升级至 v${nextVersion}，刷新页面即可应用最新界面。`,
+                releaseUrl: null,
+                publishedAt: null,
+                source: "fallback",
+              },
+              needsReload: true,
+            });
+          });
+        return;
+      }
+
+      if (prevSessionVersion) return;
+      seenSessionVersionRef.current = nextVersion;
+
+      let storedVersion: string | null = null;
+      try {
+        storedVersion = window.localStorage.getItem(LAST_SEEN_VERSION_KEY);
+      } catch {
+        storedVersion = null;
+      }
+
+      if (storedVersion) {
+        if (compareSemverClient(nextVersion, storedVersion) > 0) {
+          if (releaseNotePromptedVersionRef.current === nextVersion) return;
+          releaseNotePromptedVersionRef.current = nextVersion;
+          void transport
+            .getCurrentReleaseNote()
+            .then((note) => {
+              setReleaseNoteModal({
+                open: true,
+                note: {
+                  ...note,
+                  previousVersion: note.previousVersion ?? storedVersion?.replace(/^v/, "") ?? null,
+                },
+                needsReload: false,
+              });
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+
+      // 全新浏览器：仅当刚完成内置热更新（installedRelease.version === nextVersion）时弹出一次
+      void transport
+        .getWebUiUpdateStatus()
+        .then((status) => {
+          const installed = status.installedRelease;
+          if (installed && installed.version.replace(/^v/, "") === nextVersion) {
+            if (releaseNotePromptedVersionRef.current === nextVersion) return;
+            releaseNotePromptedVersionRef.current = nextVersion;
+            setReleaseNoteModal({ open: true, note: installed, needsReload: false });
+          } else {
+            try {
+              window.localStorage.setItem(LAST_SEEN_VERSION_KEY, nextVersion);
+            } catch {
+              /* 忽略存储受限 */
+            }
+          }
+        })
+        .catch(() => {
+          try {
+            window.localStorage.setItem(LAST_SEEN_VERSION_KEY, nextVersion);
+          } catch {
+            /* 忽略存储受限 */
+          }
+        });
+    },
+    [transport],
+  );
+
   const refreshHealth = useCallback(async () => {
     if (!transport) return;
     try {
@@ -4082,10 +4259,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         piReason: nextHealth.piReason,
         version: nextHealth.version,
       });
+      handleVersionCheck(nextHealth.version);
     } catch {
       /* 忽略刷新异常 */
     }
-  }, [transport]);
+  }, [transport, handleVersionCheck]);
 
   useEffect(() => {
     if (!transport) return;
@@ -4106,6 +4284,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           piReason: nextHealth.piReason,
           version: nextHealth.version,
         });
+        handleVersionCheck(nextHealth.version);
       } catch {
         /* 忽略轮询异常 */
       }
@@ -4116,7 +4295,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [transport]);
+  }, [transport, handleVersionCheck]);
 
   const activeCwd = activeSession?.cwd ?? null;
   const isBusy = streamingStatus === "running" || streamingStatus === "compacting";
@@ -4186,6 +4365,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       reconnectBanner,
       health,
       refreshHealth,
+      releaseNoteModal,
+      openReleaseNotesModal,
+      dismissReleaseNotesModal,
+      analyticsOpen,
+      openAnalyticsModal,
+      closeAnalyticsModal,
 
       metrics,
       setTier,
@@ -4368,6 +4553,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       reconnectBanner,
       health,
       refreshHealth,
+      releaseNoteModal,
+      openReleaseNotesModal,
+      dismissReleaseNotesModal,
+      analyticsOpen,
+      openAnalyticsModal,
+      closeAnalyticsModal,
       metrics,
       setTier,
       workspaces,

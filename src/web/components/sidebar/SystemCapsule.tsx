@@ -94,7 +94,16 @@ export function SystemCapsule({
   onOpenFeedback,
   onOpenWebUiUpdate,
 }: SystemCapsuleProps = {}) {
-  const { metrics, health, setTier, transport, pushToast, activeSessionId, selectSession } = useApp();
+  const {
+    metrics,
+    health,
+    setTier,
+    transport,
+    pushToast,
+    activeSessionId,
+    selectSession,
+    openAnalyticsModal,
+  } = useApp();
   const [open, setOpen] = useState(false);
   const [imageBudgetMb, setImageBudgetMb] = useState<ImageBudgetMb>(4);
   const [tierCustomOpen, setTierCustomOpen] = useState(false);
@@ -536,6 +545,19 @@ export function SystemCapsule({
         )}
 
         <div className="vps-kv-list">
+          <div className="kv-row">
+            <span>评测看板</span>
+            <button
+              className="text-btn"
+              type="button"
+              onClick={() => {
+                close();
+                openAnalyticsModal();
+              }}
+            >
+              查看指标
+            </button>
+          </div>
           {onOpenWebSearch && (
             <div className="kv-row">
               <span>联网搜索</span>
