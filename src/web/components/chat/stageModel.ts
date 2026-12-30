@@ -196,6 +196,17 @@ export function classifyTool(tool: ToolExecutionItem): ToolClassification {
       shortTarget: title.length > 48 ? title.slice(0, 46) + "…" : title,
     };
   }
+  if (lower === "handoff_commit") {
+    const summary = typeof tool.args.summary === "string" ? tool.args.summary.trim() : "";
+    return {
+      kind: "other",
+      verb: "交接",
+      activeLabel: "整理交接摘要",
+      doneVerb: "提交了交接摘要",
+      target: summary,
+      shortTarget: summary.length > 48 ? summary.slice(0, 46) + "…" : summary,
+    };
+  }
   if (lower === "plan_set") {
     const title = typeof tool.args.title === "string" ? tool.args.title.trim() : "";
     return {

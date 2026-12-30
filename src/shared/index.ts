@@ -6,4 +6,5 @@ export * from "./plan.js";
 export * from "./swarm.js";
 export * from "./orchestrator.js";
 export * from "./jobs.js";
+export * from "./handoff.js";
 export * from "./artifacts.js";

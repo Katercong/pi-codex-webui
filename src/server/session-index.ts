@@ -18,7 +18,7 @@ import type {
 import {
   appendSessionRename,
   cloneSessionFile,
-  createDraftSessionFile,
+  createDraftSessionFile, type DraftExtras,
   encodeCwdDirName,
   forkSessionFile,
   invalidateSessionFileCache,
@@ -591,13 +591,14 @@ export class SessionIndex {
     return row ? toSessionSummary(row) : null;
   }
 
-  async createSessionDraft(body: CreateSessionRequest): Promise<SessionSummary> {
+  async createSessionDraft(body: Omit<CreateSessionRequest, "thinkingLevel"> & { thinkingLevel?: string } & DraftExtras): Promise<SessionSummary> {
     const normalizedCwd = normalizeWorkspacePath(body.cwd);
     this.registerWorkspace(normalizedCwd);
     const entry = await createDraftSessionFile(this.agentDir, normalizedCwd, {
       title: body.title,
       model: body.model,
       thinkingLevel: body.thinkingLevel,
+      parentSession: body.parentSession, initialPlan: body.initialPlan, incomingHandoff: body.incomingHandoff,
     });
     this.upsertSessionEntry(entry);
     await this.refreshDirSignature(normalizedCwd);

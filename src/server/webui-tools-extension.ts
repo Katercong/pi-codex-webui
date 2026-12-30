@@ -111,6 +111,34 @@ export function expandGrillMeUserMessages<T extends { role?: string; content?: u
 const planning = "复杂多阶段任务（至少三步）先调用 plan_set，再直接执行，无需等待批准。简单问答或一两步修改无需制定计划。只有只读查阅无法确定关键需求时才调用 ask_question。";
 const tracking = "开始步骤时调用 plan_update 标记 in_progress，完成、跳过或失败时标记 done、skipped 或 failed 并简记结果，切换步骤时批量更新。";
 
+export function expandHandoffUserMessages<T extends { role?: string; content?: unknown }>(messages: T[]) {
+  const marker = "请汇总当前任务并调用 handoff_commit";
+  return expandCommand(messages, "/handoff", marker, topic =>
+    [marker, "使用 manual 模式提交交接，暂停后续操作，简短汇报后等待自动切换新会话。", topic].join("\n"));
+}
+
+function userTurn(ctx: PiToolContext) {
+  const branch = ctx.sessionManager?.getBranch?.() ?? [];
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i] as { id?: string; message?: { role?: string } };
+    if (entry?.message?.role === "user") return entry.id ?? entry.message;
+  }
+  return null;
+}
+
+async function handoffRequest(action: "evaluate" | "commit", ctx: PiToolContext, data: object, signal?: AbortSignal) {
+  const { PI_WEBUI_INTERNAL_URL: url, PI_WEBUI_INTERNAL_TOKEN: token, PI_WEBUI_SUBAGENT, PI_WEBUI_SESSION_ID } = process.env;
+  if (!url || !token || PI_WEBUI_SUBAGENT === "1") return null;
+  const sessionId = PI_WEBUI_SESSION_ID || ctx.sessionManager?.getSessionId?.();
+  const response = await fetch(new URL("/api/internal/handoff/" + action, url), {
+    method: "POST", headers: { "content-type": "application/json", "x-webui-internal-token": token },
+    body: JSON.stringify({ ...data, sessionId }), signal,
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.message || "交接请求失败");
+  return result;
+}
+
 export function expandPlanUserMessages<T extends { role?: string; content?: unknown }>(messages: T[]) {
   const marker = "请进入 /plan 自主执行模式";
   return expandCommand(messages, "/plan", marker, topic =>
@@ -402,7 +430,14 @@ export default function registerWebUiTools(pi: ContextApi): void;
 export default function registerWebUiTools(pi: PiExtensionApi): void;
 export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): void {
   registerOrchestration(pi);
+  let committedTurn: ReturnType<typeof userTurn> | undefined;
   (pi as PiExtensionApi).on("tool_call", async (event, ctx) => {
+    if (committedTurn !== undefined) {
+      if (userTurn(ctx) !== committedTurn) committedTurn = undefined;
+      else if (["write", "edit", "bash", "powershell", "plan_update", "plan_set", "handoff_commit"].includes(event.toolName) ||
+        (event.toolName === "swarm" && !["models", "status", "board"].includes(String(event.input?.action))))
+        return { block: true, reason: "本轮已提交交接，请简短汇报并等待自动切换新会话" };
+    }
     const agentDir = process.env.PI_WEBUI_AGENT_DIR || join(homedir(), ".pi", "agent");
     const mode = readPermissionConfigCached(agentDir).mode;
     const res = evaluateToolCallPermission({
@@ -427,10 +462,11 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
   pi.on("context", (event, ctx) => {
     const res = expandGrillMeUserMessages(event.messages);
     const expanded = expandPlanUserMessages(res.messages);
-    const swarm = expandSwarmUserMessages(expanded.messages);
+    const handoff = expandHandoffUserMessages(expanded.messages);
+    const swarm = expandSwarmUserMessages(handoff.messages);
     if (isOrchestratorModel(ctx?.model)) return { messages: injectOrchestratorContext(
       swarm.messages, deriveOrchestratorPhaseFromMessages(event.messages), readOrchestratorConfigCached(agentDirectory())) };
-    return res.changed || expanded.changed || swarm.changed ? { messages: swarm.messages } : undefined;
+    return res.changed || expanded.changed || handoff.changed || swarm.changed ? { messages: swarm.messages } : undefined;
   });
 
   let activePlan: TaskPlanSnapshot | null = null;
@@ -485,13 +521,18 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
           const { plan, changedStepIds } = set
             ? { plan: normalizePlanSetInput(params, current, historicalMaxRev), changedStepIds: undefined }
             : applyPlanUpdate(current!, params);
+          let text = formatPlanSummary(plan, action, changedStepIds);
           if (plan !== current) {
             pi.appendEntry?.(PLAN_CUSTOM_ENTRY_TYPE, plan);
             activePlan = plan;
             lastBranchLeafId = ctx.sessionManager?.getLeafId?.();
+            if (!set && pi.appendEntry) {
+              const result = await handoffRequest("evaluate", ctx, { prevPlan: current, nextPlan: plan }, _signal).catch(() => null);
+              if (result?.shouldHandoff && result.instruction) text += "\n\n" + result.instruction;
+            }
           }
           return {
-            content: [{ type: "text", text: formatPlanSummary(plan, action, changedStepIds) }],
+            content: [{ type: "text", text }],
             details: { kind: "taskPlan", action, plan },
           };
         } catch (error) {
@@ -879,6 +920,32 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
     },
   });
 
+  const required = ["summary", "completedWork", "decisionsAndPitfalls", "verificationStatus", "nextInstructions"];
+  pi.registerTool({
+    name: "handoff_commit", label: "提交交接", description: "汇总总体目标、已完成内容与关键文件、决策与避坑、验证状态、下一阶段步骤，提交后停止操作。",
+    parameters: { type: "object", required, properties: {
+      ...Object.fromEntries(required.map(k => [k, string])), mode: { type: "string", enum: ["auto", "manual"] },
+    } },
+    async execute(_id, params, signal, _update, ctx) {
+      const turn = userTurn(ctx);
+      const result = await handoffRequest("commit", ctx, params, signal);
+      if (!result) throw new Error("当前会话不支持交接");
+      committedTurn = turn;
+      return { content: [{ type: "text", text: "交接已提交，请简短汇报并等待自动切换新会话。" + (result.workspaceSyncSkippedReason ?? "") }], details: result };
+    },
+  });
+  pi.registerCommand("handoff", {
+    description: "汇总任务并交接到新会话",
+    async handler(args, ctx) {
+      const topic = args.trim();
+      const displayText = topic ? `/handoff ${topic}` : "/handoff";
+      const idle = ctx.isIdle?.() ?? true;
+      pi.sendUserMessage(
+        displayText,
+        idle ? { expandPromptTemplates: false } : { deliverAs: "followUp", expandPromptTemplates: false },
+      );
+    },
+  });
   pi.registerCommand("plan", {
     description: "制定执行计划并跟踪进度",
     async handler(args, ctx) {

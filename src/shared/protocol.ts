@@ -9,6 +9,7 @@ import type { ArtifactItem } from "./artifacts.js";
 import type { BackgroundJobSummary } from "./jobs.js";
 import type { TaskPlanSnapshot } from "./plan.js";
 import type { SwarmSessionSnapshot } from "./swarm.js";
+import type { HandoffRuntimeState } from "./handoff.js";
 import type { ApiError, ConnectionState, SystemMetrics, WebUiUpdateConfig, WorkerStatus } from "./system.js";
 
 /* -------------------------------------------------------------------------- */
@@ -160,6 +161,7 @@ export interface ThreadSnapshot {
   widgets: Record<string, WidgetPayload>;
   latestPlan?: TaskPlanSnapshot | null;
   swarm?: SwarmSessionSnapshot | null;
+  handoff?: HandoffRuntimeState | null;
 }
 
 export type ServerWsMessage =
@@ -205,6 +207,11 @@ export type ServerWsMessage =
       cwd: string;
       lines: string[];
       totalLines: number;
+    }
+  | {
+      type: "handoffUpdated";
+      sessionId: string;
+      handoff: HandoffRuntimeState;
     }
   | {
       type: "artifactUpdated";

@@ -127,6 +127,7 @@ export function isOrchestratorPlanReadOnlyAllowed(
     "ask_question",
     "plan_set",
     "plan_update",
+    "handoff_commit",
     "web_search",
     "web_fetch",
   ].includes(toolName);

@@ -1,4 +1,4 @@
-# v0.20.0 开发交接
+# v0.21.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,13 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **`/plan` 阶段边界自动交接与同项目新会话接力（v0.21.0）**：
+  - **共享契约与规范（`src/shared/handoff.ts`、`session.ts`、`protocol.ts`、`SPEC.md`）**：新增 `AutoHandoffConfig`（默认关闭、占比 `65%`、最低 `30K` Token、上限 `3` 次、倒计时 `5` 秒、可选同步工作区文件）、`HandoffLinkInfo`、`HandoffRuntimeState`、`webui-handoff` 自定义条目与 WS `handoffUpdated` 事件。
+  - **5 重门禁与安全服务（`handoff-config.ts`、`handoff-core.ts`、`handoff-service.ts`）**：实现阶段边界检测（`failed=0`/`in_progress=0`/`pending>0` 且至少 1 步实质 `done`）、当前上下文占用门禁、深度上限/阶段幂等/防死循环、现场安全（无待确认 UI 与运行中 Swarm）；交接文档默认 `0o600` 原子写入 `<agentDir>/handoffs/`（非 `read_only` 时可选安全同步工作区文件，逐级 `mkdir`/`lstat`/`realpath` + `O_EXCL|O_NOFOLLOW` + 父目录 `dev/ino` 复核）；每会话单调 `epoch` 与共享单飞锁保护提交/接力，拒绝无 `/handoff` 指令的 `manual` 提交。
+  - **完整接力闭环与加固（`server.ts`、`session-reader.ts`、`session-index.ts`、`orchestrator-core.ts`、`webui-tools-extension.ts`、`worker-pool.ts`）**：新增 `/handoff` 无状态展开、`handoff_commit` 工具、`plan_update` 自动评估与提交后本轮写拦截；流式 `steer`/`followUp` 发送 `/handoff` 亦登记一次性手动授权；`cancelAsync` 等待在途提交落盘，取消时清理未发消息的孤立草稿；`/rewind` 与 `/rewind/undo` 自动中断交接定时器；先回收空闲旧 Worker 再建同 `cwd` 新会话继承模型/思考/计划与双向谱系；续跑复用 `sendWithCheckpoint` 并做超时防重发检查，仅发送成功后落盘 `outgoing`；统一内部回环处理器同时服务 `/api/internal/swarm`、`/api/internal/jobs` 与 `/api/internal/handoff/*`。
+  - **桌面前端与回归（`CompactPopover.tsx`、`Composer.tsx`、`SlashCommandPopover.tsx`、`HandoffBanner.tsx`、`ChatPane.tsx`、`stageModel.ts`、`AppProvider.tsx`、`browser-handoff.mjs`）**：`CompactPopover` 新增「上下文压缩」（默认）|「自动交接」双标签；`/` 菜单预置 `/handoff`；对话区新增双向关联跳转条与无 `role="timer"` 倒计时/立即/取消条，完成自动切换新会话并继承 `TaskPlanCard`。
+  - **审查与验证**：经双轮 Codex CLI 只读审查与 TDD 加固（含 `steer`/`followUp` 授权、孤立草稿清理、RPC 超时防重发与 `cancelAsync`）；`pnpm typecheck`、`pnpm build`、全量单测与集成测试及 6 套隔离浏览器回归（`browser-handoff`、`browser-compact-permissions`、`browser-jobs`、`browser-plan`、`browser-images`、`browser-swarm`）全部通过。
 
 - **后台长任务与算力控制面（v0.20.0）**：
   - **共享契约与独立持久化底座（`src/shared/jobs.ts`、`protocol.ts`、`SPEC.md`、`jobs-service.ts`）**：新增 `BackgroundJobStatus`/`BackgroundJobItem`/`BackgroundJobSummary`/`BackgroundJobDetail` 与 `ComputeProbe*` 契约及 WS `jobUpdated`/`jobLogChunk` 事件；新增独立工作台库 `<agentDir>/webui-workbench.sqlite`（`0o600`、`WAL`、`foreign_keys = ON`、`user_version = 1`），落盘 `job_runs`/`job_items` 并与可丢弃会话索引缓存解耦，服务重启自动将遗留 `queued`/`running` 收敛为 `failed` 并保留已完成分项。

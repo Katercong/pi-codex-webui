@@ -15,6 +15,8 @@ import type {
   ArtifactReviewRequest,
   ArtifactReworkDispatchRequest,
   ArtifactReworkDispatchResponse,
+  AutoHandoffConfigResponse,
+  AutoHandoffConfigUpdateRequest,
   BackgroundJobDetail,
   BackgroundJobListResponse,
   BackgroundJobLogsResponse,
@@ -925,6 +927,31 @@ export class LiveTransport implements CodexTransport {
       method: "POST",
       body: JSON.stringify(body),
     });
+  }
+
+  getHandoffConfig(): Promise<AutoHandoffConfigResponse> {
+    return this.request<AutoHandoffConfigResponse>("/api/system/handoff");
+  }
+
+  setHandoffConfig(body: AutoHandoffConfigUpdateRequest): Promise<AutoHandoffConfigResponse> {
+    return this.request<AutoHandoffConfigResponse>("/api/system/handoff", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  }
+
+  cancelHandoff(sessionId: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/handoff/cancel`,
+      { method: "POST" },
+    );
+  }
+
+  proceedHandoff(sessionId: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/handoff/proceed`,
+      { method: "POST" },
+    );
   }
 
   getPermissionConfig(): Promise<AgentPermissionStatus> {

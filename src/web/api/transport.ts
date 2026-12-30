@@ -12,6 +12,8 @@ import type {
   ArtifactReviewRequest,
   ArtifactReworkDispatchRequest,
   ArtifactReworkDispatchResponse,
+  AutoHandoffConfigResponse,
+  AutoHandoffConfigUpdateRequest,
   BackgroundJobDetail,
   BackgroundJobListResponse,
   BackgroundJobLogsResponse,
@@ -284,6 +286,12 @@ export interface CodexTransport {
   /** 上下文压缩配置（原生 settings.json compaction）。 */
   getCompactionConfig(): Promise<CompactionConfigResponse>;
   setCompactionConfig(body: CompactionConfigUpdateRequest): Promise<CompactionConfigResponse>;
+
+  /** 阶段边界自动交接配置与会话操作。 */
+  getHandoffConfig(): Promise<AutoHandoffConfigResponse>;
+  setHandoffConfig(body: AutoHandoffConfigUpdateRequest): Promise<AutoHandoffConfigResponse>;
+  cancelHandoff(sessionId: string): Promise<{ ok: boolean }>;
+  proceedHandoff(sessionId: string): Promise<{ ok: boolean }>;
 
   /** 全局 Agent 分级权限模式。 */
   getPermissionConfig(): Promise<AgentPermissionStatus>;
