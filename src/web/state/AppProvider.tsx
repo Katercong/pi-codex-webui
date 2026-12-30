@@ -4,6 +4,11 @@ import { reuseUnchangedMessages } from "./messageReconcile";
 import { recall, remember } from "./tabMemory";
 import { resolveImageSrc } from "../components/chat/AgentImageCard";
 import { imageSources, extractLiveToolImages, extractLocalImageAssets } from "../components/chat/imagePaths";
+import {
+  reconcileRunStateFromWorkers,
+  reconcileSessionWorkerStatus,
+  shouldApplyMetricsSnapshot,
+} from "../components/chat/stageModel";
 import { parseUploadedFilesFromMessage } from "../components/composer/uploadedFiles";
 import {
   ORCHESTRATOR_MODEL_ID,
@@ -14,6 +19,7 @@ import {
   parseOrchestratorRuntimeState,
   parseSwarmSessionSnapshot,
   parseTaskPlanSnapshot,
+  sanitizeSecretText,
 } from "@shared/index";
 import type { WidgetPayload } from "@shared/index";
 import {
@@ -836,7 +842,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const runStateEpochRef = useRef(0);
+  const lastMetricsUpdatedAtMsRef = useRef(0);
+
   const setSessionRun = useCallback((sessionId: string, stage: RunStage, ensureStart = true) => {
+    runStateEpochRef.current += 1;
     const prevStage = runStageBySessionRef.current.get(sessionId);
     if (
       stage === prevStage &&
@@ -861,6 +871,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clearSessionRun = useCallback((sessionId: string) => {
+    runStateEpochRef.current += 1;
     runStageBySessionRef.current.delete(sessionId);
     runStartBySessionRef.current.delete(sessionId);
     stageStartBySessionRef.current.delete(sessionId);
@@ -974,7 +985,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const pushToast = useCallback((message: string, kind: ToastKind = "ok", undo?: () => void) => {
-    if (kind === "err") setRecentError(message.slice(0, 400));
+    if (kind === "err") setRecentError(sanitizeSecretText(message).slice(0, 400));
     const id = `toast-${++toastSeq}`;
     setToasts((prev) => {
       const next = [...prev, { id, message, kind, undo }];
@@ -992,6 +1003,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setTransport(instance);
 
     const disposeConnection = instance.onConnectionChange((state) => {
+      runStateEpochRef.current += 1;
       socketReady.current = state === "connected";
       setConnectionState(state);
       if (state !== "connected") setSubscribedId(null);
@@ -1309,6 +1321,153 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   /* ------------------------------ 实时事件订阅 ------------------------------ */
 
+  const settleStaleSessionRun = useCallback(
+    (sessionId: string, nextStatus: WorkerStatus | null, refreshHistory: boolean) => {
+      clearSessionRun(sessionId);
+      setSessions((prev) => {
+        let changed = false;
+        const next = prev.map((session) => {
+          if (session.id !== sessionId || session.workerStatus === nextStatus) return session;
+          changed = true;
+          return { ...session, workerStatus: nextStatus };
+        });
+        return changed ? next : prev;
+      });
+      if (activeSessionRef.current?.id === sessionId) {
+        setStreamingStatus(nextStatus);
+        if (nextStatus !== "waitingUi") {
+          setPendingUi([]);
+        }
+        const hasStreamingMsg = messagesRef.current.some(
+          (m) => m.role === "assistant" && m.isStreaming,
+        );
+        if (hasStreamingMsg) {
+          setMessagesState((ms) =>
+            ms.map((m) =>
+              m.role === "assistant" && m.isStreaming
+                ? { ...m, isStreaming: false, phase: "done" }
+                : m,
+            ),
+          );
+        }
+        if (refreshHistory) {
+          void refreshActiveHistory(sessionId);
+        }
+      }
+    },
+    [clearSessionRun, refreshActiveHistory, setMessagesState],
+  );
+
+  const reconcileWithMetrics = useCallback(
+    (
+      nextMetrics: SystemMetrics,
+      guard?: { requestEpoch: number; requestSessionId: string | null },
+    ): boolean => {
+      if (
+        !shouldApplyMetricsSnapshot({
+          updatedAt: nextMetrics.updatedAt,
+          lastUpdatedAtMs: lastMetricsUpdatedAtMsRef.current,
+          requestEpoch: guard?.requestEpoch,
+          currentEpoch: guard ? runStateEpochRef.current : undefined,
+          requestSessionId: guard?.requestSessionId,
+          currentSessionId: guard ? activeSessionIdRef.current : undefined,
+        })
+      ) {
+        return false;
+      }
+      const parsedAt = Date.parse(nextMetrics.updatedAt);
+      if (Number.isFinite(parsedAt) && parsedAt > lastMetricsUpdatedAtMsRef.current) {
+        lastMetricsUpdatedAtMsRef.current = parsedAt;
+      }
+
+      const activeId = activeSessionRef.current?.id ?? null;
+      const pendingBySession = new Set<string>();
+      for (const item of pending.current.values()) {
+        if (item.bubble.delivery === "pending") pendingBySession.add(item.sessionId);
+      }
+      const candidates = new Set<string>(runStageBySessionRef.current.keys());
+      if (activeId) candidates.add(activeId);
+
+      for (const sid of candidates) {
+        const isActive = sid === activeId;
+        const result = reconcileRunStateFromWorkers({
+          sessionId: sid,
+          workers: nextMetrics.workers,
+          currentStage: runStageBySessionRef.current.get(sid) ?? null,
+          streamingStatus: isActive ? streamingStatusRef.current : null,
+          hasStreamingAssistant:
+            isActive && messagesRef.current.some((m) => m.role === "assistant" && m.isStreaming),
+          hasPendingPrompt: pendingBySession.has(sid),
+        });
+        if (result.shouldSettle) {
+          settleStaleSessionRun(sid, result.nextStatus, isActive);
+        }
+      }
+
+      const workerMap = new Map(nextMetrics.workers.map((w) => [w.sessionId, w.status]));
+      if (activeId && workerMap.get(activeId) !== "waitingUi") {
+        setPendingUi((prev) => (prev.length > 0 ? [] : prev));
+      }
+
+      setSessions((prev) => {
+        let changed = false;
+        const next = prev.map((session) => {
+          const nextStatus = reconcileSessionWorkerStatus({
+            sessionId: session.id,
+            currentStatus: session.workerStatus,
+            liveStatus: workerMap.get(session.id),
+            currentStage: runStageBySessionRef.current.get(session.id) ?? null,
+            hasPendingPrompt: pendingBySession.has(session.id),
+          });
+          if (nextStatus === session.workerStatus) return session;
+          changed = true;
+          return { ...session, workerStatus: nextStatus };
+        });
+        return changed ? next : prev;
+      });
+      return true;
+    },
+    [settleStaleSessionRun],
+  );
+
+  useEffect(() => {
+    if (!transport) return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible") return;
+      if (connectionStateRef.current !== "connected") {
+        transport.reconnect();
+        return;
+      }
+      const sid = activeSessionIdRef.current;
+      if (!sid) return;
+      transport.subscribe(sid);
+      const hasPendingForActive = Array.from(pending.current.values()).some(
+        (item) => item.sessionId === sid && item.bubble.delivery === "pending",
+      );
+      const locallyActive =
+        runStageBySessionRef.current.has(sid) ||
+        streamingStatusRef.current === "running" ||
+        streamingStatusRef.current === "compacting" ||
+        streamingStatusRef.current === "starting" ||
+        streamingStatusRef.current === "waitingUi" ||
+        hasPendingForActive ||
+        messagesRef.current.some((m) => m.role === "assistant" && m.isStreaming);
+      if (locallyActive) {
+        const requestEpoch = runStateEpochRef.current;
+        void transport
+          .getSystemMetrics()
+          .then((nextMetrics) => {
+            if (reconcileWithMetrics(nextMetrics, { requestEpoch, requestSessionId: sid })) {
+              setMetrics(nextMetrics);
+            }
+          })
+          .catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [transport, reconcileWithMetrics]);
+
   useEffect(() => {
     if (!transport) return;
     // Combine adjacent deltas per frame, never across message/tool boundaries.
@@ -1354,10 +1513,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
     const unsubscribe = transport.onMessage((message: ServerWsMessage) => {
       if (pendingDelta && (message.type !== "rpcEvent" || message.event.type !== "message_update")) flush();
-      if (message.type === "subscribed" && message.sessionId === activeSessionId)
+      if (message.type === "subscribed" && message.sessionId === activeSessionId) {
         setSubscribedId(activeSessionId);
+        if (message.hasWorker === false) {
+          const hasPending = Array.from(pending.current.values()).some(
+            (item) => item.sessionId === message.sessionId && item.bubble.delivery === "pending",
+          );
+          const curStage = runStageBySessionRef.current.get(message.sessionId) ?? null;
+          const isColdStart = hasPending && (curStage === "connecting" || curStage === "starting");
+          const hasStreamingMsg = messagesRef.current.some(
+            (m) => m.role === "assistant" && m.isStreaming,
+          );
+          const locallyActive =
+            Boolean(curStage) ||
+            streamingStatusRef.current === "running" ||
+            streamingStatusRef.current === "compacting" ||
+            streamingStatusRef.current === "starting" ||
+            streamingStatusRef.current === "waitingUi" ||
+            hasStreamingMsg;
+          if (!isColdStart) {
+            setPendingUi((prev) => (prev.length > 0 ? [] : prev));
+            if (locallyActive) {
+              settleStaleSessionRun(message.sessionId, null, false);
+            }
+          }
+        }
+      }
       if (message.type === "systemMetrics") {
-        setMetrics(message.metrics);
+        if (reconcileWithMetrics(message.metrics)) {
+          setMetrics(message.metrics);
+        }
         return;
       }
       if (message.type === "swarmUpdated") {
@@ -1554,6 +1739,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (message.type === "workerStateChanged") {
+        runStateEpochRef.current += 1;
         setSessions((prev) =>
           prev.map((session) =>
             session.id === message.sessionId
@@ -1585,6 +1771,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
           !startingPrompt
         ) {
           clearSessionRun(message.sessionId);
+          if (message.sessionId === activeSessionId) {
+            if (message.status === null || message.status === "error") {
+              setPendingUi((prev) => (prev.length > 0 ? [] : prev));
+            }
+            const hasStreamingMsg = messagesRef.current.some(
+              (m) => m.role === "assistant" && m.isStreaming,
+            );
+            if (hasStreamingMsg) {
+              setMessagesState((ms) =>
+                ms.map((m) =>
+                  m.role === "assistant" && m.isStreaming
+                    ? { ...m, isStreaming: false, phase: "done" }
+                    : m,
+                ),
+              );
+              void refreshActiveHistory(message.sessionId);
+            }
+          }
         }
         if (message.sessionId === activeSessionId) {
           if (!startingPrompt) setStreamingStatus(message.status);
@@ -1856,6 +2060,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       if (message.type === "rpcEvent") {
         if (message.sessionId !== activeSessionId) return;
+        runStateEpochRef.current += 1;
         const event = message.event as Record<string, unknown>;
         if (event.type === "entry_appended") {
           const entry = event.entry as { type?: unknown; customType?: unknown; data?: { provider?: unknown; modelId?: unknown; state?: unknown } } | undefined;
@@ -1904,7 +2109,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             errorMessage: typeof event.errorMessage === "string" ? event.errorMessage : "",
             startedAt: new Date().toISOString(),
           };
-          if (notice.errorMessage) setRecentError(notice.errorMessage.slice(0, 400));
+          if (notice.errorMessage) setRecentError(sanitizeSecretText(notice.errorMessage).slice(0, 400));
           setSessionRetry(message.sessionId, notice);
           setSessionRun(message.sessionId, "retrying", true);
           setStreamingStatus("running");
@@ -1915,7 +2120,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (event.success === true) {
             setSessionRun(message.sessionId, "waiting", true);
           } else if (typeof event.finalError === "string" && event.finalError) {
-            setRecentError(event.finalError.slice(0, 400));
+            setRecentError(sanitizeSecretText(event.finalError).slice(0, 400));
           }
           return;
         }
@@ -2472,7 +2677,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cancelAnimationFrame(frame);
       unsubscribe();
     };
-  }, [transport, activeSessionId, pushToast, setSessionRun, clearSessionRun]);
+  }, [
+    transport,
+    activeSessionId,
+    pushToast,
+    setSessionRun,
+    clearSessionRun,
+    settleStaleSessionRun,
+    reconcileWithMetrics,
+    refreshActiveHistory,
+  ]);
 
   /* ------------------------------ 会话操作 ------------------------------ */
 

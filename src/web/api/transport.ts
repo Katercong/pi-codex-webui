@@ -243,7 +243,7 @@ export interface CodexTransport {
   applyExtensionUpdates(body: ExtensionUpdateApplyRequest): Promise<ExtensionUpdateApplyResponse>;
 
   /** 用户反馈列表、提交与删除。 */
-  listFeedback(limit?: number): Promise<FeedbackListResponse>;
+  listFeedback(limit?: number, offset?: number): Promise<FeedbackListResponse>;
   createFeedback(body: FeedbackCreateRequest): Promise<FeedbackEntry>;
   deleteFeedback(id: string): Promise<{ deleted: boolean; id: string }>;
 

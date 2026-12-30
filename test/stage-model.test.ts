@@ -9,6 +9,9 @@ import {
   describeProcessHeaderStatus,
   formatRetryReason,
   hasTurnInlineLiveIndicator,
+  reconcileRunStateFromWorkers,
+  reconcileSessionWorkerStatus,
+  shouldApplyMetricsSnapshot,
   shouldShowLiveActivityBar,
   summarizeTurnProcess,
 } from "../src/web/components/chat/stageModel.js";
@@ -771,5 +774,199 @@ describe("stageModel", () => {
       assert.equal(cls.target, expected);
       assert.equal(cls.shortTarget, expected);
     }
+  });
+
+  it("reconciles stale running state against backend worker list while protecting cold start", () => {
+    // Missing worker after OOM restart settles stale running state and timer
+    assert.deepEqual(
+      reconcileRunStateFromWorkers({
+        sessionId: "s1",
+        workers: [],
+        currentStage: "tools",
+        streamingStatus: "running",
+        hasStreamingAssistant: true,
+        hasPendingPrompt: false,
+      }),
+      { shouldSettle: true, nextStatus: null },
+    );
+
+    // Backend idle/error settles stale frontend running state
+    for (const status of ["idle", "error"] as const) {
+      assert.deepEqual(
+        reconcileRunStateFromWorkers({
+          sessionId: "s1",
+          workers: [{ sessionId: "s1", status }],
+          currentStage: "waiting",
+          streamingStatus: "running",
+          hasStreamingAssistant: false,
+          hasPendingPrompt: false,
+        }),
+        { shouldSettle: true, nextStatus: status },
+      );
+    }
+
+    // Active backend states never get cleared
+    for (const status of ["running", "compacting", "starting", "waitingUi"] as const) {
+      assert.deepEqual(
+        reconcileRunStateFromWorkers({
+          sessionId: "s1",
+          workers: [{ sessionId: "s1", status }],
+          currentStage: "tools",
+          streamingStatus: "running",
+          hasStreamingAssistant: true,
+          hasPendingPrompt: false,
+        }),
+        { shouldSettle: false, nextStatus: status },
+      );
+    }
+
+    // Cold-start connecting/starting with a pending prompt stays protected
+    assert.deepEqual(
+      reconcileRunStateFromWorkers({
+        sessionId: "s1",
+        workers: [],
+        currentStage: "connecting",
+        streamingStatus: null,
+        hasStreamingAssistant: false,
+        hasPendingPrompt: true,
+      }),
+      { shouldSettle: false, nextStatus: null },
+    );
+
+    // P2-6: Stale waitingUi on frontend settles when worker disappears or goes idle
+    assert.deepEqual(
+      reconcileRunStateFromWorkers({
+        sessionId: "s1",
+        workers: [],
+        currentStage: null,
+        streamingStatus: "waitingUi",
+        hasStreamingAssistant: false,
+        hasPendingPrompt: false,
+      }),
+      { shouldSettle: true, nextStatus: null },
+    );
+    assert.deepEqual(
+      reconcileRunStateFromWorkers({
+        sessionId: "s1",
+        workers: [{ sessionId: "s1", status: "idle" }],
+        currentStage: null,
+        streamingStatus: "waitingUi",
+        hasStreamingAssistant: false,
+        hasPendingPrompt: false,
+      }),
+      { shouldSettle: true, nextStatus: "idle" },
+    );
+
+    // P2-6: Background session workerStatus reconciles running -> idle, waitingUi -> null, and protects cold start
+    const workerMap = new Map<string, "starting" | "idle" | "running" | "compacting" | "waitingUi" | "error">([
+      ["bg-idle", "idle"],
+      ["bg-active", "running"],
+      ["bg-wait", "waitingUi"],
+    ]);
+    assert.equal(
+      reconcileSessionWorkerStatus({
+        sessionId: "bg-idle",
+        currentStatus: "running",
+        liveStatus: workerMap.get("bg-idle"),
+        currentStage: null,
+        hasPendingPrompt: false,
+      }),
+      "idle",
+    );
+    assert.equal(
+      reconcileSessionWorkerStatus({
+        sessionId: "bg-gone-wait",
+        currentStatus: "waitingUi",
+        liveStatus: workerMap.get("bg-gone-wait"),
+        currentStage: null,
+        hasPendingPrompt: false,
+      }),
+      null,
+    );
+    assert.equal(
+      reconcileSessionWorkerStatus({
+        sessionId: "bg-cold",
+        currentStatus: "starting",
+        liveStatus: undefined,
+        currentStage: "starting",
+        hasPendingPrompt: true,
+      }),
+      "starting",
+    );
+    assert.equal(
+      reconcileSessionWorkerStatus({
+        sessionId: "bg-wait",
+        currentStatus: "running",
+        liveStatus: workerMap.get("bg-wait"),
+        currentStage: null,
+        hasPendingPrompt: false,
+      }),
+      "waitingUi",
+    );
+
+    // P1-3: Late HTTP visibilitychange metrics or older WS timestamps must be ignored
+    assert.equal(
+      shouldApplyMetricsSnapshot({
+        updatedAt: "2026-12-30T10:00:05.000Z",
+        lastUpdatedAtMs: Date.parse("2026-12-30T10:00:04.000Z"),
+        requestEpoch: 3,
+        currentEpoch: 3,
+        requestSessionId: "s1",
+        currentSessionId: "s1",
+      }),
+      true,
+    );
+    // Epoch advanced because new turn started on WS before HTTP returned -> reject
+    assert.equal(
+      shouldApplyMetricsSnapshot({
+        updatedAt: "2026-12-30T10:00:06.000Z",
+        lastUpdatedAtMs: Date.parse("2026-12-30T10:00:04.000Z"),
+        requestEpoch: 3,
+        currentEpoch: 4,
+        requestSessionId: "s1",
+        currentSessionId: "s1",
+      }),
+      false,
+    );
+    // Session switched mid-flight -> reject
+    assert.equal(
+      shouldApplyMetricsSnapshot({
+        updatedAt: "2026-12-30T10:00:06.000Z",
+        lastUpdatedAtMs: Date.parse("2026-12-30T10:00:04.000Z"),
+        requestEpoch: 3,
+        currentEpoch: 3,
+        requestSessionId: "s1",
+        currentSessionId: "s2",
+      }),
+      false,
+    );
+    // Older metrics timestamp arrives out of order -> reject
+    assert.equal(
+      shouldApplyMetricsSnapshot({
+        updatedAt: "2026-12-30T10:00:03.000Z",
+        lastUpdatedAtMs: Date.parse("2026-12-30T10:00:04.000Z"),
+      }),
+      false,
+    );
+    // Same-millisecond guarded HTTP metrics after WS already processed that ms -> reject
+    assert.equal(
+      shouldApplyMetricsSnapshot({
+        updatedAt: "2026-12-30T10:00:04.000Z",
+        lastUpdatedAtMs: Date.parse("2026-12-30T10:00:04.000Z"),
+        requestEpoch: 3,
+        currentEpoch: 3,
+      }),
+      false,
+    );
+    // Missing/unparseable updatedAt on a guarded HTTP metrics response -> reject when a newer watermark exists
+    assert.equal(
+      shouldApplyMetricsSnapshot({
+        updatedAt: "",
+        lastUpdatedAtMs: Date.parse("2026-12-30T10:00:04.000Z"),
+        requestEpoch: 3,
+        currentEpoch: 3,
+      }),
+      false,
+    );
   });
 });

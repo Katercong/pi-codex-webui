@@ -10,7 +10,9 @@ import {
   formatImageBudgetStatus,
   imageHash,
   ImagePayloadRecoveryState,
+  ImageReadLoopGuard,
   inspectProviderPayload,
+  MAX_SAME_TURN_IMAGE_READS,
   isExternalImageRef,
   isPayloadFailureErrorMessage,
   isPayloadFailureStatus,
@@ -416,7 +418,7 @@ describe("Lazy history images & HTTP image-budget endpoints", () => {
   });
 });
 
-it("supersedes two tool batches in T01 while retaining user references", async () => {
+it("keeps distinct tool images across same-turn steps up to cap, deduplicates repeats, and avoids re-read prompts", async () => {
   const messages = [
     { role: "user", content: [fakeImage("reference", 100)] },
     ...[4, 2, 4].flatMap((length, step) => {
@@ -430,14 +432,290 @@ it("supersedes two tool batches in T01 while retaining user references", async (
     }),
   ];
   const result = await applyImageBudget(messages, { budgetMb: 4 });
-  assert.equal(result.stats.ephemeralOmitted, 6);
-  assert.equal(result.stats.keptImages, 5);
+  assert.equal(result.stats.ephemeralOmitted, 0);
+  assert.equal(result.stats.keptImages, 8); // 1 user reference + 7 newest tool images
+  assert.equal(result.stats.omittedImages, 3);
   assert.equal(result.messages[0], messages[0]);
+
+  const keptIds = new Set(["1_0", "1_1", "2_0", "2_1", "2_2", "2_3", "0_3"]);
   for (const msg of result.messages) {
     if (!("toolCallId" in msg)) continue;
-    if (msg.toolCallId.startsWith("2_")) assert.equal(msg.content[0].type, "image");
-    else assert.ok(JSON.stringify(msg.content).includes(msg.toolCallId + ".png"));
+    const block = msg.content[0] as { type: string; text?: string };
+    if (keptIds.has(msg.toolCallId)) {
+      assert.equal(block.type, "image", `expected kept image for ${msg.toolCallId}`);
+    } else {
+      assert.equal(block.type, "text", `expected placeholder for ${msg.toolCallId}`);
+      assert.ok(block.text?.includes(msg.toolCallId + ".png"));
+      assert.equal(block.text?.includes("请重新 read"), false);
+      assert.equal(block.text?.includes("请重新读取"), false);
+      assert.match(block.text ?? "", /请勿重复 read/);
+    }
   }
+
+  // Same-turn duplicate path or hash immediately drops the older copy and retains the newest copy
+  const dupMessages = [
+    { role: "user", content: [{ type: "text", text: "compare" }] },
+    { role: "assistant", content: [{ type: "toolCall", id: "d1", arguments: { path: "shot/a.png" } }] },
+    { role: "toolResult", toolCallId: "d1", content: [fakeImage("dup-a", 120)] },
+    { role: "assistant", content: [{ type: "toolCall", id: "d2", arguments: { path: "shot/b.png" } }] },
+    { role: "toolResult", toolCallId: "d2", content: [fakeImage("unique-b", 120)] },
+    { role: "assistant", content: [{ type: "toolCall", id: "d3", arguments: { path: "shot/a.png" } }] },
+    { role: "toolResult", toolCallId: "d3", content: [fakeImage("dup-a-v2", 120)] },
+  ];
+  const dupRes = await applyImageBudget(dupMessages, { budgetMb: 4 });
+  assert.equal(dupRes.stats.ephemeralOmitted, 1);
+  assert.equal(dupRes.stats.keptImages, 2);
+  const d1Block = (dupRes.messages[2]!.content as Array<{ type: string; text?: string }>)[0]!;
+  assert.equal(d1Block.type, "text");
+  assert.match(d1Block.text ?? "", /重复读取的旧图副本已省略/);
+  assert.equal(d1Block.text?.includes("请重新 read"), false);
+  assert.equal((dupRes.messages[4]!.content as Array<{ type: string }>)[0]!.type, "image");
+  assert.equal((dupRes.messages[6]!.content as Array<{ type: string }>)[0]!.type, "image");
+
+  // P2-5a: Two distinct images inside ONE toolResult must both be kept even though they share sourcePath
+  const multiImgOneTool = [
+    { role: "user", content: [{ type: "text", text: "inspect both" }] },
+    { role: "assistant", content: [{ type: "toolCall", id: "m1", arguments: { path: "sheet/page.png" } }] },
+    { role: "toolResult", toolCallId: "m1", content: [fakeImage("img-left", 120), fakeImage("img-right", 120)] },
+  ];
+  const multiRes = await applyImageBudget(multiImgOneTool, { budgetMb: 4 });
+  assert.equal(multiRes.stats.keptImages, 2);
+  assert.equal(multiRes.stats.omittedImages, 0);
+
+  // P2-5b: a.png(V1) -> a.png(V2) -> b.png(V2) must omit stale a.png(V1) as well
+  const stalePathChain = [
+    { role: "user", content: [{ type: "text", text: "check updated" }] },
+    { role: "assistant", content: [{ type: "toolCall", id: "s1", arguments: { path: "a.png" } }] },
+    { role: "toolResult", toolCallId: "s1", content: [fakeImage("version-1", 120)] },
+    { role: "assistant", content: [{ type: "toolCall", id: "s2", arguments: { path: "a.png" } }] },
+    { role: "toolResult", toolCallId: "s2", content: [fakeImage("version-2", 120)] },
+    { role: "assistant", content: [{ type: "toolCall", id: "s3", arguments: { path: "b.png" } }] },
+    { role: "toolResult", toolCallId: "s3", content: [fakeImage("version-2", 120)] },
+  ];
+  const staleChainRes = await applyImageBudget(stalePathChain, { budgetMb: 4 });
+  assert.equal(staleChainRes.stats.keptImages, 1);
+  assert.equal((staleChainRes.messages[2]!.content as Array<{ type: string }>)[0]!.type, "text");
+  assert.equal((staleChainRes.messages[4]!.content as Array<{ type: string }>)[0]!.type, "text");
+  assert.equal((staleChainRes.messages[6]!.content as Array<{ type: string }>)[0]!.type, "image");
+
+  // P2-5c: If the newer duplicate is later evicted by cap, the older duplicate's placeholder must NOT claim latest is kept
+  const dupThenCap = [
+    { role: "user", content: [{ type: "text", text: "cap 1" }] },
+    { role: "assistant", content: [{ type: "toolCall", id: "c1", arguments: { path: "a.png" } }] },
+    { role: "toolResult", toolCallId: "c1", content: [fakeImage("dup-a", 120)] },
+    { role: "assistant", content: [{ type: "toolCall", id: "c2", arguments: { path: "a.png" } }] },
+    { role: "toolResult", toolCallId: "c2", content: [fakeImage("dup-a", 120)] },
+    { role: "assistant", content: [{ type: "toolCall", id: "c3", arguments: { path: "b.png" } }] },
+    { role: "toolResult", toolCallId: "c3", content: [fakeImage("unique-b", 120)] },
+  ];
+  const capRes = await applyImageBudget(dupThenCap, { budgetMb: 4, maxKeptImages: 1 });
+  assert.equal(capRes.stats.keptImages, 1);
+  const c1Block = (capRes.messages[2]!.content as Array<{ type: string; text?: string }>)[0]!;
+  assert.equal(c1Block.type, "text");
+  assert.equal(c1Block.text?.includes("最新版本已保留"), false);
+
+  // Pi-3: Normalized path dedup treats ./shot/a.png and shot/a.png as the same path
+  const relNormMessages = [
+    { role: "user", content: [{ type: "text", text: "norm" }] },
+    { role: "assistant", content: [{ type: "toolCall", id: "n1", arguments: { path: "./shot/a.png" } }] },
+    { role: "toolResult", toolCallId: "n1", content: [fakeImage("rel-v1", 120)] },
+    { role: "assistant", content: [{ type: "toolCall", id: "n2", arguments: { path: "shot/a.png" } }] },
+    { role: "toolResult", toolCallId: "n2", content: [fakeImage("rel-v2", 120)] },
+  ];
+  const relNormRes = await applyImageBudget(relNormMessages, { budgetMb: 4 });
+  assert.equal(relNormRes.stats.keptImages, 1);
+  assert.equal((relNormRes.messages[2]!.content as Array<{ type: string }>)[0]!.type, "text");
+  assert.equal((relNormRes.messages[4]!.content as Array<{ type: string }>)[0]!.type, "image");
+
+  // Pi-2: compressedCount only counts surviving compressed images, not omitted ones
+  const compCapRes = await applyImageBudget(
+    [{ role: "user", content: [fakeImage("big-1", 400_000), fakeImage("big-2", 400_000)] }],
+    {
+      budgetMb: 4,
+      maxKeptImages: 1,
+      compressImage: async (b64, mimeType) => ({ data: b64.slice(0, 120_000), mimeType }),
+    },
+  );
+  assert.equal(compCapRes.stats.keptImages, 1);
+  assert.equal(compCapRes.stats.compressedCount, 1);
+});
+
+it("guards against repeated same-turn image reads, resets on file change or new turn, and strips duplicate tool results", async () => {
+  const stamps = new Map<string, string>([
+    ["/ws/img1.png", "100:50"],
+    ["/ws/link1.png", "200:50"],
+    ["/ws/link2.png", "300:50"],
+    ["/ws/note.txt", "400:10"],
+  ]);
+  const guard = new ImageReadLoopGuard({
+    maxReads: MAX_SAME_TURN_IMAGE_READS,
+    statPath: (p) => stamps.get(p) ?? null,
+    homedir: () => "/home/tester",
+  });
+  const imgBlock = fakeImage("same-bytes", 200);
+
+  // Text files are never blocked even if read many times
+  for (let i = 0; i < 5; i++) {
+    assert.equal(guard.checkBeforeRead("read", { path: "note.txt" }, "/ws"), undefined);
+    assert.equal(
+      guard.inspectToolResult("read", { path: "note.txt" }, [{ type: "text", text: "hello" }], "/ws").replaced,
+      false,
+    );
+  }
+
+  // First two reads of unchanged image succeed
+  assert.equal(guard.checkBeforeRead("read", { path: "img1.png" }, "/ws"), undefined);
+  assert.equal(guard.inspectToolResult("read", { path: "img1.png" }, [imgBlock], "/ws").replaced, false);
+  assert.equal(guard.checkBeforeRead("read", { path: "img1.png" }, "/ws"), undefined);
+  assert.equal(guard.inspectToolResult("read", { path: "img1.png" }, [imgBlock], "/ws").replaced, false);
+
+  // Third read of unchanged image is blocked at tool_call and stripped if tool_result fires anyway
+  const blocked = guard.checkBeforeRead("read", { path: "img1.png" }, "/ws");
+  assert.equal(blocked?.block, true);
+  assert.match(blocked?.reason ?? "", /防循环熔断/);
+  const stripped = guard.inspectToolResult("read", { path: "img1.png" }, [imgBlock], "/ws");
+  assert.equal(stripped.replaced, true);
+  assert.equal(stripped.content?.[0]?.type, "text");
+  assert.match(String(stripped.content?.[0]?.text ?? ""), /重复读图熔断/);
+
+  // Different path/symlink reading same image hash past limit is also stripped at tool_result
+  const hashRes = guard.inspectToolResult("read", { path: "link1.png" }, [imgBlock], "/ws");
+  assert.equal(hashRes.replaced, true);
+  assert.equal(hashRes.content?.[0]?.type, "text");
+
+  // File change on disk allows reading again
+  stamps.set("/ws/img1.png", "999:60");
+  assert.equal(guard.checkBeforeRead("read", { path: "img1.png" }, "/ws"), undefined);
+  const newImgBlock = fakeImage("updated-bytes", 200);
+  assert.equal(guard.inspectToolResult("read", { path: "img1.png" }, [newImgBlock], "/ws").replaced, false);
+
+  // Resetting turn clears counters so same image can be read again on next user turn
+  guard.syncTurnSignature("0:0:aaa");
+  guard.syncTurnSignature("0:1:bbb");
+  assert.equal(guard.checkBeforeRead("read", { path: "img1.png" }, "/ws"), undefined);
+
+  // Extension integration registers before_agent_start, tool_call, tool_result, and context (context last)
+  const dir = await makeTempDir("pi-img-loop-ext-");
+  const prevDir = process.env.PI_WEBUI_AGENT_DIR;
+  process.env.PI_WEBUI_AGENT_DIR = dir;
+  try {
+    const handlers = new Map<string, (event: any, ctx?: any) => any>();
+    const registeredOrder: string[] = [];
+    registerWebUiImageBudget({
+      on: (name: string, handler: (event: any, ctx?: any) => any) => {
+        registeredOrder.push(name);
+        handlers.set(name, handler);
+      },
+    } as Parameters<typeof registerWebUiImageBudget>[0]);
+    assert.equal(registeredOrder.at(-1), "context");
+
+    const ctx = { cwd: dir, ui: { setStatus: () => {} } };
+    const toolCall = handlers.get("tool_call")!;
+    const toolResult = handlers.get("tool_result")!;
+    const beforeAgentStart = handlers.get("before_agent_start")!;
+    const context = handlers.get("context")!;
+    const extImg = fakeImage("ext-dup", 120);
+    await fs.writeFile(path.join(dir, "shot.png"), Buffer.from(extImg.data, "base64"));
+
+    await context({ messages: [{ role: "user", content: "turn 0" }] }, ctx);
+    assert.equal(toolCall({ toolName: "read", input: { path: "shot.png" } }, ctx), undefined);
+    assert.equal(toolResult({ toolName: "read", input: { path: "shot.png" }, content: [extImg] }, ctx), undefined);
+    assert.equal(toolCall({ toolName: "read", input: { path: "shot.png" } }, ctx), undefined);
+    assert.equal(toolResult({ toolName: "read", input: { path: "shot.png" }, content: [extImg] }, ctx), undefined);
+    assert.equal(toolCall({ toolName: "read", input: { path: "shot.png" } }, ctx)?.block, true);
+
+    beforeAgentStart({});
+    assert.equal(toolCall({ toolName: "read", input: { path: "shot.png" } }, ctx), undefined);
+
+    // P2-4: Same-turn compaction must NOT reset the loop guard counter
+    await context({
+      messages: [
+        { role: "user", content: "earlier turn" },
+        { role: "user", content: "active turn" },
+      ],
+    }, ctx);
+    assert.equal(toolCall({ toolName: "read", toolCallId: "t1", input: { path: "shot.png" } }, ctx), undefined);
+    assert.equal(toolResult({ toolName: "read", toolCallId: "t1", input: { path: "shot.png" }, content: [extImg] }, ctx), undefined);
+    assert.equal(toolCall({ toolName: "read", toolCallId: "t2", input: { path: "shot.png" } }, ctx), undefined);
+    assert.equal(toolResult({ toolName: "read", toolCallId: "t2", input: { path: "shot.png" }, content: [extImg] }, ctx), undefined);
+    // Simulate mid-turn compaction replacing earlier turn with compactionSummary
+    await context({
+      messages: [
+        { role: "compactionSummary", summary: "compacted earlier turn" },
+        { role: "user", content: "active turn" },
+      ],
+    }, ctx);
+    assert.equal(toolCall({ toolName: "read", toolCallId: "t3", input: { path: "shot.png" } }, ctx)?.block, true);
+  } finally {
+    if (prevDir === undefined) delete process.env.PI_WEBUI_AGENT_DIR;
+    else process.env.PI_WEBUI_AGENT_DIR = prevDir;
+  }
+});
+
+it("handles parallel read batches, symlink/file:// canonical paths, null stamps, and mid-read mutations", () => {
+  const imgV1 = fakeImage("v1-bytes", 150);
+  const imgV2 = fakeImage("v2-bytes", 150);
+
+  // P2-1: Parallel batch after path is known as image blocks calls beyond maxReads at tool_call
+  const stamps1 = new Map<string, string>([["/ws/p.png", "10:10"]]);
+  const g1 = new ImageReadLoopGuard({ maxReads: 2, statPath: (p) => stamps1.get(p) ?? null });
+  // Seed knowledge that /ws/p.png is an image (1 read completed)
+  assert.equal(g1.checkBeforeRead("read", { path: "p.png" }, "/ws", "c0"), undefined);
+  assert.equal(g1.inspectToolResult("read", { path: "p.png" }, [imgV1], "/ws", false, "c0").replaced, false);
+  // Now 2 parallel tool_call hooks fire before any tool_result returns
+  assert.equal(g1.checkBeforeRead("read", { path: "p.png" }, "/ws", "c1"), undefined); // 1 done + 1 in-flight = 2 allowed
+  assert.equal(g1.checkBeforeRead("read", { path: "p.png" }, "/ws", "c2")?.block, true); // would be 3rd
+  // Error result releases in-flight reservation
+  g1.inspectToolResult("read", { path: "p.png" }, [{ type: "text", text: "err" }], "/ws", true, "c1");
+  assert.equal(g1.checkBeforeRead("read", { path: "p.png" }, "/ws", "c3"), undefined);
+
+  // P2-2: Symlink canonicalization, file:// URL, and null-stamp non-blocking
+  const stamps2 = new Map<string, string>([["/real/img.png", "50:50"]]);
+  const g2 = new ImageReadLoopGuard({
+    maxReads: 2,
+    statPath: (p) => stamps2.get(p) ?? null,
+    canonicalizePath: (p) => (p === "/ws/alias.png" ? "/real/img.png" : p),
+  });
+  assert.equal(g2.checkBeforeRead("read", { path: "/real/img.png" }, "/ws", "s1"), undefined);
+  assert.equal(g2.inspectToolResult("read", { path: "/real/img.png" }, [imgV1], "/ws", false, "s1").replaced, false);
+  assert.equal(g2.checkBeforeRead("read", { path: "file:///real/img.png" }, "/ws", "s2"), undefined);
+  assert.equal(g2.inspectToolResult("read", { path: "file:///real/img.png" }, [imgV1], "/ws", false, "s2").replaced, false);
+  // Third read via symlink alias is blocked at tool_call
+  assert.equal(g2.checkBeforeRead("read", { path: "alias.png" }, "/ws", "s3")?.block, true);
+
+  // Null stamp (unverifiable file stat) must NOT permanently hard-block after file appears with valid stamp
+  const stamps3 = new Map<string, string>();
+  const g3 = new ImageReadLoopGuard({ maxReads: 2, statPath: (p) => stamps3.get(p) ?? null });
+  g3.inspectToolResult("read", { path: "ephemeral.png" }, [imgV1], "/ws", false, "n1");
+  g3.inspectToolResult("read", { path: "ephemeral.png" }, [imgV2], "/ws", false, "n2");
+  stamps3.set("/ws/ephemeral.png", "2:2");
+  assert.equal(g3.checkBeforeRead("read", { path: "ephemeral.png" }, "/ws", "n3"), undefined);
+
+  // P2-3: Mid-read file mutation must not charge stale V1 result against V2 stamp
+  const stamps4 = new Map<string, string>([["/ws/live.png", "1:100"]]);
+  const g4 = new ImageReadLoopGuard({ maxReads: 2, statPath: (p) => stamps4.get(p) ?? null });
+  assert.equal(g4.checkBeforeRead("read", { path: "live.png" }, "/ws", "m1"), undefined);
+  assert.equal(g4.inspectToolResult("read", { path: "live.png" }, [imgV1], "/ws", false, "m1").replaced, false);
+  // Second read starts while file is V1, file mutates to V2 before tool_result finishes
+  assert.equal(g4.checkBeforeRead("read", { path: "live.png" }, "/ws", "m2"), undefined);
+  stamps4.set("/ws/live.png", "2:200");
+  assert.equal(g4.inspectToolResult("read", { path: "live.png" }, [imgV1], "/ws", false, "m2").replaced, false);
+  // Reading V2 twice should still be allowed (stale V1 result did not consume V2's budget)
+  assert.equal(g4.checkBeforeRead("read", { path: "live.png" }, "/ws", "m3"), undefined);
+  assert.equal(g4.inspectToolResult("read", { path: "live.png" }, [imgV2], "/ws", false, "m3").replaced, false);
+  assert.equal(g4.checkBeforeRead("read", { path: "live.png" }, "/ws", "m4"), undefined);
+  assert.equal(g4.inspectToolResult("read", { path: "live.png" }, [imgV2], "/ws", false, "m4").replaced, false);
+  assert.equal(g4.checkBeforeRead("read", { path: "live.png" }, "/ws", "m5")?.block, true);
+
+  // Pi-1: Orphaned inFlight toolCallId cleared on next context step so it doesn't leak and block prematurely
+  const g5 = new ImageReadLoopGuard({ maxReads: 2, statPath: () => "10:10" });
+  assert.equal(g5.checkBeforeRead("read", { path: "leak.png" }, "/ws", "l1"), undefined);
+  assert.equal(g5.inspectToolResult("read", { path: "leak.png" }, [imgV1], "/ws", false, "l1").replaced, false);
+  // Start l2 that never produces tool_result (e.g. cancelled by another hook)
+  assert.equal(g5.checkBeforeRead("read", { path: "leak.png" }, "/ws", "l2"), undefined);
+  // Next context step starts (same turn signature) -> clears stale in-flight reservation
+  g5.syncTurnSignature("same-turn");
+  assert.equal(g5.checkBeforeRead("read", { path: "leak.png" }, "/ws", "l3"), undefined);
 });
 
 it("separates adaptive and overflow cache profiles before enforcing the count cap", async () => {

@@ -117,17 +117,64 @@ try {
       await btn("关闭").click();
       await page.waitForTimeout(200);
 
-      // 7. v0.10.0 / v0.13.1: Feedback modal lives inside SystemCapsule popover -> submit -> saved tab -> delete
+      // 7. v0.10.0 / v0.13.1: Feedback modal lives inside SystemCapsule popover -> submit -> redacted -> delete -> pagination & long GitHub URL guard
       if (width === 390 && (await btn("展开侧栏").isVisible())) await btn("展开侧栏").click();
       await page.locator(".vps-capsule").click();
       await page.getByRole("button", { name: "反馈", exact: true }).click();
       await page.getByRole("dialog", { name: "反馈与问题上报" }).waitFor();
       await page.locator("#feedback-title").fill("状态栏优化反馈");
-      await page.locator("#feedback-desc").fill("测试反馈保存与删除流程");
+      await page.locator("#feedback-desc").fill("测试反馈保存与删除流程 client_secret=browser_secret_999");
       await btn("保存反馈").click();
       await page.getByText("状态栏优化反馈", { exact: true }).waitFor();
+      const savedText = await page.getByRole("dialog", { name: "反馈与问题上报" }).innerText();
+      assert.equal(savedText.includes("browser_secret_999"), false);
+      assert.equal(savedText.includes("[已脱敏]"), true);
       await page.getByRole("button", { name: "删除", exact: true }).first().click();
       await page.getByText("暂无已保存反馈", { exact: true }).waitFor();
+
+      // Long Chinese description triggers GitHub URL truncation guard (<= 7500 chars)
+      await page.getByRole("tab", { name: "提交反馈", exact: true }).click();
+      await page.evaluate(() => {
+        window.__capturedGithubUrls = [];
+        window.open = (u) => {
+          window.__capturedGithubUrls.push(String(u));
+          return null;
+        };
+      });
+      await page.locator("#feedback-title").fill("超长描述测试");
+      await page
+        .locator("#feedback-desc")
+        .fill("token=gh_url_secret_start " + "中".repeat(1500) + " token=gh_url_secret_end");
+      await btn("前往 GitHub 提交").click();
+      await page.waitForFunction(() => window.__capturedGithubUrls.length === 1);
+      const capturedUrl = await page.evaluate(() => window.__capturedGithubUrls[0]);
+      assert.equal(capturedUrl.length <= 7500, true, `GitHub URL too long: ${capturedUrl.length}`);
+      const decodedBody = new URL(capturedUrl).searchParams.get("body") ?? "";
+      assert.equal(decodedBody.includes("gh_url_secret_start"), false);
+      assert.equal(decodedBody.includes("gh_url_secret_end"), false);
+      assert.equal(decodedBody.includes("token=[已脱敏]"), true);
+      assert.equal(decodedBody.includes("正文较长已截断"), true);
+      await btn("关闭").click();
+
+      // Seed 52 entries to verify pagination ("加载更多") and accurate delete count
+      for (let i = 1; i <= 52; i++) {
+        const res = await fetch(`${server.url}/api/feedback`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ category: "other", title: `分页反馈-${i}`, description: `内容-${i}` }),
+        });
+        assert.equal(res.status, 201);
+      }
+      if (width === 390 && (await btn("展开侧栏").isVisible())) await btn("展开侧栏").click();
+      await page.locator(".vps-capsule").click();
+      await page.getByRole("button", { name: "反馈", exact: true }).click();
+      await page.getByRole("dialog", { name: "反馈与问题上报" }).waitFor();
+      await page.getByRole("tab", { name: "已保存反馈 (52)", exact: true }).click();
+      await page.getByText("分页反馈-52", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "加载更多（剩余 2 条）", exact: true }).click();
+      await page.getByText("分页反馈-1", { exact: true }).waitFor();
+      await page.getByRole("button", { name: "删除", exact: true }).first().click();
+      await page.getByRole("tab", { name: "已保存反馈 (51)", exact: true }).waitFor();
       await btn("关闭").click();
 
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);

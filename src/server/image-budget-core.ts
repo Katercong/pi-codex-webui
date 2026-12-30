@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { homedir as osHomedir } from "node:os";
+import { isAbsolute, join, normalize, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { ServerApiError } from "./path-guard.js";
 
@@ -272,30 +274,42 @@ export function countUserTurns(messages: readonly Message[]): number {
   return turn;
 }
 
+function extractLastUserText(messages: readonly Message[]): string {
+  let lastUserText = "";
+  for (const msg of messages) {
+    if (msg.role !== "user") continue;
+    if (typeof msg.content === "string") {
+      lastUserText = msg.content;
+    } else if (Array.isArray(msg.content)) {
+      lastUserText = msg.content
+        .filter((b): b is { type?: string; text?: string } => Boolean(b && typeof b === "object"))
+        .filter((b) => b.type === "text" && typeof b.text === "string")
+        .map((b) => b.text!)
+        .join("\n");
+    } else {
+      lastUserText = "";
+    }
+  }
+  return lastUserText;
+}
+
 export function computeTurnSignature(messages: readonly Message[]): string {
   let lastTurn = -1;
   let hasCompaction = false;
-  let lastUserText = "";
   for (const msg of messages) {
     if (msg.role === "compactionSummary" || msg.role === "branchSummary") {
       hasCompaction = true;
     } else if (msg.role === "user") {
       lastTurn += 1;
-      if (typeof msg.content === "string") {
-        lastUserText = msg.content;
-      } else if (Array.isArray(msg.content)) {
-        lastUserText = msg.content
-          .filter((b): b is { type?: string; text?: string } => Boolean(b && typeof b === "object"))
-          .filter((b) => b.type === "text" && typeof b.text === "string")
-          .map((b) => b.text!)
-          .join("\n");
-      } else {
-        lastUserText = "";
-      }
     }
   }
-  const digest = createHash("sha256").update(lastUserText).digest("hex").slice(0, 12);
+  const digest = createHash("sha256").update(extractLastUserText(messages)).digest("hex").slice(0, 12);
   return `${hasCompaction ? 1 : 0}:${lastTurn}:${digest}`;
+}
+
+export function computeLoopGuardTurnSignature(messages: readonly Message[]): string {
+  const digest = createHash("sha256").update(extractLastUserText(messages)).digest("hex").slice(0, 12);
+  return digest;
 }
 
 function scan(messages: readonly Message[]) {
@@ -404,6 +418,262 @@ async function compress(img: Candidate, options: ImageBudgetOptions, maxDim: num
   }
 }
 
+function formatOmittedPlaceholder(
+  sourcePath: string | undefined,
+  reason: "emergency" | "backoff" | "duplicate" | "duplicateEvicted" | "turnCap" | "history",
+): string {
+  if (reason === "emergency" || reason === "backoff") {
+    return sourcePath
+      ? `[图片因请求体上限已省略 · 路径: ${sourcePath} · 请勿重复 read，请先基于已有信息作答或缩小对比范围]`
+      : "[图片因请求体上限已省略 · 请勿重复读取，请先基于已有信息作答]";
+  }
+  if (reason === "duplicate") {
+    return sourcePath
+      ? `[重复读取的旧图副本已省略 · 路径: ${sourcePath} · 最新版本已保留在上下文中，请勿重复 read]`
+      : "[重复读取的旧图副本已省略 · 最新版本已保留，请勿重复读取]";
+  }
+  if (reason === "duplicateEvicted") {
+    return sourcePath
+      ? `[重复读取的旧图副本已省略 · 路径: ${sourcePath} · 请勿重复 read 同一文件，请基于已读信息作答或改用拼图对比]`
+      : "[重复读取的旧图副本已省略 · 请勿重复读取，请基于已读信息作答]";
+  }
+  if (reason === "turnCap") {
+    return sourcePath
+      ? `[当前回合图片已达上下文上限而省略 · 路径: ${sourcePath} · 请勿重复 read 同一文件，请基于已读信息作答或改用拼图对比]`
+      : "[当前回合图片已达上下文上限而省略 · 请勿重复读取，请基于已读信息作答]";
+  }
+  return sourcePath
+    ? `[历史回合图片已省流省略 · 路径: ${sourcePath} · 如未必要请勿重复 read]`
+    : "[历史回合图片已省流省略 · 请优先基于已有上下文作答]";
+}
+
+export const MAX_SAME_TURN_IMAGE_READS = 2;
+
+function extractInputPath(input: Record<string, unknown> | undefined): string | undefined {
+  if (!input) return undefined;
+  for (const key of ["path", "file", "filePath", "filename"]) {
+    const value = input[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+function defaultCanonicalizePath(resolvedPath: string): string {
+  try {
+    return realpathSync(resolvedPath);
+  } catch {
+    return resolvedPath;
+  }
+}
+
+function resolveReadInputPath(
+  input: Record<string, unknown> | undefined,
+  cwd: string | undefined,
+  home: string,
+  canonicalize: (resolvedPath: string) => string,
+): { rawPath: string; resolvedPath: string } | null {
+  const rawPath = extractInputPath(input);
+  if (!rawPath) return null;
+  let normalizedRaw = rawPath;
+  if (/^file:\/\//i.test(rawPath)) {
+    try {
+      normalizedRaw = fileURLToPath(rawPath);
+    } catch {
+      // Keep rawPath fallback if URL is malformed
+    }
+  }
+  const expanded =
+    normalizedRaw === "~"
+      ? home
+      : normalizedRaw.startsWith("~/")
+        ? join(home, normalizedRaw.slice(2))
+        : normalizedRaw;
+  const absPath = isAbsolute(expanded) ? resolve(expanded) : resolve(cwd || process.cwd(), expanded);
+  return { rawPath, resolvedPath: canonicalize(absPath) };
+}
+
+function defaultStatStamp(resolvedPath: string): string | null {
+  try {
+    const st = statSync(resolvedPath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return null;
+  }
+}
+
+export class ImageReadLoopGuard {
+  private readonly maxReads: number;
+  private readonly statPath: (resolvedPath: string) => string | null;
+  private readonly canonicalizePath: (resolvedPath: string) => string;
+  private readonly getHomeDir: () => string;
+  private lastTurnSignature: string | undefined;
+  private readonly turnPathRecords = new Map<string, { count: number; stamp: string | null; rawPath: string }>();
+  private readonly turnHashCounts = new Map<string, number>();
+  private readonly inFlightReads = new Map<string, { resolvedPath: string; stamp: string | null }>();
+
+  constructor(options?: {
+    maxReads?: number;
+    statPath?: (resolvedPath: string) => string | null;
+    canonicalizePath?: (resolvedPath: string) => string;
+    homedir?: () => string;
+  }) {
+    this.maxReads = Math.max(1, Math.floor(options?.maxReads ?? MAX_SAME_TURN_IMAGE_READS));
+    this.statPath = options?.statPath ?? defaultStatStamp;
+    this.canonicalizePath = options?.canonicalizePath ?? defaultCanonicalizePath;
+    this.getHomeDir = options?.homedir ?? osHomedir;
+  }
+
+  resetTurn(): void {
+    this.turnPathRecords.clear();
+    this.turnHashCounts.clear();
+    this.inFlightReads.clear();
+  }
+
+  syncTurnSignature(signature: string): void {
+    // A new context hook marks the start of the next model step, so any lingering in-flight
+    // tool_call reservations from an aborted/cancelled previous step can be safely cleared.
+    this.inFlightReads.clear();
+    if (this.lastTurnSignature !== undefined && this.lastTurnSignature !== signature) {
+      this.resetTurn();
+    }
+    this.lastTurnSignature = signature;
+  }
+
+  private countInFlightForPath(resolvedPath: string, stamp: string | null): number {
+    let n = 0;
+    for (const entry of this.inFlightReads.values()) {
+      if (entry.resolvedPath === resolvedPath && entry.stamp === stamp) n++;
+    }
+    return n;
+  }
+
+  checkBeforeRead(
+    toolName: string,
+    input: Record<string, unknown> | undefined,
+    cwd?: string,
+    toolCallId?: string,
+  ): { block: true; reason: string } | undefined {
+    if (toolName !== "read") return undefined;
+    const resolved = resolveReadInputPath(input, cwd, this.getHomeDir(), this.canonicalizePath);
+    if (!resolved) return undefined;
+    const stamp = this.statPath(resolved.resolvedPath);
+    const rec = this.turnPathRecords.get(resolved.resolvedPath);
+    if (!rec) {
+      if (toolCallId) {
+        this.inFlightReads.set(toolCallId, { resolvedPath: resolved.resolvedPath, stamp });
+      }
+      return undefined;
+    }
+    // Unverifiable file stat (null) must not permanently hard-block at tool_call; rely on tool_result hash guard.
+    if (rec.stamp === null || stamp === null) {
+      if (rec.stamp === null && stamp !== null) {
+        this.turnPathRecords.delete(resolved.resolvedPath);
+      }
+      if (toolCallId) {
+        this.inFlightReads.set(toolCallId, { resolvedPath: resolved.resolvedPath, stamp });
+      }
+      return undefined;
+    }
+    if (stamp !== rec.stamp) {
+      this.turnPathRecords.delete(resolved.resolvedPath);
+      if (toolCallId) {
+        this.inFlightReads.set(toolCallId, { resolvedPath: resolved.resolvedPath, stamp });
+      }
+      return undefined;
+    }
+    const inFlight = this.countInFlightForPath(resolved.resolvedPath, stamp);
+    if (rec.count + inFlight >= this.maxReads) {
+      return {
+        block: true,
+        reason: `当前回合已重复读取同一未变更图片 ${rec.rawPath}（${rec.count + inFlight} 次），已触发防循环熔断。请勿继续重复 read 同一文件，请直接基于已获取的视觉信息作答，或先将多张候选图拼成一张对比图后再一次性查看。`,
+      };
+    }
+    if (toolCallId) {
+      this.inFlightReads.set(toolCallId, { resolvedPath: resolved.resolvedPath, stamp });
+    }
+    return undefined;
+  }
+
+  inspectToolResult(
+    toolName: string,
+    input: Record<string, unknown> | undefined,
+    content: unknown,
+    cwd?: string,
+    isError?: boolean,
+    toolCallId?: string,
+  ): { replaced: boolean; content?: Array<Record<string, unknown>> } {
+    const preRead = toolCallId ? this.inFlightReads.get(toolCallId) : undefined;
+    if (toolCallId) this.inFlightReads.delete(toolCallId);
+
+    if (toolName !== "read" || isError || !Array.isArray(content)) {
+      return { replaced: false };
+    }
+    const inlineImageIndices: Array<{ index: number; hash: string }> = [];
+    for (let i = 0; i < content.length; i++) {
+      const block = content[i];
+      if (!record(block) || block.type !== "image" || typeof block.data !== "string") continue;
+      if (!block.data.trim() || isExternalImageRef(block.data) || EMPTY_DATA_URI_RE.test(block.data.trim())) {
+        continue;
+      }
+      const raw = rawData(block.data);
+      if (!raw) continue;
+      inlineImageIndices.push({ index: i, hash: imageHash(raw) });
+    }
+    if (inlineImageIndices.length === 0) return { replaced: false };
+
+    const resolved = resolveReadInputPath(input, cwd, this.getHomeDir(), this.canonicalizePath);
+    let pathExceeded = false;
+    if (resolved) {
+      const postStamp = this.statPath(resolved.resolvedPath);
+      const mutatedMidRead =
+        preRead !== undefined &&
+        preRead.resolvedPath === resolved.resolvedPath &&
+        preRead.stamp !== null &&
+        postStamp !== null &&
+        preRead.stamp !== postStamp;
+
+      if (mutatedMidRead) {
+        // File changed between tool_call and tool_result; do not credit stale V1 image against V2's budget.
+        this.turnPathRecords.delete(resolved.resolvedPath);
+      } else {
+        const effectiveStamp = preRead?.resolvedPath === resolved.resolvedPath ? preRead.stamp : postStamp;
+        const existing = this.turnPathRecords.get(resolved.resolvedPath);
+        if (effectiveStamp === null) {
+          this.turnPathRecords.set(resolved.resolvedPath, {
+            count: existing && existing.stamp === null ? existing.count + 1 : 1,
+            stamp: null,
+            rawPath: resolved.rawPath,
+          });
+        } else {
+          const reset = !existing || existing.stamp !== effectiveStamp;
+          const nextCount = reset ? 1 : existing.count + 1;
+          this.turnPathRecords.set(resolved.resolvedPath, {
+            count: nextCount,
+            stamp: effectiveStamp,
+            rawPath: resolved.rawPath,
+          });
+          pathExceeded = nextCount > this.maxReads;
+        }
+      }
+    }
+
+    const displayPath = resolved?.rawPath ?? "原文件";
+    let nextContent: Array<Record<string, unknown>> | null = null;
+    for (const item of inlineImageIndices) {
+      const nextHashCount = (this.turnHashCounts.get(item.hash) ?? 0) + 1;
+      this.turnHashCounts.set(item.hash, nextHashCount);
+      if (pathExceeded || nextHashCount > this.maxReads) {
+        if (!nextContent) nextContent = content.slice() as Array<Record<string, unknown>>;
+        nextContent[item.index] = {
+          type: "text",
+          text: `[已触发同回合重复读图熔断 · 路径: ${displayPath} · 相同图片本回合已读取多次，已省略重复图片数据以避免上下文与会话膨胀，请直接基于已有信息作答或改用拼图对比]`,
+        };
+      }
+    }
+    return nextContent ? { replaced: true, content: nextContent } : { replaced: false };
+  }
+}
+
 export async function applyImageBudget<T extends Message>(
   messages: readonly T[], options: ImageBudgetOptions,
 ): Promise<{ messages: T[]; changed: boolean; stats: ImageBudgetStats }> {
@@ -440,9 +710,7 @@ export async function applyImageBudget<T extends Message>(
       const blocks = next[msgIndex].content as Record<string, unknown>[];
       blocks[blockIndex] = {
         type: "text",
-        text: sourcePath
-          ? `[图片因请求体超限已临时省略 · 路径: ${sourcePath} · 如需细看请重新 read]`
-          : "[图片因请求体超限已临时省略 · 如需细看请重新读取原文件]",
+        text: formatOmittedPlaceholder(sourcePath, "emergency"),
       };
     }
     return {
@@ -477,19 +745,42 @@ export async function applyImageBudget<T extends Message>(
     return !hasCompactionSummary && img.turn === 0 && img.user ? 1 : 0;
   }
 
-  // 压缩边界前的未固定图片与过期临时看图均立即淘汰。
+  // 压缩边界前的未固定图片与早于当前用户回合的临时看图立即淘汰；当前回合内仅去重旧副本，避免多图对比触发重读循环。
   const omitted = new Set<Candidate>();
+  const duplicateOmitted = new Set<Candidate>();
   for (const img of images) {
     if (hasCompactionSummary && img.msgIndex < lastCompactionIndex && tier(img) < 3) {
       omitted.add(img);
     }
   }
   const temporary = images.filter((img) => !img.user && tier(img) < 3 && !omitted.has(img));
-  const latestToolImageStep = temporary.reduce((step, img) => Math.max(step, img.assistantStep), -1);
-  const recentCutoff = Math.max(0, lastTurn - 1);
+  const currentTurnTemp: Candidate[] = [];
   for (const img of temporary) {
-    if (img.turn < recentCutoff || (latestToolImageStep >= 0 && img.assistantStep < latestToolImageStep)) {
+    if (img.turn < lastTurn) {
       omitted.add(img);
+    } else {
+      currentTurnTemp.push(img);
+    }
+  }
+  currentTurnTemp.sort((a, b) => b.msgIndex - a.msgIndex || b.blockIndex - a.blockIndex);
+  const normalizeDedupPath = (p: string): string => normalize(p.trim());
+  const seenPathToMsg = new Map<string, number>();
+  const seenHashes = new Set<string>();
+  for (const img of currentTurnTemp) {
+    const normPath = img.sourcePath ? normalizeDedupPath(img.sourcePath) : undefined;
+    const newerMsgForPath = normPath ? seenPathToMsg.get(normPath) : undefined;
+    const isOlderPathCopy = newerMsgForPath !== undefined && newerMsgForPath !== img.msgIndex;
+    const isDuplicateHash = seenHashes.has(img.hash);
+    // Track path across distinct messages independently of hash dedup so chains like
+    // a.png(V1) -> a.png(V2) -> b.png(V2) also retire stale a.png(V1).
+    if (normPath && newerMsgForPath === undefined) {
+      seenPathToMsg.set(normPath, img.msgIndex);
+    }
+    if (isOlderPathCopy || isDuplicateHash) {
+      omitted.add(img);
+      duplicateOmitted.add(img);
+    } else {
+      seenHashes.add(img.hash);
     }
   }
   const ephemeralOmitted = omitted.size;
@@ -553,26 +844,42 @@ export async function applyImageBudget<T extends Message>(
     }
   }
 
+  const keptHashes = new Set<string>();
+  const keptPaths = new Set<string>();
+  for (const img of images) {
+    if (omitted.has(img)) continue;
+    keptHashes.add(img.hash);
+    if (img.sourcePath) keptPaths.add(normalizeDedupPath(img.sourcePath));
+  }
+
   let next = messages as T[];
   let compressedCount = 0;
   for (const img of images) {
     const { msgIndex, blockIndex, compressed, sourcePath } = img;
-    if (compressed) compressedCount++;
-    if (!compressed && !omitted.has(img)) continue;
+    const isOmitted = omitted.has(img);
+    if (compressed && !isOmitted) compressedCount++;
+    if (!compressed && !isOmitted) continue;
     if (next === messages) next = messages.slice();
     if (next[msgIndex] === messages[msgIndex]) {
       next[msgIndex] = { ...messages[msgIndex], content: (messages[msgIndex].content as unknown[]).slice() };
     }
     const blocks = next[msgIndex].content as Record<string, unknown>[];
-    blocks[blockIndex] = omitted.has(img) ? {
+    const hasKeptReplacement =
+      keptHashes.has(img.hash) || (sourcePath !== undefined && keptPaths.has(normalizeDedupPath(sourcePath)));
+    blocks[blockIndex] = isOmitted ? {
       type: "text",
-      text: sourcePath
-        ? (hasOverride
-          ? `[图片因请求体超限已临时省略 · 路径: ${sourcePath} · 如需细看请重新 read]`
-          : `[历史图片已省流省略 · 路径: ${sourcePath} · 如需细看请重新 read]`)
-        : (hasOverride
-          ? "[图片因请求体超限已临时省略 · 如需细看请重新读取原文件]"
-          : "[历史图片已省流省略 · 如需细看请重新读取原文件]"),
+      text: formatOmittedPlaceholder(
+        sourcePath,
+        hasOverride
+          ? "backoff"
+          : duplicateOmitted.has(img)
+            ? hasKeptReplacement
+              ? "duplicate"
+              : "duplicateEvicted"
+            : img.turn === lastTurn
+              ? "turnCap"
+              : "history",
+      ),
     } : { ...blocks[blockIndex], ...compressed };
   }
   return {

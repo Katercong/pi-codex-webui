@@ -587,10 +587,17 @@ describe("HTTP & WebSocket Server", () => {
         });
 
         // 3. Subscribe -> threadSnapshot + live rpcEvent broadcast
+        ws.sendText(JSON.stringify({ type: "subscribe", sessionId: "non-existent-no-worker" }));
+        const absentAck = JSON.parse((await ws.nextFrame()).payload.toString("utf8"));
+        assert.equal(absentAck.type, "subscribed");
+        assert.equal(absentAck.sessionId, "non-existent-no-worker");
+        assert.equal(absentAck.hasWorker, false);
+
         ws.sendText(JSON.stringify({ type: "subscribe", sessionId: session.id }));
         const ack = JSON.parse((await ws.nextFrame()).payload.toString("utf8"));
         assert.equal(ack.type, "subscribed");
         assert.equal(ack.sessionId, session.id);
+        assert.equal(ack.hasWorker, true);
         const snapshotFrame = await ws.nextFrame();
         assert.equal(snapshotFrame.opcode, 0x1);
         const snapshotMsg = JSON.parse(snapshotFrame.payload.toString("utf8")) as {

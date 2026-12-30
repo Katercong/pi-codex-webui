@@ -166,7 +166,7 @@ export interface ThreadSnapshot {
 
 export type ServerWsMessage =
   | { type: "sessionUpdated"; session: SessionSummary }
-  | { type: "subscribed"; sessionId: string; runId?: string }
+  | { type: "subscribed"; sessionId: string; runId?: string; hasWorker?: boolean }
   | { type: "pong"; ts: number }
   | { type: "systemMetrics"; metrics: SystemMetrics }
   | {
@@ -537,7 +537,7 @@ export interface FeedbackCreateRequest {
   description: string;
   steps?: string;
   includeDiagnostics?: boolean;
-  diagnostics?: FeedbackDiagnostics;
+  diagnostics?: FeedbackDiagnostics | null;
 }
 
 export interface FeedbackEntry {
@@ -553,6 +553,9 @@ export interface FeedbackEntry {
 export interface FeedbackListResponse {
   items: FeedbackEntry[];
   total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
 }
 
 /* -------------------------------------------------------------------------- */

@@ -1,4 +1,4 @@
-# v0.22.0 开发交接
+# v0.22.1 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,19 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **图片循环熔断、脱敏与反馈加固、运行态心跳收敛（v0.22.1）**：
+  - **图片上下文治理与同回合重复读图熔断（`image-budget-core.ts`、`image-budget-extension.ts`、`SPEC.md`）**：
+    - 修复 `3h` 长任务复现的 `read` 重复读图死循环与 JSONL 膨胀问题：同回合内不再按 `assistantStep` 激进淘汰不同图片，保留多批对比图；被省略图片统一使用不含重读诱导指令的中性占位文案，仅在最新副本实际保留于上下文时才声明“最新版本已保留”；`compressedCount` 仅统计最终存活的压缩图。
+    - `ImageReadLoopGuard` 透传 `toolCallId` 追踪已知图片路径的并发在途读图与读前 `stat` 快照（下一步 `context` 清理残留），拦截并发重复读图；读图期间文件变更时不把旧版计入新版额度；支持 `file://` 与 `realpathSync` 规范化；无法 `stat`（`null`）时不在 `tool_call` 永久硬阻断，交由 `tool_result` 哈希兜底。
+    - 熔断回合签名 `computeLoopGuardTurnSignature` 与压缩摘要解耦，同回合压缩不再重置读图计数；同 `toolResult` 多图仅按 `hash` 去重，`path.normalize` 归一化且独立于 `seenHashes` 更新（修复 `a(V1) -> a(V2) -> b(V2)` 链）；同步收敛 `SPEC.md` 旧口径冲突。
+  - **前端运行态、计时器与服务端心跳收敛（`stageModel.ts`、`AppProvider.tsx`）**：
+    - 新增单调运行态纪元 `runStateEpochRef` 与 `SystemMetrics.updatedAt` 时序水位（`shouldApplyMetricsSnapshot`），拦截 `visibilitychange` 迟到/同毫秒 HTTP 响应、切会话中响应及乱序 WS 心跳。
+    - 新增 `reconcileSessionWorkerStatus` 统一收敛后台会话 `running -> idle` 与陈旧 `waitingUi`；Worker 消失时同步清理 `pendingUi`（保留活跃 `waitingUi` 与冷启动发送保护）。
+  - **敏感信息脱敏与反馈接口/弹窗加固（`src/shared/redact.ts`、`managed-command.ts`、`feedback-service.ts`、`protocol.ts`、`FeedbackModal.tsx`、`browser-plugins.mjs`）**：
+    - 抽出共享脱敏模块 `src/shared/redact.ts`，泛化 URL 用户凭据至所有协议（`http`/`https`/`postgres`/`redis` 等，覆盖空用户名、单 token、密码含单引号），支持短 `Authorization: Basic` 凭据并扩展 `privateKey`/`secretKey`/`accessKey`/`authorization` 键名；合法 JSON 递归脱敏并保留无敏感字段原格式；消除 `Basic information`、`costPerToken=10`、`isSecret=false`、`hasPassword=true` 误脱敏；`AppProvider` 三处 `recentError` 改为先脱敏再 `.slice(0, 400)`；移除 `cleanOutput()` 破坏 JSON 的贪婪正则。
+    - 反馈接口严格校验 `steps`、`includeDiagnostics`、`diagnostics`（对齐 `diagnostics?: FeedbackDiagnostics | null`）并补全损坏存储字段校验；弹窗「加载更多」与删除统一从 `offset = 0` 重拉消除错页/计数漂移，提交禁用表单并按快照保护输入，删除按 ID 幂等防竞态；「前往 GitHub 提交」改为同步 `window.open` 后异步复制正文并修正 URL 截断边界。
+  - **审查与验证**：经 Codex CLI 高推理只读审查（3 P1 + 8 P2 + 4 P3）与 Pi 三路并行只读复审，按 TDD 闭环全部有效缺陷；`npm run typecheck`、前后端构建、`npm test`（**281/281** 通过）以及隔离浏览器回归（`browser-images`、`browser-plugins` 双视口）全部通过。
 
 - **多模态产物评审台、轻量评测看板与更新说明弹窗（v0.22.0）**：
   - **多模态产物评审台与 VLM 质检谱系（PR #8，`src/shared/artifacts.ts`、`src/server/png-metadata.ts`、`src/server/artifacts-service.ts`、`ArtifactsTab.tsx`、`ArtifactStudioModal.tsx`）**：复用 `webui-workbench.sqlite` 幂等迁移至 `user_version = 2`（`artifacts` 软关联 `job_id`、`artifact_reviews` 级联删除）；零依赖嗅探 PNG/JPEG/WebP 尺寸与 ComfyUI/A1111 生成参数（`16 MiB` 文件 / `2 MiB` 解压 / `16 KiB` 自动与 `64 KiB` 显式参数预算）；新增 SHA256 校验的 `GET /api/artifacts/:id/raw`（原图变更返回 `409` 防误展旧版）、目录批量导入、任务终态自动登记、人工与 VLM 双轨裁决、并排 A/B 对比与带真实 `batchId`/`groupKey`/`parentArtifactId` 的返工派发。

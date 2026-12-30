@@ -9,3 +9,4 @@ export * from "./jobs.js";
 export * from "./handoff.js";
 export * from "./artifacts.js";
 export * from "./analytics.js";
+export * from "./redact.js";

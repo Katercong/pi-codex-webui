@@ -6,10 +6,7 @@ export function utf8Prefix(text: string, max: number) {
   return bytes.toString("utf8", 0, max);
 }
 export function cleanOutput(value: string, max = 2048) {
-  const text = sanitizeSecretText(value.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "")).replace(
-    /(\b[\w-]{0,128}(?:TOKEN|SECRET|PASSWORD|API_KEY)\s*=\s*)\S+/gi,
-    "$1[已脱敏]",
-  );
+  const text = sanitizeSecretText(value.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ""));
   return utf8Prefix(text, max);
 }
 export function runCommand(

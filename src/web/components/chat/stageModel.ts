@@ -973,3 +973,117 @@ export function hasTurnInlineLiveIndicator(
   }
   return false;
 }
+
+export interface WorkerRunReconcileInput {
+  sessionId: string;
+  workers: ReadonlyArray<{ sessionId: string; status: WorkerStatus }>;
+  currentStage: string | null;
+  streamingStatus: WorkerStatus | null;
+  hasStreamingAssistant: boolean;
+  hasPendingPrompt: boolean;
+}
+
+export interface WorkerRunReconcileResult {
+  shouldSettle: boolean;
+  nextStatus: WorkerStatus | null;
+}
+
+export interface SessionWorkerStatusReconcileInput {
+  sessionId: string;
+  currentStatus: WorkerStatus | null;
+  liveStatus: WorkerStatus | undefined;
+  currentStage: string | null;
+  hasPendingPrompt: boolean;
+}
+
+export interface MetricsFreshnessInput {
+  updatedAt?: string;
+  lastUpdatedAtMs: number;
+  requestEpoch?: number;
+  currentEpoch?: number;
+  requestSessionId?: string | null;
+  currentSessionId?: string | null;
+}
+
+function isBackendWorkerActive(status: WorkerStatus | null | undefined): boolean {
+  return (
+    status === "running" ||
+    status === "compacting" ||
+    status === "starting" ||
+    status === "waitingUi"
+  );
+}
+
+/**
+ * 依据服务端活跃 Worker 列表校对前端运行态与计时器，防止 OOM 重启或事件丢失后界面长期卡在运行中。
+ */
+export function reconcileRunStateFromWorkers(
+  input: WorkerRunReconcileInput,
+): WorkerRunReconcileResult {
+  if (
+    input.hasPendingPrompt &&
+    (input.currentStage === "connecting" || input.currentStage === "starting")
+  ) {
+    return { shouldSettle: false, nextStatus: input.streamingStatus };
+  }
+  const worker = input.workers.find((w) => w.sessionId === input.sessionId);
+  const backendActive = isBackendWorkerActive(worker?.status);
+  const frontendActive =
+    Boolean(input.currentStage) ||
+    isBackendWorkerActive(input.streamingStatus) ||
+    input.hasStreamingAssistant;
+  if (frontendActive && !backendActive) {
+    return { shouldSettle: true, nextStatus: worker?.status ?? null };
+  }
+  return { shouldSettle: false, nextStatus: worker?.status ?? input.streamingStatus };
+}
+
+/**
+ * 按服务端心跳列表收敛任意会话（含后台会话）的 workerStatus，同时保护冷启动发送窗口。
+ */
+export function reconcileSessionWorkerStatus(
+  input: SessionWorkerStatusReconcileInput,
+): WorkerStatus | null {
+  if (
+    input.hasPendingPrompt &&
+    (input.currentStage === "connecting" || input.currentStage === "starting") &&
+    (input.liveStatus === undefined || input.liveStatus === "starting" || input.liveStatus === "idle")
+  ) {
+    return input.currentStatus;
+  }
+  if (input.liveStatus !== undefined) {
+    return input.liveStatus;
+  }
+  return isBackendWorkerActive(input.currentStatus) ? null : input.currentStatus;
+}
+
+/**
+ * 校对心跳快照是否仍然有效：拦截切回标签页时的迟到 HTTP 响应与乱序旧时间戳快照。
+ */
+export function shouldApplyMetricsSnapshot(input: MetricsFreshnessInput): boolean {
+  const isGuardedHttp = input.requestEpoch !== undefined || input.requestSessionId !== undefined;
+  if (
+    input.requestEpoch !== undefined &&
+    input.currentEpoch !== undefined &&
+    input.requestEpoch !== input.currentEpoch
+  ) {
+    return false;
+  }
+  if (
+    input.requestSessionId !== undefined &&
+    input.currentSessionId !== undefined &&
+    input.requestSessionId !== input.currentSessionId
+  ) {
+    return false;
+  }
+  const parsed = typeof input.updatedAt === "string" && input.updatedAt ? Date.parse(input.updatedAt) : Number.NaN;
+  if (!Number.isFinite(parsed)) {
+    return !(isGuardedHttp && input.lastUpdatedAtMs > 0);
+  }
+  if (input.lastUpdatedAtMs > 0) {
+    if (isGuardedHttp ? parsed <= input.lastUpdatedAtMs : parsed < input.lastUpdatedAtMs) {
+      return false;
+    }
+  }
+  return true;
+}

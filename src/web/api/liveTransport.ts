@@ -707,8 +707,10 @@ export class LiveTransport implements CodexTransport {
     });
   }
 
-  listFeedback(limit = 50): Promise<FeedbackListResponse> {
-    return this.request<FeedbackListResponse>("/api/feedback" + this.qs({ limit }));
+  listFeedback(limit = 50, offset = 0): Promise<FeedbackListResponse> {
+    return this.request<FeedbackListResponse>(
+      "/api/feedback" + this.qs({ limit, offset: offset > 0 ? offset : undefined }),
+    );
   }
 
   createFeedback(body: FeedbackCreateRequest): Promise<FeedbackEntry> {
