@@ -904,6 +904,29 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - `orchestrator-core.ts`：主模只读阶段放行 `job_status`/`job_logs`，拦截 `job_start`/`job_cancel`/`job_retry`。
   - 严格保持 `PI_WEBUI_SUBAGENT`、`PI_WEBUI_AGENT_DIR`、`PI_WEBUI_SESSION_ID`、`PI_WEBUI_AGENT_ID`、`webui-swarm.json` 与 `pi-gemini-purge` 兼容。
 
+### 轻量可观测与评测看板
+
+- **定位与原则**：零新建数据库表、零新增 npm 运行时依赖，只读聚合 `<agentDir>/webui-workbench.sqlite` 已沉淀的 `job_runs`、`job_items`、`artifacts`、`artifact_reviews` 数据（库或表不存在时返回干净零值结构，绝不改变 `user_version`）。
+- **共享契约（`src/shared/analytics.ts`、`src/shared/index.ts`）**：
+  - `AnalyticsWindowDays`: `7 | 30 | 90 | null`（查询参数 `days=7|30|90|all`，默认 `30`）。
+  - `WorkbenchAnalyticsResponse`：包含 `cwd`、`days`、`generatedAt`、`jobs`（总数、各终态/活跃态计数、成功率）、`jobDuration` & `itemDuration`（`count`/`avgMs`/`p50Ms`/`p95Ms`/`maxMs`）、`topFailures`（按脱敏首行错误聚合 Top 6）、`artifacts`（总版本、分组数、重画率、均版本数、裁决与定稿分布）、`vlmAgreement`（双轨配对样本、精确一致率、二分类通过一致率、误放行/误拦截、按人工裁决分桶平均 VLM 分、3×3 混淆矩阵）、`batches`（最近 12 批次汇总）与 `dailyTrend`（按日统计任务/失败/新产物/评审数）。
+- **HTTP REST 契约**：
+  - `GET /api/analytics?cwd=...&days=7|30|90|all`：走统一鉴权；传入 `cwd` 时经 `PathGuard.assertAllowedWorkspace(cwd)` 校验（越界返回 `403`）；未传 `cwd` 时仅聚合允许工作区记录；`days` 非法返回 `400`。
+
+### 热更新/升级后更新内容弹窗
+
+- **共享契约（`src/shared/system.ts`）**：
+  - `WebUiReleaseNote`: `{ version, previousVersion, title, notes, releaseUrl, publishedAt, source: "github" | "local" | "fallback" }`。
+  - `WebUiUpdateStatus` 向后兼容新增可选字段：`latestReleaseTitle?: string | null`、`latestReleaseNotes?: string | null`、`installedRelease?: WebUiReleaseNote | null`。
+- **HTTP REST 与回退顺序**：
+  - `GET /api/system/release-notes`：走统一鉴权，返回当前运行版本的 `WebUiReleaseNote`。
+  - 四级回退：① `webui-self-update.json` 中匹配当前版本的 `installedRelease` 快照 → ② `latestVersion` 匹配当前版本且含 `latestReleaseNotes` → ③ 从本包根目录 `HANDOFF.md` 提取对应 `v<currentVersion>` 节（只读上限 `256 KiB`，正文上限 `16 KiB`） → ④ 内置简体中文兜底说明。
+  - `WebUiUpdateService.fetchRelease()` 同步缓存 `latestReleaseTitle`（上限 `200` 字符）与 `latestReleaseNotes`（UTF-8 上限 `32 KiB`）；`applyUpdate()` 原子保存 `installedRelease` 快照（兼容旧配置文件，损坏拒写）。
+- **客户端幂等触发语义**：
+  - 标签页内轮询 `GET /api/health` 发现 `compareSemver(next.version, prev) > 0` 时自动弹窗并提示「刷新页面应用新界面」。
+  - 页面启动首次读到 `health.version` 时对比 `localStorage["pi-codex-webui:last-seen-version"]`：旧值更低则自动弹出一次；全新浏览器无旧值时仅在 `installedRelease.version === health.version` 时弹出一次，否则静默写入当前版本号；关闭弹窗持久化已读版本号。
+  - 「WebUI 与 `pi` 内核」弹窗内保留「本版更新说明」入口可随时复看。
+
 ### 多模态产物评审台与 VLM 质检谱系（v0.22.0）
 
 - **定位与原则**：在 WebUI 内核内置面向图片产物的评审台、版本谱系与 VLM/人工双轨质检台账（预留 `mediaKind: "image" | "video"` 便于后续视频评审扩展，并沉淀结构化质检历史供后续可观测/评测演进）。保持零 npm 运行时依赖、`node:sqlite` 与 `node:zlib` 原生能力、复用 `ImagePreviewService` 缩略图管线与 `Lightbox` 大图灯箱，不耦合具体生图业务脚本，与 `pi-gemini-purge` 生态完全兼容。

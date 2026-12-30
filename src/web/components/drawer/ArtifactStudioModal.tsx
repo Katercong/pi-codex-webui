@@ -11,6 +11,7 @@ import {
 
 import { useApp } from "../../state/AppProvider";
 import {
+  IconBarChart,
   IconCheck,
   IconClose,
   IconColumns,
@@ -89,6 +90,7 @@ export function ArtifactStudioModal() {
     importArtifactsDir,
     dispatchArtifactRework,
     closeArtifactStudio,
+    openAnalyticsModal,
     openLightbox,
     prefillComposer,
     pushToast,
@@ -193,6 +195,7 @@ export function ArtifactStudioModal() {
     if (!artifactStudioOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || lightbox.open) return;
+      if (document.querySelector(".modal-backdrop.open")) return;
       if (confirmDeleteId) {
         event.preventDefault();
         event.stopPropagation();
@@ -476,6 +479,16 @@ export function ArtifactStudioModal() {
                 <span>并排对比</span>
               </button>
             </div>
+
+            <button
+              type="button"
+              className="text-btn bordered artifact-mode-btn"
+              title="打开评测看板"
+              onClick={openAnalyticsModal}
+            >
+              <IconBarChart />
+              <span>评测看板</span>
+            </button>
 
             <button
               type="button"

@@ -4,8 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import type { WebUiUpdateConfig, WebUiUpdateStatus, WebUiUpdateApplyResponse } from "../shared/system.js";
+import type { WebUiReleaseNote, WebUiUpdateConfig, WebUiUpdateStatus, WebUiUpdateApplyResponse } from "../shared/system.js";
 import { ServerApiError } from "./path-guard.js";
 
 const run = promisify(execFile);
@@ -30,6 +31,7 @@ export interface WebUiUpdateOptions {
   intervalCheckMs?: number;
   listWorkspacePaths?: () => string[];
   sourceRepoRemotePattern?: RegExp;
+  handoffPath?: string;
 }
 
 export function parseVersion(value: string) {
@@ -60,7 +62,39 @@ export function compareSemver(a: string, b: string): number {
 
 type Saved = WebUiUpdateConfig & Partial<Pick<WebUiUpdateStatus,
   "latestVersion" | "releaseUrl" | "assetName" | "assetSha256" | "publishedAt" |
-  "lastCheckedAt" | "lastUpdatedAt" | "lastError">> & { downloadUrl?: string | null };
+  "lastCheckedAt" | "lastUpdatedAt" | "lastError" | "latestReleaseTitle" | "latestReleaseNotes" | "installedRelease">> &
+  { downloadUrl?: string | null };
+
+function truncateUtf8(value: string, maxBytes: number, suffix = "") {
+  const suffixBytes = Buffer.byteLength(suffix, "utf8");
+  const limit = Math.max(0, maxBytes - suffixBytes);
+  const bytes = Buffer.from(value, "utf8");
+  if (bytes.length <= maxBytes) return value;
+  let end = Math.min(bytes.length, limit);
+  while (end > 0) {
+    try {
+      const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, end));
+      return decoded + suffix;
+    } catch {
+      end--;
+    }
+  }
+  return suffix;
+}
+
+function validateReleaseNote(value: unknown): value is WebUiReleaseNote {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const note = value as Record<string, unknown>;
+  return typeof note.version === "string" && (note.previousVersion === null || typeof note.previousVersion === "string") &&
+    typeof note.title === "string" && typeof note.notes === "string" &&
+    (note.releaseUrl === null || typeof note.releaseUrl === "string") &&
+    (note.publishedAt === null || typeof note.publishedAt === "string") &&
+    (note.source === "github" || note.source === "local" || note.source === "fallback");
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 function validateConfig(config: WebUiUpdateConfig) {
   if (typeof config.checkEnabled !== "boolean" || typeof config.autoApply !== "boolean" ||
@@ -92,6 +126,7 @@ export class WebUiUpdateService {
   private readonly file: string;
   private readonly dropIn: string;
   private readonly currentDir: string;
+  private readonly handoffPath: string;
   private readonly fetchImpl: typeof fetch;
   private checking?: Promise<WebUiUpdateStatus>;
   private applying = false;
@@ -104,6 +139,10 @@ export class WebUiUpdateService {
     this.file = path.join(options.agentDir, "webui-self-update.json");
     this.dropIn = options.dropInPath ?? path.join(home, ".config/systemd/user", unit + ".d", "90-release.conf");
     this.currentDir = path.resolve(options.entryScriptPath ?? process.argv[1] ?? "", "../..");
+    const entryHandoff = path.resolve(this.currentDir, "HANDOFF.md");
+    const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+    this.handoffPath = options.handoffPath ?? [entryHandoff, path.resolve(moduleDir, "../../HANDOFF.md"),
+      path.resolve(moduleDir, "../../../HANDOFF.md")].find(file => fs.existsSync(file)) ?? entryHandoff;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
@@ -125,9 +164,10 @@ export class WebUiUpdateService {
       const data = JSON.parse(fs.readFileSync(this.file, "utf8"));
       validateConfig(data);
       for (const key of ["latestVersion", "releaseUrl", "assetName", "assetSha256", "publishedAt",
-          "lastCheckedAt", "lastUpdatedAt", "lastError", "downloadUrl"]) {
+          "lastCheckedAt", "lastUpdatedAt", "lastError", "downloadUrl", "latestReleaseTitle", "latestReleaseNotes"]) {
         if (data[key] != null && typeof data[key] !== "string") throw new Error("更新配置损坏");
       }
+      if (data.installedRelease != null && !validateReleaseNote(data.installedRelease)) throw new Error("更新配置损坏");
       return data;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ...defaults };
@@ -154,7 +194,8 @@ export class WebUiUpdateService {
   async getStatus(): Promise<WebUiUpdateStatus> {
     const { checkEnabled, autoApply, intervalHours, latestVersion = null, releaseUrl = null,
       assetName = null, assetSha256 = null, publishedAt = null, lastCheckedAt = null,
-      lastUpdatedAt = null, lastError = null } = this.read();
+      lastUpdatedAt = null, lastError = null, latestReleaseTitle = null, latestReleaseNotes = null,
+      installedRelease = null } = this.read();
     const currentVersion = this.options.currentVersion;
     const canSelfUpdate = this.managed();
     const updateAvailable = !!latestVersion && compareSemver(latestVersion, currentVersion) > 0;
@@ -162,7 +203,50 @@ export class WebUiUpdateService {
       lastError ? "error" : updateAvailable ? "updateAvailable" : latestVersion ? "upToDate" : "idle";
     return { checkEnabled, autoApply, intervalHours, currentVersion, latestVersion, updateAvailable,
       releaseUrl, assetName, assetSha256, publishedAt, lastCheckedAt, lastUpdatedAt, lastError,
+      latestReleaseTitle, latestReleaseNotes, installedRelease,
       state, canSelfUpdate, selfUpdateMode: canSelfUpdate ? "systemd-release" : "manual" };
+  }
+
+  getCurrentReleaseNote(): WebUiReleaseNote {
+    const currentVersion = this.options.currentVersion.replace(/^v/, "");
+    let saved: Saved | null = null;
+    try { saved = this.read(); } catch { /* damaged update metadata must not prevent the local fallback */ }
+    const installed = saved?.installedRelease;
+    if (installed && installed.version.replace(/^v/, "") === currentVersion && validateReleaseNote(installed)) return installed;
+    if (saved?.latestVersion?.replace(/^v/, "") === currentVersion && saved.latestReleaseNotes?.trim()) {
+      return { version: currentVersion, previousVersion: null,
+        title: saved.latestReleaseTitle?.trim() || `v${currentVersion}`, notes: saved.latestReleaseNotes,
+        releaseUrl: saved.releaseUrl ?? null, publishedAt: saved.publishedAt ?? null, source: "github" };
+    }
+    try {
+      const stat = fs.statSync(this.handoffPath);
+      if (stat.isFile() && stat.size <= 256 * 1024) {
+        const text = fs.readFileSync(this.handoffPath, "utf8");
+        const sectionStart = text.indexOf("## 近期更新记录");
+        if (sectionStart >= 0) {
+          const rest = text.slice(sectionStart).split(/\r?\n/);
+          const headingEnd = rest.findIndex((line, index) => index > 0 && /^##\s+/.test(line));
+          const section = headingEnd > 0 ? rest.slice(0, headingEnd) : rest;
+          const versionPattern = new RegExp(`[（(]v${escapeRegExp(currentVersion)}[）)]`);
+          const start = section.findIndex(line => /^\s*[-*+]\s+/.test(line) && versionPattern.test(line));
+          if (start >= 0) {
+            const lines = [section[start]];
+            let blank: string[] = [];
+            for (const line of section.slice(start + 1)) {
+              if (!line.trim()) { blank.push(line); continue; }
+              if (/^\s+/.test(line)) { lines.push(...blank, line); blank = []; continue; }
+              break;
+            }
+            const raw = lines.join("\n").trim();
+            const title = section[start].replace(/^\s*[-*+]\s+/, "").replace(versionPattern, "").replace(/[*_`]/g, "").trim();
+            return { version: currentVersion, previousVersion: null, title: title || `v${currentVersion}`,
+              notes: truncateUtf8(raw, 16 * 1024), releaseUrl: null, publishedAt: null, source: "local" };
+          }
+        }
+      }
+    } catch { /* optional package handoff */ }
+    return { version: currentVersion, previousVersion: null, title: `v${currentVersion}`,
+      notes: `当前已运行 v${currentVersion}。`, releaseUrl: null, publishedAt: null, source: "fallback" };
   }
 
   async checkForUpdates(): Promise<WebUiUpdateStatus> {
@@ -186,7 +270,7 @@ export class WebUiUpdateService {
       });
       if (!response.ok) throw new Error("GitHub HTTP " + response.status);
       const release = await response.json() as {
-        tag_name: string; html_url?: string; published_at?: string;
+        tag_name: string; name?: unknown; body?: unknown; html_url?: string; published_at?: string;
         assets?: { name: string; browser_download_url?: string; digest?: string }[];
       };
       if (typeof release.tag_name !== "string" || !parseVersion(release.tag_name)) throw new Error("版本号无效");
@@ -194,8 +278,12 @@ export class WebUiUpdateService {
       const digest = asset?.digest?.match(/^sha256:([a-f0-9]{64})$/i);
       if (asset?.digest != null && !digest) throw new Error("SHA256 格式无效");
       const optional = (value: unknown) => typeof value === "string" ? value : null;
+      const title = typeof release.name === "string" ? Array.from(release.name.trim()).slice(0, 200).join("") || null : null;
+      const body = typeof release.body === "string" ? release.body.trim() : "";
+      const notes = body ? truncateUtf8(body, 32 * 1024, "\n\n…（内容已截断）") : null;
       this.save({ lastCheckedAt, latestVersion: release.tag_name.replace(/^v/, ""),
         releaseUrl: optional(release.html_url), publishedAt: optional(release.published_at),
+        latestReleaseTitle: title, latestReleaseNotes: notes,
         assetName: asset?.name ?? null, downloadUrl: optional(asset?.browser_download_url),
         assetSha256: digest?.[1].toLowerCase() ?? null, lastError: null });
     } catch (err) {
@@ -390,7 +478,17 @@ export class WebUiUpdateService {
       if (this.options.applyImpl) await this.options.applyImpl({ ...status, downloadUrl });
       else await this.install(status.latestVersion, downloadUrl, status.assetSha256);
       this.restartRequired = true;
-      this.save({ lastUpdatedAt: new Date().toISOString(), lastError: null });
+      const latestReleaseNotes = status.latestReleaseNotes;
+      const installedRelease: WebUiReleaseNote = {
+        version: status.latestVersion,
+        previousVersion: this.options.currentVersion.replace(/^v/, ""),
+        title: status.latestReleaseTitle || `v${status.latestVersion}`,
+        notes: latestReleaseNotes || `已更新至 v${status.latestVersion}。`,
+        releaseUrl: status.releaseUrl,
+        publishedAt: status.publishedAt,
+        source: latestReleaseNotes ? "github" : "fallback",
+      };
+      this.save({ lastUpdatedAt: new Date().toISOString(), lastError: null, installedRelease });
       if (!this.closed) {
         this.restartTimer = setTimeout(() => {
           void this.restart().catch(err => {

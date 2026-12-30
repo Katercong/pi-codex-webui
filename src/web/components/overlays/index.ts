@@ -10,6 +10,8 @@ export { FeedbackModal, type FeedbackModalProps } from "./FeedbackModal";
 export { WebSearchSettingsModal, type WebSearchSettingsModalProps } from "./WebSearchSettingsModal";
 export { SwarmSettingsModal, type SwarmSettingsModalProps } from "./SwarmSettingsModal";
 export { WebUiUpdateModal, type WebUiUpdateModalProps } from "./WebUiUpdateModal";
+export { ReleaseNotesModal } from "./ReleaseNotesModal";
+export { AnalyticsModal } from "./AnalyticsModal";
 export { PiRuntimeBanner, type PiRuntimeBannerProps } from "./PiRuntimeBanner";
 export { RewindModal } from "./RewindModal";
 export { ToastContainer } from "./ToastContainer";

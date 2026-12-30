@@ -78,9 +78,11 @@ import type {
   UploadedFileItem,
   WebSearchConfigUpdateRequest,
   WebSearchTestResponse,
+  WebUiReleaseNote,
   WebUiUpdateApplyResponse,
   WebUiUpdateConfigUpdateRequest,
   WebUiUpdateStatus,
+  WorkbenchAnalyticsResponse,
 } from "@shared/index";
 import type {
   ExtensionItem,
@@ -268,6 +270,11 @@ export interface CodexTransport {
   setWebUiUpdateConfig(body: WebUiUpdateConfigUpdateRequest): Promise<WebUiUpdateStatus>;
   checkWebUiUpdate(): Promise<WebUiUpdateStatus>;
   applyWebUiUpdate(expectedVersion?: string): Promise<WebUiUpdateApplyResponse>;
+  getCurrentReleaseNote(): Promise<WebUiReleaseNote>;
+  getWorkbenchAnalytics(params?: {
+    cwd?: string;
+    days?: 7 | 30 | 90 | "all";
+  }): Promise<WorkbenchAnalyticsResponse>;
 
   /** pi 内核检测、检查更新与安装升级。 */
   getPiRuntimeStatus(): Promise<PiRuntimeStatus>;

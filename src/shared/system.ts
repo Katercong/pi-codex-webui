@@ -179,6 +179,17 @@ export interface WebUiUpdateConfig {
   intervalHours: WebUiUpdateIntervalHours;
 }
 
+/** WebUI 版本更新说明快照（用于升级/热更新后弹窗展示与回退复看）。 */
+export interface WebUiReleaseNote {
+  version: string;
+  previousVersion: string | null;
+  title: string;
+  notes: string;
+  releaseUrl: string | null;
+  publishedAt: string | null;
+  source: "github" | "local" | "fallback";
+}
+
 /** WebUI 本体更新状态（GET /api/system/webui-update）。 */
 export interface WebUiUpdateStatus extends WebUiUpdateConfig {
   currentVersion: string;
@@ -194,6 +205,9 @@ export interface WebUiUpdateStatus extends WebUiUpdateConfig {
   lastCheckedAt: string | null;
   lastUpdatedAt: string | null;
   lastError: string | null;
+  latestReleaseTitle?: string | null;
+  latestReleaseNotes?: string | null;
+  installedRelease?: WebUiReleaseNote | null;
 }
 
 /** WebUI 本体应用更新结果（POST /api/system/webui-update/apply）。 */

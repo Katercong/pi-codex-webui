@@ -504,6 +504,17 @@ export function IconMaximize(props: IconProps) {
   );
 }
 
+export function IconBarChart(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M4 20h16" />
+      <rect x="6" y="11" width="3" height="6" rx="0.8" />
+      <rect x="10.5" y="6" width="3" height="11" rx="0.8" />
+      <rect x="15" y="9" width="3" height="8" rx="0.8" />
+    </Svg>
+  );
+}
+
 /** 默认导出：供调用方按需聚合使用。 */
 export const Icons = {
   SidebarLeft: IconSidebarLeft,
@@ -552,4 +563,5 @@ export const Icons = {
   Pin: IconPin,
   Columns: IconColumns,
   Maximize: IconMaximize,
+  BarChart: IconBarChart,
 };

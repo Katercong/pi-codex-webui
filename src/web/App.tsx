@@ -7,6 +7,7 @@ import { ChatPane } from "./components/chat";
 import { Composer } from "./components/composer";
 import { ArtifactStudioModal, Lightbox, ReviewDrawer } from "./components/drawer";
 import {
+  AnalyticsModal,
   ExtensionUiModal,
   FeedbackModal,
   ModelManagerModal,
@@ -14,6 +15,7 @@ import {
   PiRuntimeBanner,
   PluginsModal,
   ReconnectBanner,
+  ReleaseNotesModal,
   RewindModal,
   SchedulesModal,
   SwarmSettingsModal,
@@ -34,6 +36,10 @@ function Workbench() {
     lightbox,
     artifactStudioOpen,
     closeArtifactStudio,
+    analyticsOpen,
+    closeAnalyticsModal,
+    releaseNoteModal,
+    dismissReleaseNotesModal,
     refreshProviders,
     setDrawerOpen,
     drawerOpen,
@@ -98,6 +104,14 @@ function Workbench() {
 
       if (event.key !== "Escape") return;
       if (lightbox.open) return;
+      if (releaseNoteModal.open) {
+        dismissReleaseNotesModal();
+        return;
+      }
+      if (analyticsOpen) {
+        closeAnalyticsModal();
+        return;
+      }
       if (artifactStudioOpen) {
         closeArtifactStudio();
         return;
@@ -166,6 +180,10 @@ function Workbench() {
     lightbox.open,
     artifactStudioOpen,
     closeArtifactStudio,
+    analyticsOpen,
+    closeAnalyticsModal,
+    releaseNoteModal.open,
+    dismissReleaseNotesModal,
     modelManagerOpen,
     newSessionOpen,
     pluginsOpen,
@@ -236,6 +254,8 @@ function Workbench() {
       <WorkerLimitModal open={workerLimitOpen} onClose={() => setWorkerLimitOpen(false)} />
       <RewindModal />
       <ArtifactStudioModal />
+      <AnalyticsModal />
+      <ReleaseNotesModal />
       <Lightbox />
       <ToastContainer />
     </>
