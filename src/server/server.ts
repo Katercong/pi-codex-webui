@@ -24,6 +24,7 @@ import { PanelsService } from "./panels-service.js";
 import { gzip } from "node:zlib";
 import crypto from "node:crypto";
 import { WebUiUpdateService, type WebUiUpdateOptions } from "./webui-update-service.js";
+import { AnalyticsService } from "./analytics-service.js";
 import type { RenameWorkspaceRequest, MkdirWorkspaceRequest, MkdirWorkspaceResponse, WebUiUpdateConfigUpdateRequest } from "../shared/protocol.js";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
@@ -520,6 +521,8 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
 
   const pathGuard = new PathGuard();
   const sessionIndex = new SessionIndex(agentDir);
+  const analyticsService = new AnalyticsService({ agentDir, pathGuard,
+    listAllowedWorkspaces: () => sessionIndex.listWorkspaces().map((workspace) => workspace.path) });
   const uploadsService = new UploadsService(agentDir);
   const feedbackService = new FeedbackService(agentDir);
   const resources = new Resources(agentDir, pathGuard, { piBin: options.piBin, ...options.resourcesOptions });
@@ -1633,6 +1636,14 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
 
     /* ------------------------------ 系统指标 ------------------------------ */
 
+    if (method === "GET" && pathname === "/api/analytics") {
+      sendJson(res, 200, await analyticsService.getAnalytics({
+        cwd: url.searchParams.get("cwd") || undefined,
+        days: url.searchParams.get("days") || undefined,
+      }));
+      return;
+    }
+
     if (method === "GET" && pathname === "/api/system/metrics") {
       sendJson(res, 200, workerPool.getSystemMetrics());
       return;
@@ -1720,6 +1731,10 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         throw new ServerApiError("BAD_REQUEST", "启用自动更新需要确认", 400);
       }
       sendJson(res, 200, await updater.updateConfig(body));
+      return;
+    }
+    if (method === "GET" && pathname === "/api/system/release-notes") {
+      sendJson(res, 200, updater.getCurrentReleaseNote());
       return;
     }
     if (method === "POST" && pathname === "/api/system/webui-update/check") {
@@ -2863,6 +2878,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         await mcpPool.disposeAll();
         await workerPool.disposeAll();
         artifactsService.close();
+        analyticsService.close();
         sessionIndex.close();
         for (const result of closed) if (result.status === "rejected") throw result.reason;
       })();
