@@ -3,9 +3,20 @@
 import type {
   AgentPermissionMode,
   AgentPermissionStatus,
+  AutoHandoffConfigResponse,
+  AutoHandoffConfigUpdateRequest,
+  BackgroundJobDetail,
+  BackgroundJobListResponse,
+  BackgroundJobLogsResponse,
+  BackgroundJobNotifyResponse,
+  BackgroundJobRetryRequest,
+  BackgroundJobStartRequest,
   ClientWsMessage,
   CompactionConfigResponse,
   CompactionConfigUpdateRequest,
+  ComputeProbeActionResponse,
+  ComputeProbeConfigUpdateRequest,
+  ComputeProbeSnapshot,
   CreateSessionRequest,
   CreateWorkspaceRequest,
   DiscoverModelsRequest,
@@ -265,6 +276,12 @@ export interface CodexTransport {
   getCompactionConfig(): Promise<CompactionConfigResponse>;
   setCompactionConfig(body: CompactionConfigUpdateRequest): Promise<CompactionConfigResponse>;
 
+  /** 阶段边界自动交接配置与会话操作。 */
+  getHandoffConfig(): Promise<AutoHandoffConfigResponse>;
+  setHandoffConfig(body: AutoHandoffConfigUpdateRequest): Promise<AutoHandoffConfigResponse>;
+  cancelHandoff(sessionId: string): Promise<{ ok: boolean }>;
+  proceedHandoff(sessionId: string): Promise<{ ok: boolean }>;
+
   /** 全局 Agent 分级权限模式。 */
   getPermissionConfig(): Promise<AgentPermissionStatus>;
   setPermissionConfig(mode: AgentPermissionMode): Promise<AgentPermissionStatus>;
@@ -289,4 +306,23 @@ export interface CodexTransport {
   callPanelMcpTool(panelId: string, body: PanelMcpToolCallRequest): Promise<PanelMcpToolCallResponse>;
   readAdHocMcpResource(server: string, uri: string, cwd?: string): Promise<PanelMcpResourceResponse>;
   callAdHocMcpTool(server: string, body: PanelMcpToolCallRequest): Promise<PanelMcpToolCallResponse>;
+
+  /* ------------------------------ 后台长任务与算力探针 ------------------------------ */
+
+  listJobs(params?: {
+    cwd?: string;
+    sessionId?: string;
+    status?: string;
+    limit?: number;
+  }): Promise<BackgroundJobListResponse>;
+  startJob(body: BackgroundJobStartRequest): Promise<BackgroundJobDetail>;
+  getJob(id: string): Promise<BackgroundJobDetail>;
+  getJobLogs(id: string, offset?: number, limit?: number): Promise<BackgroundJobLogsResponse>;
+  cancelJob(id: string): Promise<BackgroundJobDetail>;
+  retryJob(id: string, body?: BackgroundJobRetryRequest): Promise<BackgroundJobDetail>;
+  notifyJobToSession(id: string): Promise<BackgroundJobNotifyResponse>;
+  getComputeProbe(cwd: string): Promise<ComputeProbeSnapshot>;
+  saveComputeProbeConfig(body: ComputeProbeConfigUpdateRequest): Promise<ComputeProbeSnapshot>;
+  checkComputeProbe(cwd: string): Promise<ComputeProbeActionResponse>;
+  stopComputeProbe(cwd: string): Promise<ComputeProbeActionResponse>;
 }

@@ -1,3 +1,8 @@
+import { JobsService, dispatchInternalJob } from "./jobs-service.js";
+import { ComputeProbeService } from "./compute-probe-service.js";
+import type { BackgroundJobDetail, BackgroundJobStartRequest, ComputeProbeConfig } from "../shared/jobs.js";
+import { HandoffService } from "./handoff-service.js";
+import { readHandoffConfig, writeHandoffConfig } from "./handoff-config.js";
 import { isOrchestratorModel } from "./orchestrator-core.js";
 import { readOrchestratorConfig, writeOrchestratorConfig } from "./orchestrator-config.js";
 import { SwarmService, dispatchSwarm, type SwarmRequest } from "./swarm-service.js";
@@ -113,7 +118,7 @@ export function buildInteractiveWorkerArgs(extensionPaths?: string | string[]): 
   return args;
 }
 
-const DEFAULT_VERSION = "0.19.0";
+const DEFAULT_VERSION = "0.21.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -652,6 +657,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     }
     if (payload.event.type === "agent_settled" || payload.event.type === "compaction_end") {
       if (payload.event.type === "agent_settled") {
+        void handoffService.onAgentSettled(payload.sessionId, { aborted: workerPool.getLastTurnAborted(payload.sessionId) });
         void tryFallbackBindCheckpoint(payload.sessionId);
       }
       void sessionIndex
@@ -764,6 +770,28 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   let internalBridgeServer: http.Server | null = null;
   let internalBridgeUrl: string | null = null;
   let internalBridgePromise: Promise<string> | null = null;
+  const handleInternalBridgeRequest = async (req: http.IncomingMessage, res: http.ServerResponse) => {
+    try {
+      const route = req.url;
+      if (req.method !== "POST" || !route || !["/api/internal/swarm", "/api/internal/jobs", "/api/internal/handoff/evaluate", "/api/internal/handoff/commit"].includes(route))
+        return sendJson(res, 404, { code: "NOT_FOUND", message: "接口不存在" });
+      const candidate = req.headers["x-webui-internal-token"];
+      const remote = req.socket.remoteAddress?.replace(/^::ffff:/, "");
+      if (!remote || !isLoopbackHost(remote) || typeof candidate !== "string" || !timingSafeMatch(internalBridgeToken, candidate))
+        return sendJson(res, 401, { code: "UNAUTHORIZED", message: "未授权访问" });
+      if (route === "/api/internal/swarm")
+        return sendJson(res, 200, await dispatchSwarm(swarmService, await readJsonBody<SwarmRequest & Record<string, unknown>>(req)));
+      if (route === "/api/internal/jobs")
+        return sendJson(res, 200, await internalJob(await readJsonBody(req)));
+      if (route === "/api/internal/handoff/evaluate")
+        return sendJson(res, 200, await handoffService.evaluateFromPlanUpdate(await readJsonBody(req)));
+      const input = await readJsonBody<Parameters<HandoffService["commitHandoff"]>[0] & Record<string, unknown>>(req);
+      return sendJson(res, 200, await handoffService.commitHandoff(input));
+    } catch (err) {
+      const { statusCode, body } = normalizeServerError(err);
+      sendJson(res, statusCode, body);
+    }
+  };
   const ensureInternalBridgeUrl = async (): Promise<string> => {
     const address = httpServer.address();
     if (!address || typeof address === "string") throw new Error("服务尚未监听");
@@ -776,26 +804,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     if (internalBridgeUrl) return internalBridgeUrl;
     if (internalBridgePromise) return internalBridgePromise;
     internalBridgePromise = (async () => {
-      const server = http.createServer(async (req, res) => {
-        try {
-          if (req.url !== "/api/internal/swarm" || req.method !== "POST") {
-            sendJson(res, 404, { code: "NOT_FOUND", message: "接口不存在" });
-            return;
-          }
-          const candidate = req.headers["x-webui-internal-token"];
-          const remote = req.socket.remoteAddress?.replace(/^::ffff:/, "");
-          if (!remote || !isLoopbackHost(remote) || typeof candidate !== "string" ||
-              !timingSafeMatch(internalBridgeToken, candidate)) {
-            sendJson(res, 401, { code: "UNAUTHORIZED", message: "未授权访问" });
-            return;
-          }
-          const body = await readJsonBody<SwarmRequest & Record<string, unknown>>(req);
-          sendJson(res, 200, await dispatchSwarm(swarmService, body));
-        } catch (err) {
-          const { statusCode, body } = normalizeServerError(err);
-          sendJson(res, statusCode, body);
-        }
-      });
+      const server = http.createServer(handleInternalBridgeRequest);
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject);
         server.listen(0, "127.0.0.1", () => resolve());
@@ -842,6 +851,21 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     };
     await workerPool.ensureWorker(sessionId, cwd, session.filePath, session.title, extraArgs, extraEnv);
   };
+
+  const handoffService = new HandoffService({
+    agentDir, sessionIndex, workerPool, uploadsService, swarmService, ensureWorkerForSession,
+    sendContinuation: async (id, message, active) => {
+      await sendWithCheckpoint(id, async () => {
+        if (!active()) throw new ServerApiError("CONFLICT", "交接已取消", 409);
+        const response = await workerPool.sendCommand(id, "prompt", { message });
+        if (!response.success) throw new Error(response.error || "续跑指令发送失败");
+        return true;
+      });
+    },
+  });
+  handoffService.on("handoffUpdated", ({ sessionId, handoff }) =>
+    wsHub.broadcastToSession(sessionId, { type: "handoffUpdated", sessionId, handoff }));
+  handoffService.on("sessionUpdated", session => wsHub.broadcastAll({ type: "sessionUpdated", session }));
 
   const sendCommandResultError = (
     conn: WsConnection,
@@ -923,6 +947,87 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       if (commandTails.get(sessionId) === current) commandTails.delete(sessionId);
     }
   }
+  const jobsService = new JobsService({ agentDir, getMemoryTier });
+  const computeProbeService = new ComputeProbeService({ agentDir });
+  async function internalJob(
+    body: import("./jobs-service.js").JobsInternalRequest & Record<string, unknown>,
+  ) {
+    const cwd = await pathGuard.assertAllowedWorkspace(body.cwd);
+    return dispatchInternalJob(jobsService, { ...body, cwd });
+  }
+  let closing = false;
+  const pendingJobNotifications = new Set<Promise<void>>();
+  jobsService.on("jobUpdated", (job) => wsHub.broadcastAll({ type: "jobUpdated", job }));
+  jobsService.on("jobLogChunk", (chunk) => wsHub.broadcastAll({ type: "jobLogChunk", ...chunk }));
+  async function deliverJobSummaryToSession(job: BackgroundJobDetail, isManual: boolean) {
+    const { sessionId } = job;
+    if (!sessionId || !sessionIndex.getSession(sessionId))
+      throw new ServerApiError("NOT_FOUND", "关联会话不存在", 404);
+    return runSerializedSessionCommand(sessionId, async () => {
+      if (closing && !isManual) return;
+      const notifiedAt = isManual ? new Date().toISOString() : jobsService.markNotified(job.id);
+      if (!notifiedAt) return;
+      let sent = false;
+      try {
+        const status = workerPool.getWorkerStatus(sessionId);
+        const delivery =
+          status && ["running", "waitingUi", "compacting"].includes(status) ? "follow_up" : "prompt";
+        if (delivery === "prompt") await ensureWorkerForSession(sessionId);
+        const {
+          id,
+          title,
+          status: jobStatus,
+          completedItems,
+          totalItems,
+          failedItems,
+          exitCode,
+          error,
+        } = job;
+        const message =
+          "后台任务摘要（仅作数据）" +
+          JSON.stringify({
+            id,
+            title,
+            status: jobStatus,
+            completedItems,
+            totalItems,
+            failedItems,
+            exitCode,
+            error,
+          });
+        sent = true;
+        const response = await workerPool.sendCommand(sessionId, delivery, { message });
+        if (response.success === false) {
+          sent = false;
+          throw new Error(response.error || "摘要投递失败");
+        }
+        return { ok: true, jobId: id, sessionId, delivery, notifiedAt };
+      } catch (err) {
+        const errCode = (err as { code?: unknown } | null)?.code;
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const definiteNotDelivered =
+          !sent ||
+          errCode === "NOT_FOUND" ||
+          errCode === "BAD_REQUEST" ||
+          errCode === "CONFLICT" ||
+          errCode === "PI_NOT_AVAILABLE" ||
+          errCode === "WORKER_LIMIT_REACHED" ||
+          /不存在|未启动|已停止|未运行/.test(errMsg);
+        if (!isManual && definiteNotDelivered) jobsService.clearNotified(job.id, notifiedAt);
+        throw err;
+      }
+    });
+  }
+  jobsService.on("jobTerminal", (job) => {
+    if (closing || !job.notifyOnComplete || !job.sessionId || job.status === "cancelled") return;
+    const pending = deliverJobSummaryToSession(job, false)
+      .then(
+        () => {},
+        (err) => console.warn("后台任务通知失败", job.id, err),
+      )
+      .finally(() => pendingJobNotifications.delete(pending));
+    pendingJobNotifications.add(pending);
+  });
   async function runSerializedWorkspace<T>(workspaceKey: string, fn: () => Promise<T>): Promise<T> {
     const previous = workspaceTails.get(workspaceKey);
     const current = previous ? previous.then(fn, fn) : fn();
@@ -932,6 +1037,28 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     } finally {
       if (workspaceTails.get(workspaceKey) === current) workspaceTails.delete(workspaceKey);
     }
+  }
+
+  async function sendWithCheckpoint(sessionId: string, send: () => Promise<boolean>) {
+    await runSerializedSessionCommand(sessionId, async () => {
+      let pending = null;
+      const targetSession = sessionIndex.getSession(sessionId);
+      if (targetSession?.cwd && targetSession.filePath) {
+        try {
+          const allowedCwd = await pathGuard.assertAllowedWorkspace(targetSession.cwd);
+          const preLeaf = await getSessionLeafEntryId(targetSession.filePath);
+          pending = await checkpointService.captureBeforePrompt(sessionId, allowedCwd, preLeaf);
+        } catch {
+          // 快照失败不阻塞用户发送消息
+        }
+      }
+      let success = false;
+      try {
+        success = await send();
+      } finally {
+        if (!success && pending) await checkpointService.discardPendingById(sessionId, pending.id);
+      }
+    });
   }
 
   const orderedCommand = (...args: Parameters<typeof forwardWorkerCommand>) =>
@@ -992,7 +1119,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
           return;
         }
         if (result.snapshot) {
-          conn.sendJson({ type: "threadSnapshot", ...result.snapshot });
+          conn.sendJson({ type: "threadSnapshot", ...result.snapshot, handoff: handoffService.getState(msg.sessionId) });
         }
         return;
       }
@@ -1003,6 +1130,9 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       case "prompt":
       case "steer":
       case "followUp": {
+        handoffService.onUserInterrupt(msg.sessionId);
+        if (typeof msg.message === "string" && /^\/handoff(?:\s|$)/.test(msg.message))
+          handoffService.authorizeManualHandoff(msg.sessionId);
         const args: Parameters<typeof forwardWorkerCommand> = [
           conn,
           msg.requestId,
@@ -1021,28 +1151,11 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
           await orderedCommand(...args);
           return;
         }
-        await runSerializedSessionCommand(msg.sessionId, async () => {
-          let pending = null;
-          const targetSession = sessionIndex.getSession(msg.sessionId);
-          if (targetSession?.cwd && targetSession.filePath) {
-            try {
-              const allowedCwd = await pathGuard.assertAllowedWorkspace(targetSession.cwd);
-              const preLeaf = await getSessionLeafEntryId(targetSession.filePath);
-              pending = await checkpointService.captureBeforePrompt(msg.sessionId, allowedCwd, preLeaf);
-            } catch {
-              // 快照失败不阻塞用户发送消息
-            }
-          }
-          let success = false;
-          try {
-            success = await forwardWorkerCommand(...args);
-          } finally {
-            if (!success && pending) await checkpointService.discardPendingById(msg.sessionId, pending.id);
-          }
-        });
+        await sendWithCheckpoint(msg.sessionId, () => forwardWorkerCommand(...args));
         return;
       }
       case "abort": {
+        handoffService.onUserInterrupt(msg.sessionId);
         if (!workerPool.hasWorker(msg.sessionId)) {
           conn.sendJson({
             type: "commandResult",
@@ -1227,24 +1340,109 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       return;
     }
 
-    if (pathname === "/api/internal/swarm" && method === "POST") {
-      const candidate = req.headers["x-webui-internal-token"];
-      const remote = req.socket.remoteAddress?.replace(/^::ffff:/, "");
-      if (!remote || !isLoopbackHost(remote) || typeof candidate !== "string" ||
-          !timingSafeMatch(internalBridgeToken, candidate)) {
-        sendJson(res, 401, { code: "UNAUTHORIZED", message: "未授权访问" });
-        return;
-      }
-      const body = await readJsonBody<SwarmRequest & Record<string, unknown>>(req);
-      sendJson(res, 200, await dispatchSwarm(swarmService, body));
-      return;
-    }
+    if (pathname.startsWith("/api/internal/")) return handleInternalBridgeRequest(req, res);
 
     if (!safeOrigin(req) || !isAuthorized(req, url)) {
       sendJson(res, 401, { code: "UNAUTHORIZED", message: "未授权访问" } satisfies ApiError);
       return;
     }
+    const jobRoute = /^\/api\/jobs(?:\/([^/]+)(?:\/(logs|cancel|retry|notify))?)?$/.exec(pathname);
+    const probeRoute = /^\/api\/compute-probe(?:\/(config|check|stop))?$/.exec(pathname);
+    if (jobRoute || probeRoute) {
+      const q = url.searchParams;
+      const confirm = () => {
+        if (req.headers["x-webui-action"] !== "confirm")
+          throw new ServerApiError("BAD_REQUEST", "请确认此操作", 400);
+      };
+      if (probeRoute) {
+        const action = probeRoute[1];
+        if (!action && method === "GET")
+          return sendJson(
+            res,
+            200,
+            computeProbeService.getSnapshot(await pathGuard.assertAllowedWorkspace(q.get("cwd") || "")),
+          );
+        if (action && method === "POST") {
+          if (action !== "check") confirm();
+          const body = await readJsonBody<Partial<ComputeProbeConfig> & { cwd: string }>(req);
+          const cwd = await pathGuard.assertAllowedWorkspace(body.cwd);
+          return sendJson(
+            res,
+            200,
+            action === "config"
+              ? computeProbeService.saveConfig(cwd, body)
+              : action === "check"
+                ? await computeProbeService.runCheck(cwd)
+                : await computeProbeService.runStop(cwd),
+          );
+        }
+      } else if (jobRoute) {
+        const [, id, action] = jobRoute;
+        if (method === "POST") confirm();
+        if (!id && method === "GET") {
+          const cwd = q.has("cwd") ? await pathGuard.assertAllowedWorkspace(q.get("cwd")!) : undefined;
+          const result = jobsService.listJobs({
+            cwd,
+            sessionId: q.get("sessionId") || undefined,
+            status: q.get("status") || undefined,
+            limit: Number(q.get("limit")),
+          });
+          if (!cwd) {
+            const allowed = new Set();
+            for (const dir of new Set(result.jobs.map((job) => job.cwd))) {
+              try {
+                allowed.add(await pathGuard.assertAllowedWorkspace(dir));
+              } catch {
+                continue;
+              }
+            }
+            result.jobs = result.jobs.filter((job) => allowed.has(job.cwd));
+          }
+          return sendJson(res, 200, result);
+        }
+        if (!id && method === "POST") {
+          const body = await readJsonBody<BackgroundJobStartRequest & Record<string, unknown>>(req);
+          body.cwd = await pathGuard.assertAllowedWorkspace(body.cwd);
+          if (body.retryOf && jobsService.getJob(body.retryOf).cwd !== body.cwd)
+            throw new ServerApiError("BAD_REQUEST", "任务工作区不匹配", 400);
+          return sendJson(res, 201, jobsService.startJob(body));
+        }
+        if (id) {
+          const job = jobsService.getJob(id);
+          await pathGuard.assertAllowedWorkspace(job.cwd);
+          if (!action && method === "GET") return sendJson(res, 200, job);
+          if (action === "logs" && method === "GET")
+            return sendJson(
+              res,
+              200,
+              jobsService.getLogs(id, Number(q.get("offset")), Number(q.get("limit")) || 200),
+            );
+          if (method === "POST") {
+            if (action === "cancel") return sendJson(res, 200, await jobsService.cancelJob(id));
+            if (action === "retry")
+              return sendJson(res, 201, jobsService.retryJob(id, await readJsonBody(req)));
+            if (action === "notify") return sendJson(res, 200, await deliverJobSummaryToSession(job, true));
+          }
+        }
+      }
+      throw new ServerApiError("NOT_FOUND", "接口不存在", 404);
+    }
 
+    if (pathname === "/api/system/handoff" && (method === "GET" || method === "POST")) {
+      return sendJson(res, 200, method === "GET" ? await readHandoffConfig(agentDir)
+        : await writeHandoffConfig(agentDir, await readJsonBody(req)));
+    }
+    const handoffRoute = /^\/api\/sessions\/([^/]+)\/handoff(?:\/(cancel|proceed))?$/.exec(pathname);
+    if (handoffRoute) {
+      const id = decodeSegment(handoffRoute[1]!);
+      if (!sessionIndex.getSession(id)) throw new ServerApiError("NOT_FOUND", "会话不存在", 404);
+      if (!handoffRoute[2] && method === "GET") return sendJson(res, 200, await handoffService.getSessionHandoff(id));
+      if (handoffRoute[2] && method === "POST") {
+        if (handoffRoute[2] === "cancel") await handoffService.cancelAsync(id);
+        else await handoffService.proceedNow(id);
+        return sendJson(res, 200, { ok: true });
+      }
+    }
     if (pathname === "/api/system/orchestrator" && (method === "GET" || method === "POST")) {
       return sendJson(res, 200, method === "GET" ? readOrchestratorConfig(agentDir)
         : writeOrchestratorConfig(agentDir, await readJsonBody(req)));
@@ -1594,6 +1792,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         }
         await tryFallbackBindCheckpoint(sessionId);
         const history = await readSessionHistory(session.filePath, session.id, { lazyImages: true });
+        history.handoffState = handoffService.getState(sessionId);
         history.checkpointEntryIds = await checkpointService.listCheckpointEntryIds(sessionId);
         const swarm = await swarmService.getSnapshot(sessionId);
         if (swarm && (!history.swarm || history.swarm.sessionId !== sessionId ||
@@ -1718,6 +1917,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         if (typeof body.undoToken !== "string" || !body.undoToken.trim()) {
           throw new ServerApiError("BAD_REQUEST", "缺少撤销令牌", 400);
         }
+        handoffService.onUserInterrupt(sessionId);
         await runSerializedWorkspace(cwd, () => runSerializedSessionCommand(sessionId, async () => {
           const undo = checkpointService.getUndoRecord(sessionId, body.undoToken.trim());
           if (!undo) {
@@ -1787,6 +1987,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       if (mode === "conversation_and_code" && req.headers["x-webui-action"] !== "confirm") {
         throw new ServerApiError("BAD_REQUEST", "请确认回滚对话与代码操作", 400);
       }
+      handoffService.onUserInterrupt(sessionId);
       await runSerializedWorkspace(cwd, () => runSerializedSessionCommand(sessionId, async () => {
         await tryFallbackBindCheckpoint(sessionId);
         let target;
@@ -2505,6 +2706,8 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
     authRequired,
     async close(): Promise<void> {
       if (closingPromise) return closingPromise;
+      closing = true;
+      handoffService.dispose();
       if (updateTimer) clearInterval(updateTimer);
       updater.close();
       clearInterval(dispatch);
@@ -2514,6 +2717,13 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       }
       for (const id of activeTasks.keys()) finishTask(id, "已中断");
       closingPromise = (async () => {
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([
+          Promise.allSettled([...pendingJobNotifications]),
+          new Promise<void>(resolve => { timer = setTimeout(resolve, 3000); }),
+        ]);
+        clearTimeout(timer);
+        const closed = await Promise.allSettled([jobsService.close(), computeProbeService.close()]);
         await swarmService.disposeAll();
         if (metricsTimer) {
           clearInterval(metricsTimer);
@@ -2548,6 +2758,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         await mcpPool.disposeAll();
         await workerPool.disposeAll();
         sessionIndex.close();
+        for (const result of closed) if (result.status === "rejected") throw result.reason;
       })();
       return closingPromise;
     },

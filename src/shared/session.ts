@@ -8,6 +8,7 @@ import type { WorkerStatus } from "./system.js";
 import type { ToolUiResourceRef } from "./panels.js";
 import type { TaskPlanSnapshot } from "./plan.js";
 import type { SwarmSessionSnapshot } from "./swarm.js";
+import type { HandoffLinkInfo, HandoffRuntimeState } from "./handoff.js";
 
 /** Workspace 摘要（SPEC §8.2）。 */
 export interface WorkspaceSummary {
@@ -187,6 +188,9 @@ export interface SessionHistoryResponse {
   latestPlan?: TaskPlanSnapshot | null;
   swarm?: SwarmSessionSnapshot | null;
   checkpointEntryIds?: string[];
+  handoffIncoming?: HandoffLinkInfo | null;
+  handoffOutgoing?: HandoffLinkInfo | null;
+  handoffState?: HandoffRuntimeState | null;
 }
 
 /** Extension UI 阻塞弹窗方法（SPEC §4.4）。 */

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { SessionTitleInput } from "../ui/SessionTitleInput";
 import { useApp } from "../../state/AppProvider";
-import { IconDrawerRight, IconNewSession, IconSidebarLeft } from "../ui/Icons";
+import { IconActivity, IconDrawerRight, IconNewSession, IconSidebarLeft } from "../ui/Icons";
 
 export interface ChatHeaderProps {
   onOpenNewSession?: () => void;
@@ -23,7 +23,23 @@ export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
     connectionState,
 
     changes,
+    jobs,
+    drawerTab,
+    openJobsDrawer,
   } = useApp();
+
+  const activeJobs = jobs.filter((j) => j.status === "running" || j.status === "queued");
+  const errorJobs = jobs.filter((j) => j.status === "failed" || j.status === "partial");
+  const showJobsCapsule = activeJobs.length > 0 || errorJobs.length > 0 || (drawerOpen && drawerTab === "jobs");
+  const primaryActiveJob = activeJobs[0];
+  const jobsCapsuleLabel =
+    activeJobs.length > 0
+      ? primaryActiveJob && primaryActiveJob.totalItems > 0 && activeJobs.length === 1
+        ? `任务 ${primaryActiveJob.completedItems}/${primaryActiveJob.totalItems}`
+        : `任务 ${activeJobs.length}`
+      : errorJobs.length > 0
+        ? `任务异常 ${errorJobs.length}`
+        : "任务";
 
   const [editing, setEditing] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
@@ -124,6 +140,25 @@ export function ChatHeader({ onOpenNewSession }: ChatHeaderProps) {
           <span className={`ssh-dot ${connectionState}`} aria-hidden="true" />
           <span className="ssh-label">{sshLabel}</span>
         </span>
+
+        {showJobsCapsule && (
+          <button
+            type="button"
+            className={`text-btn bordered topbar-job-capsule${activeJobs.length > 0 ? " is-running" : errorJobs.length > 0 ? " is-warn" : ""}`}
+            aria-pressed={drawerOpen && drawerTab === "jobs"}
+            title="打开后台任务控制面"
+            onClick={() => openJobsDrawer(primaryActiveJob?.id)}
+          >
+            {activeJobs.length > 0 ? (
+              <span className="status-dot running" />
+            ) : errorJobs.length > 0 ? (
+              <span className="status-dot err" />
+            ) : (
+              <IconActivity className="topbar-job-icon" />
+            )}
+            <span className="tnum">{jobsCapsuleLabel}</span>
+          </button>
+        )}
 
         <button
           type="button"

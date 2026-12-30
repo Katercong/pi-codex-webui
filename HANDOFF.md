@@ -1,4 +1,4 @@
-# v0.19.0 开发交接
+# v0.21.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -14,12 +14,29 @@
 
 ## 近期更新记录
 
+- **`/plan` 阶段边界自动交接与同项目新会话接力（v0.21.0）**：
+  - **共享契约与规范（`src/shared/handoff.ts`、`session.ts`、`protocol.ts`、`SPEC.md`）**：新增 `AutoHandoffConfig`（默认关闭、占比 `65%`、最低 `30K` Token、上限 `3` 次、倒计时 `5` 秒、可选同步工作区文件）、`HandoffLinkInfo`、`HandoffRuntimeState`、`webui-handoff` 自定义条目与 WS `handoffUpdated` 事件。
+  - **5 重门禁与安全服务（`handoff-config.ts`、`handoff-core.ts`、`handoff-service.ts`）**：实现阶段边界检测（`failed=0`/`in_progress=0`/`pending>0` 且至少 1 步实质 `done`）、当前上下文占用门禁、深度上限/阶段幂等/防死循环、现场安全（无待确认 UI 与运行中 Swarm）；交接文档默认 `0o600` 原子写入 `<agentDir>/handoffs/`（非 `read_only` 时可选安全同步工作区文件，逐级 `mkdir`/`lstat`/`realpath` + `O_EXCL|O_NOFOLLOW` + 父目录 `dev/ino` 复核）；每会话单调 `epoch` 与共享单飞锁保护提交/接力，拒绝无 `/handoff` 指令的 `manual` 提交。
+  - **完整接力闭环与加固（`server.ts`、`session-reader.ts`、`session-index.ts`、`orchestrator-core.ts`、`webui-tools-extension.ts`、`worker-pool.ts`）**：新增 `/handoff` 无状态展开、`handoff_commit` 工具、`plan_update` 自动评估与提交后本轮写拦截；流式 `steer`/`followUp` 发送 `/handoff` 亦登记一次性手动授权；`cancelAsync` 等待在途提交落盘，取消时清理未发消息的孤立草稿；`/rewind` 与 `/rewind/undo` 自动中断交接定时器；先回收空闲旧 Worker 再建同 `cwd` 新会话继承模型/思考/计划与双向谱系；续跑复用 `sendWithCheckpoint` 并做超时防重发检查，仅发送成功后落盘 `outgoing`；统一内部回环处理器同时服务 `/api/internal/swarm`、`/api/internal/jobs` 与 `/api/internal/handoff/*`。
+  - **桌面前端与回归（`CompactPopover.tsx`、`Composer.tsx`、`SlashCommandPopover.tsx`、`HandoffBanner.tsx`、`ChatPane.tsx`、`stageModel.ts`、`AppProvider.tsx`、`browser-handoff.mjs`）**：`CompactPopover` 新增「上下文压缩」（默认）|「自动交接」双标签；`/` 菜单预置 `/handoff`；对话区新增双向关联跳转条与无 `role="timer"` 倒计时/立即/取消条，完成自动切换新会话并继承 `TaskPlanCard`。
+  - **审查与验证**：经双轮 Codex CLI 只读审查与 TDD 加固（含 `steer`/`followUp` 授权、孤立草稿清理、RPC 超时防重发与 `cancelAsync`）；`pnpm typecheck`、`pnpm build`、全量单测与集成测试及 6 套隔离浏览器回归（`browser-handoff`、`browser-compact-permissions`、`browser-jobs`、`browser-plan`、`browser-images`、`browser-swarm`）全部通过。
+
+- **后台长任务与算力控制面（v0.20.0）**：
+  - **共享契约与独立持久化底座（`src/shared/jobs.ts`、`protocol.ts`、`SPEC.md`、`jobs-service.ts`）**：新增 `BackgroundJobStatus`/`BackgroundJobItem`/`BackgroundJobSummary`/`BackgroundJobDetail` 与 `ComputeProbe*` 契约及 WS `jobUpdated`/`jobLogChunk` 事件；新增独立工作台库 `<agentDir>/webui-workbench.sqlite`（`0o600`、`WAL`、`foreign_keys = ON`、`user_version = 1`），落盘 `job_runs`/`job_items` 并与可丢弃会话索引缓存解耦，服务重启自动将遗留 `queued`/`running` 收敛为 `failed` 并保留已完成分项。
+  - **轻协议分项进度、断点续跑与进程组清理（`managed-command.ts`、`jobs-service.ts`）**：支持 stdout `@@WEBUI_JOB_EVENT@@ <json>` 与 `PI_WEBUI_JOB_EVENT_FILE` JSONL 增量分批上报（每批 `256 KiB`、`setImmediate` 让出事件循环、上限 `4 MiB` / `5000` 事件），`artifact` 路径强制工作区边界校验防穿越/符号链接逃逸；剔除子进程 `PI_WEBUI_INTERNAL_TOKEN`/`PI_WEBUI_INTERNAL_URL`；非 Windows 独立进程组管理（正常退出检查残留、`SIGTERM` → `3s` → `SIGKILL`、`500ms` 管道收尾防挂起）；严格 LF 分帧、超长行丢弃模式、UTF-8 边界安全截断、日志脱敏（内存/DB 尾部 `200` 行，磁盘 `512 KiB`）；支持 `partial` 终态判定与「仅重跑失败项」断点续跑。
+  - **事件驱动唤醒与自动重试护栏（`jobs-service.ts`、`server.ts`）**：任务终态（`succeeded`/`partial`/`failed`）可幂等自动唤醒原会话（空闲/冷态 `prompt`，繁忙 `follow_up`；`cancelled` 不自动唤醒）；明确投递失败自动释放 `notified_at`，关闭服务时限时等待在途通知；`rootJobId` 累计自动重试额度硬护栏（`maxAutoRetries` `0..5`，默认 `2`，Agent 超限返回 `409 CONFLICT`，手动重试不受阻断）；并发兄弟重试通过 SQLite `revision = MAX(revision, ?) + 1 RETURNING revision` 保证版本号单调递增。
+  - **可选算力探针（`compute-probe-service.ts`）**：按工作区 `cwd` 原子持久化 `<agentDir>/webui-compute-probes.json`（`0o600`，逐字段严格校验、损坏拒写拒执行），提供状态检测（无法识别语义返回 `unknown`）、带二次确认的安全停机、同 `cwd` 单飞互斥、末尾 `32 KiB` 安全缓冲与输出脱敏。
+  - **内置工具、权限与编排兼容（`webui-tools-extension.ts`、`permission-guard.ts`、`orchestrator-core.ts`、`server.ts`）**：注册 `job_start`/`job_status`/`job_logs`/`job_cancel`/`job_retry`；`/api/internal/jobs` 与 CLI 回退统一执行 `interactive: false` 服务端权限校验（非 `allow` 返回 `403 FORBIDDEN_PATH`）；Orchestrator 主模只读阶段仅放行 `job_status`/`job_logs`；`session_shutdown` 仅注册一次；保持 `pi-gemini-purge`、`PI_WEBUI_*` 与 `webui-swarm.json` 完全兼容。
+  - **桌面前端（`ChatHeader.tsx`、`AppShell.tsx`、`ReviewDrawer.tsx`、`JobsTab.tsx`、`AppProvider.tsx`、`liveTransport.ts`、`stageModel.ts`、`drawer.css`、`shell.css`）**：顶栏新增实时后台任务状态胶囊，右侧抽屉常驻「任务」Tab（修复 `--tab-count` 滑块适配 3/4 页签），支持算力探针配置（首次默认勾选启用）、行内二次确认停机/中止（`cwd` 绑定防跨工作区误停）、筛选、分项进度卡片、实时日志流（`revision` 防回退、`totalLines` 增量去重、旧 REST 列表不误删请求期间 WS 新推终态任务）。
+  - **审查与验证**：经两轮 Codex CLI 只读审查与 TDD 闭环全部 **3 项 P1 + 9 项 P2 + 3 项 P3**；`pnpm typecheck`、`pnpm build`、**211/211** 单测与集成测试（含 24 项 `jobs-and-probe.test.ts` 真实回环 HTTP 测试）以及 5 套隔离浏览器回归（`browser-jobs`、`browser-panels`、`browser-swarm`、`browser-images`、`browser-uploads`）全部通过。
+
 - **自定义内存策略持久化与图片上下文上限自定义/不限模式（v0.19.0）**：
   - **共享契约与规范（`src/shared/system.ts`、`SPEC.md`）**：新增 `PresetMemoryTier`、`MemoryPolicyUpdateRequest`，扩展 `MemoryTier = PresetMemoryTier | "custom"` 与 `ImageBudgetMb = number | null`。
   - **自定义内存策略（`memory-policy-config.ts`、`worker-pool.ts`、`swarm-service.ts`、`mcp-client.ts`、`server.ts`）**：新增 `custom` 档位（`maxWorkers` `1..64`、`idleTtlSec` `10..86400`）校验与 `0o600` 原子持久化（`webui-memory-policy.json`，损坏拒写，CLI `--max-workers`/`--idle-timeout` 启动优先）；Swarm 与 MCP 进程池通过 `resolvePresetMemoryTier` 统一映射至基础档位，保持 `webui-swarm.json` 三键结构、`pi-gemini-purge` 与 `PI_WEBUI_*` 完全兼容。
   - **图片上下文上限自定义与不限模式（`image-budget-core.ts`、`image-budget-extension.ts`、`server.ts`）**：在 `2 / 4 / 8 MB` 预设外支持任意 `>= 0.5 MB` 自定义上限（不设张数硬顶、不触发预设 `crowded` 收紧）与 `null` 不限模式（跳过 Read-Once 过期、压缩与淘汰，状态文案带「`· 不限`」，0 张图时保持返回空字符串）；写入前严格校验已有配置文件防止损坏覆盖，并修复 `patch.budgetMb !== undefined` 判断避免漏写 `null`。
   - **前端 UI 与回归修复（`SystemCapsule.tsx`、`AppShell.tsx`、`AppProvider.tsx`、`transport.ts`、`liveTransport.ts`、`shell.css`、`browser-images.mjs`、`browser-swarm.mjs`）**：内存档位新增「自定义」（进程数 + 空闲回收秒数，支持 Enter 应用与回显），顶栏徽标支持显示「自定义」；图片上下文上限新增「不限」与「自定义」（`>= 0.5 MB` 无上界）；扩充 `browser-images.mjs` 断言并同步更新 `browser-swarm.mjs` 中 `v0.18.0` 遗留的「版本与内核」/「WebUI 与 pi 内核」选择器。
-  - **验证**：`pnpm typecheck`、`pnpm build`、全量 **176/176** 单测与集成测试及隔离浏览器回归（`browser-images`、`browser-swarm`、`browser-panels`）全部通过。
+  - **JPEG `/9j/` 漏检修复、开销核算与 `413/502` 自适应降载（`image-budget-core.ts`、`image-budget-extension.ts`、`test/image-budget.test.ts`）**：新增 `isExternalImageRef` 修复 `/9j/` 开头 JPEG Base64 被误判为外部路径的问题（覆盖 `hasInlineImages` 与 `scan` 并按魔数兜底 MIME）；补全 `compactionSummary`/`branchSummary`/`bashExecution` 与实时协议开销扣减（兼容 OpenAI Chat `image_url`、Responses `input_image`、Anthropic `image.source.base64`、Gemini `inlineData`/`inline_data`）；剔除压缩边界前未固定旧图并阻止压缩后首条用户消息误提权为首轮参考图；全部档位（含「不限」）接入 `ImagePayloadRecoveryState`，单次尝试幂等去重、纯文本请求不误触发、遇 `413/502` 按三级阶梯为下次请求自动缩减/应急省略图片（受有限配置剩余预算约束，压缩或新轮次自动松绑），通知文案改为准确提示下次请求生效；新增 `0o600` 轮转脱敏诊断日志 `<agentDir>/cache/image-budget.log`（上限 `256 KiB`）。经 Codex CLI 只读审查并闭环 3 项 P1 + 1 项 P2（`input_image` 识别、退避受剩余有限预算约束、压缩后解除紧急零图、准确通知文案）。
+  - **验证**：`pnpm typecheck`、`pnpm build`、全量单测与集成测试及隔离浏览器回归通过。
 
 - **轻量一体产品化：`pi` 内核引导升级、`pi-gemini-purge` 一键挂载与容器化（v0.18.0）**：
   - **分支与原则**：基于 `feat/pi-runtime-onboarding` 开发（未直接 push 至受保护 `main`，未发 Release、未部署 VPS）。不拷贝、不修改 `pi` 内核源码，保持零 npm 运行时依赖与 `pi --mode rpc` 按需懒启动架构。

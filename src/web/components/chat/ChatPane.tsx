@@ -9,6 +9,7 @@ import { IconChevronDown } from "../ui/Icons";
 import { AskQuestionCard } from "./AskQuestionCard";
 import { ChatHeader } from "./ChatHeader";
 import { EmptyState } from "./EmptyState";
+import { HandoffBanner, HandoffLinkBar } from "./HandoffBanner";
 import { MessageBubble } from "./MessageBubble";
 import { LiveActivityBar } from "./RunStatusRow";
 import { hasTurnInlineLiveIndicator, shouldShowLiveActivityBar } from "./stageModel";
@@ -101,6 +102,12 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
     connectionState,
     sessionLatestPlan,
     sessionSwarm,
+    sessionHandoff,
+    handoffIncoming,
+    handoffOutgoing,
+    cancelHandoff,
+    proceedHandoff,
+    selectSession,
     processUi,
     setSelectedChangePath,
     setDrawerTab,
@@ -288,6 +295,12 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
 
       {bannerSlot}
 
+      <HandoffLinkBar
+        incoming={handoffIncoming}
+        outgoing={handoffOutgoing}
+        onJump={(targetId) => selectSession(targetId)}
+      />
+
       {firstUi && (
         <div className="ext-ui-banner" role="region" aria-label="待处理扩展请求">
           <div className="ext-ui-banner-info">
@@ -379,6 +392,13 @@ export function ChatPane({ onOpenModelManager, onOpenExtUi, composerSlot, banner
       </div>
 
       {showLiveActivityBar && <LiveActivityBar onJumpToActive={scrollToBottom} />}
+
+      <HandoffBanner
+        state={sessionHandoff}
+        onProceed={proceedHandoff}
+        onCancel={cancelHandoff}
+        onJump={(targetId) => selectSession(targetId)}
+      />
 
       {activeAskQuestion && <AskQuestionCard request={activeAskQuestion} />}
 

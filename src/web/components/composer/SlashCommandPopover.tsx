@@ -36,6 +36,12 @@ export const BUILTIN_SLASH_COMMANDS: SlashCommandItem[] = [
     description: "压缩当前会话上下文",
     argumentHint: null,
   },
+  {
+    name: "handoff",
+    source: "extension",
+    description: "整理交接文档并在同项目新会话继续",
+    argumentHint: "可选补充说明",
+  },
 ];
 
 const SOURCE_LABELS: Record<SlashCommandItem["source"], string> = {

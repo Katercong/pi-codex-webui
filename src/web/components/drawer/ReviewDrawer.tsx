@@ -4,20 +4,22 @@ import { useEffect } from "react";
 
 import "../../styles/drawer.css";
 
-import { useApp } from "../../state/AppProvider";
+import { useApp, type DrawerTab } from "../../state/AppProvider";
 import { IconClose } from "../ui/Icons";
 import { FilesPreviewTab } from "./FilesPreviewTab";
 import { GitChangesTab } from "./GitChangesTab";
+import { JobsTab } from "./JobsTab";
 import { PanelFrame } from "./PanelFrame";
 
 /**
- * 右侧审查抽屉：顶部分段切换「变更审查 (N)」「文件与图片」以及按需显示的「扩展面板」。
+ * 右侧审查抽屉：顶部分段切换「变更审查 (N)」「文件与图片」「任务」以及按需显示的「扩展面板」。
  */
 export function ReviewDrawer() {
-  const { drawerTab, setDrawerTab, setDrawerOpen, changes, panels, adHocPanel } = useApp();
+  const { drawerTab, setDrawerTab, setDrawerOpen, changes, jobs, panels, adHocPanel } = useApp();
   const hasPanels = panels.length > 0 || Boolean(adHocPanel);
+  const activeJobCount = jobs.filter((j) => j.status === "running" || j.status === "queued").length;
 
-  const visibleTabs: Array<"changes" | "files" | "panel"> = ["changes", "files"];
+  const visibleTabs: DrawerTab[] = ["changes", "files", "jobs"];
   if (hasPanels) visibleTabs.push("panel");
   const activeIndex = Math.max(0, visibleTabs.indexOf(drawerTab));
 
@@ -62,6 +64,16 @@ export function ReviewDrawer() {
           >
             <span>文件与图片</span>
           </button>
+          <button
+            type="button"
+            role="tab"
+            className="drawer-tab"
+            aria-selected={drawerTab === "jobs"}
+            onClick={() => setDrawerTab("jobs")}
+          >
+            <span>任务</span>
+            {activeJobCount > 0 && <span className="drawer-tab-count tnum">({activeJobCount})</span>}
+          </button>
           {hasPanels && (
             <button
               type="button"
@@ -91,6 +103,8 @@ export function ReviewDrawer() {
           <GitChangesTab />
         ) : drawerTab === "files" ? (
           <FilesPreviewTab />
+        ) : drawerTab === "jobs" ? (
+          <JobsTab />
         ) : (
           <PanelFrame />
         )}
