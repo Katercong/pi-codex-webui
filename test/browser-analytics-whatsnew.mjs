@@ -161,32 +161,28 @@ try {
   await postJson(`/api/artifacts/${encodeURIComponent(p2.id)}/reviews`, { reviewerKind: "vlm", verdict: "pass", score: 74 }, true);
   await postJson(`/api/artifacts/${encodeURIComponent(p2.id)}/reviews`, { reviewerKind: "human", verdict: "revise", note: "构图偏左" }, true);
 
-  // 1. 预置旧版本 localStorage -> 打开页面应自动弹出「已更新至 v0.21.0」
+  // 1. 预置旧版本 localStorage -> 打开页面应自动弹出「已更新至 v0.22.0」
   await page.addInitScript(() => {
-    window.localStorage.setItem("pi-codex-webui:last-seen-version", "0.20.0");
+    window.localStorage.setItem("pi-codex-webui:last-seen-version", "0.21.0");
   });
   await page.goto(server.url, { waitUntil: "networkidle" });
-  const rnDialog = page.getByRole("dialog", { name: /已更新至 v0\.21\.0/ });
+  const rnDialog = page.getByRole("dialog", { name: /已更新至 v0\.22\.0/ });
   await rnDialog.waitFor({ state: "visible" });
   await rnDialog.getByText("本地摘要").waitFor();
   await rnDialog.getByRole("button", { name: "我知道了" }).click();
   await rnDialog.waitFor({ state: "hidden" });
   assert.equal(
     await page.evaluate(() => window.localStorage.getItem("pi-codex-webui:last-seen-version")),
-    "0.21.0",
+    "0.22.0",
   );
 
-  // 2. 刷新页面不应重复弹出（remove init script effect by overriding storage before reload）
-  await page.goto(server.url, { waitUntil: "networkidle" });
-  await page.waitForTimeout(300);
-  // NOTE: addInitScript runs on every navigation, so clear it via fresh page to verify persistence cleanly
+  // 2. 刷新页面不应重复弹出（通过新页面验证已读版本持久化）
   const page2 = await context.newPage();
-  await page2.evaluate(() => window.localStorage.setItem("pi-codex-webui:last-seen-version", "0.21.0")).catch(() => {});
   await page2.goto(server.url, { waitUntil: "networkidle" });
-  await page2.evaluate(() => window.localStorage.setItem("pi-codex-webui:last-seen-version", "0.21.0"));
+  await page2.evaluate(() => window.localStorage.setItem("pi-codex-webui:last-seen-version", "0.22.0"));
   await page2.reload({ waitUntil: "networkidle" });
   await page2.waitForTimeout(350);
-  assert.equal(await page2.getByRole("dialog", { name: /已更新至 v0\.21\.0/ }).count(), 0, "已读版本刷新后不应重复弹窗");
+  assert.equal(await page2.getByRole("dialog", { name: /已更新至 v0\.22\.0/ }).count(), 0, "已读版本刷新后不应重复弹窗");
 
   const p2Errors = [];
   const p2Console = [];
@@ -201,7 +197,7 @@ try {
   const updDialog = page2.getByRole("dialog", { name: "WebUI 与 pi 内核" });
   await updDialog.waitFor({ state: "visible" });
   await updDialog.getByRole("button", { name: "本版更新说明" }).click();
-  const manualRn = page2.getByRole("dialog", { name: /版本说明 v0\.21\.0/ });
+  const manualRn = page2.getByRole("dialog", { name: /版本说明 v0\.22\.0/ });
   await manualRn.waitFor({ state: "visible" });
   await page2.keyboard.press("Escape");
   await manualRn.waitFor({ state: "hidden" });
@@ -243,11 +239,11 @@ try {
     await route.fulfill({
       response: res,
       contentType: "application/json",
-      body: JSON.stringify({ ...json, version: "0.22.0" }),
+      body: JSON.stringify({ ...json, version: "0.23.0" }),
     });
   });
   // 等待 5s 轮询触发一次版本检测
-  const hotRn = page2.getByRole("dialog", { name: /已更新至 v0\.22\.0/ });
+  const hotRn = page2.getByRole("dialog", { name: /已更新至 v0\.23\.0/ });
   await hotRn.waitFor({ state: "visible", timeout: 9000 });
   await hotRn.getByRole("button", { name: "刷新页面应用新界面" }).waitFor({ state: "visible" });
   await hotRn.getByRole("button", { name: "稍后刷新" }).click();

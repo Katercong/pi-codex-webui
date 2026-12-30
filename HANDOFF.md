@@ -1,4 +1,4 @@
-# v0.21.0 开发交接
+# v0.22.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,12 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **多模态产物评审台、轻量评测看板与更新说明弹窗（v0.22.0）**：
+  - **多模态产物评审台与 VLM 质检谱系（PR #8，`src/shared/artifacts.ts`、`src/server/png-metadata.ts`、`src/server/artifacts-service.ts`、`ArtifactsTab.tsx`、`ArtifactStudioModal.tsx`）**：复用 `webui-workbench.sqlite` 幂等迁移至 `user_version = 2`（`artifacts` 软关联 `job_id`、`artifact_reviews` 级联删除）；零依赖嗅探 PNG/JPEG/WebP 尺寸与 ComfyUI/A1111 生成参数（`16 MiB` 文件 / `2 MiB` 解压 / `16 KiB` 自动与 `64 KiB` 显式参数预算）；新增 SHA256 校验的 `GET /api/artifacts/:id/raw`（原图变更返回 `409` 防误展旧版）、目录批量导入、任务终态自动登记、人工与 VLM 双轨裁决、并排 A/B 对比与带真实 `batchId`/`groupKey`/`parentArtifactId` 的返工派发。
+  - **轻量可观测与评测看板（`src/shared/analytics.ts`、`src/server/analytics-service.ts`、`AnalyticsModal.tsx`、`analytics.css`）**：零新建表只读打开 `webui-workbench.sqlite` 统计单格/任务耗时（均值/P50/P95/最大）、重画率、成功率、脱敏高频失败 Top 6（排除跳过与取消）、VLM/人工 3×3 混淆矩阵与一致率、每日趋势及最近 12 批次直达评审台。
+  - **热更新/升级后更新内容弹窗（`src/shared/system.ts`、`webui-update-service.ts`、`ReleaseNotesModal.tsx`、`WebUiUpdateModal.tsx`、`AppProvider.tsx`）**：`fetchRelease()` 缓存 Release 标题与正文（UTF-8 截断 `32 KiB`），`applyUpdate()` 落盘 `installedRelease` 快照；新增 `GET /api/system/release-notes` 四级回退（安装快照 → 匹配最新版 → 本地 `HANDOFF.md` 全/半角版本节 → 兜底说明）；标签页内检测服务端版本升高或浏览器首次见到新版时自动弹出一次，并支持在「版本与内核」弹窗随时复看。
+  - **审查与兼容**：经多轮 Codex CLI 只读审查与 TDD 加固，完整保留 `pi-gemini-purge`、`PI_WEBUI_*` 与 `webui-swarm.json` 兼容。
 
 - **`/plan` 阶段边界自动交接与同项目新会话接力（v0.21.0）**：
   - **共享契约与规范（`src/shared/handoff.ts`、`session.ts`、`protocol.ts`、`SPEC.md`）**：新增 `AutoHandoffConfig`（默认关闭、占比 `65%`、最低 `30K` Token、上限 `3` 次、倒计时 `5` 秒、可选同步工作区文件）、`HandoffLinkInfo`、`HandoffRuntimeState`、`webui-handoff` 自定义条目与 WS `handoffUpdated` 事件。
