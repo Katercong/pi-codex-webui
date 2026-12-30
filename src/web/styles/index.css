@@ -4,6 +4,7 @@
 @import "./chat.css";
 @import "./composer.css";
 @import "./drawer.css";
+@import "./artifacts.css";
 @import "./overlays.css";
 
 /* 基础重置：颜色一律来自 #app[data-theme] 作用域的自定义属性，:root 不覆盖颜色 */

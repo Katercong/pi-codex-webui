@@ -756,4 +756,20 @@ describe("stageModel", () => {
     assert.equal(headerThinkingBuffering.label, "深度思考中…");
     assert.equal(headerThinkingBuffering.detail, "缓冲中");
   });
+
+  it("classifies artifact_review verdict enums in Simplified Chinese", () => {
+    const cases: Array<[string, string]> = [
+      ["pending", "待评"],
+      ["pass", "通过"],
+      ["revise", "返工"],
+      ["reject", "驳回"],
+    ];
+    for (const [verdict, expected] of cases) {
+      const cls = classifyTool(
+        makeTool({ toolCallId: `ar-${verdict}`, toolName: "artifact_review", args: { artifactId: "a1", verdict } }),
+      );
+      assert.equal(cls.target, expected);
+      assert.equal(cls.shortTarget, expected);
+    }
+  });
 });

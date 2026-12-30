@@ -3,6 +3,15 @@
 import type {
   AgentPermissionMode,
   AgentPermissionStatus,
+  ArtifactBatchSummary,
+  ArtifactDetail,
+  ArtifactImportDirRequest,
+  ArtifactImportDirResponse,
+  ArtifactListResponse,
+  ArtifactRegisterRequest,
+  ArtifactReviewRequest,
+  ArtifactReworkDispatchRequest,
+  ArtifactReworkDispatchResponse,
   AutoHandoffConfigResponse,
   AutoHandoffConfigUpdateRequest,
   BackgroundJobDetail,
@@ -181,6 +190,8 @@ export interface CodexTransport {
   readFsFile(cwd: string, rel: string): Promise<FsFilePreviewResponse>;
   /** 构造可直接用于 <img src> 的原始文件地址。 */
   rawFileUrl(cwd: string, rel: string): string;
+  /** 构造经 SHA256 校验的产物预览/原图地址。 */
+  rawArtifactUrl(id: string, width?: number): string;
   /** 流式上传本地文件到当前会话的上传目录。 */
   uploadFile(
     sessionId: string,
@@ -325,4 +336,25 @@ export interface CodexTransport {
   saveComputeProbeConfig(body: ComputeProbeConfigUpdateRequest): Promise<ComputeProbeSnapshot>;
   checkComputeProbe(cwd: string): Promise<ComputeProbeActionResponse>;
   stopComputeProbe(cwd: string): Promise<ComputeProbeActionResponse>;
+
+  /* ------------------------------ 多模态产物评审台 ------------------------------ */
+
+  listArtifacts(params?: {
+    cwd?: string;
+    batchId?: string;
+    groupKey?: string;
+    verdict?: string;
+    pinned?: boolean;
+    q?: string;
+    limit?: number;
+  }): Promise<ArtifactListResponse>;
+  registerArtifact(body: ArtifactRegisterRequest): Promise<ArtifactDetail>;
+  getArtifact(id: string): Promise<ArtifactDetail>;
+  reviewArtifact(id: string, body: ArtifactReviewRequest): Promise<ArtifactDetail>;
+  pinArtifact(id: string, pinned: boolean): Promise<ArtifactDetail>;
+  deleteArtifact(id: string): Promise<{ deleted: boolean; id: string }>;
+  importArtifactsDir(body: ArtifactImportDirRequest): Promise<ArtifactImportDirResponse>;
+  dispatchArtifactRework(body: ArtifactReworkDispatchRequest): Promise<ArtifactReworkDispatchResponse>;
 }
+
+export type { ArtifactBatchSummary };

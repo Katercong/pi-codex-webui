@@ -107,10 +107,12 @@ export class JobsService extends EventEmitter {
     fs.chmodSync(file, 0o600);
     this.db = new DatabaseSync(file);
     this.db
-      .exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA user_version=1;
+      .exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS job_runs(id TEXT PRIMARY KEY,session_id TEXT,cwd TEXT,title TEXT,command TEXT,status TEXT,stage TEXT,total_items INTEGER DEFAULT 0,completed_items INTEGER DEFAULT 0,failed_items INTEGER DEFAULT 0,running_items INTEGER DEFAULT 0,retry_of TEXT,root_job_id TEXT,attempt_number INTEGER DEFAULT 1,notify_on_complete INTEGER DEFAULT 0,max_auto_retries INTEGER DEFAULT 2,auto_retry_count INTEGER DEFAULT 0,selected_item_ids_json TEXT,exit_code INTEGER,signal TEXT,error TEXT,log_tail_json TEXT DEFAULT '[]',log_total_lines INTEGER DEFAULT 0,notified_at TEXT,created_at TEXT,started_at TEXT,finished_at TEXT,updated_at TEXT,duration_ms INTEGER,revision INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELETE CASCADE,item_id TEXT,ord INTEGER,label TEXT,status TEXT,stage TEXT,progress REAL,artifact_path TEXT,error TEXT,attempts INTEGER DEFAULT 0,duration_ms INTEGER,started_at TEXT,finished_at TEXT,meta_json TEXT,PRIMARY KEY(job_id,item_id));`);
     this.transaction(() => {
+      if (Number(this.db.prepare("PRAGMA user_version").get()?.user_version) < 1)
+        this.db.exec("PRAGMA user_version=1;");
       const time = now();
       this.db
         .prepare(
