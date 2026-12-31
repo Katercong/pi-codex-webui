@@ -6,6 +6,7 @@ export { FileTree, type FileTreeProps } from "./FileTree";
 export { FilePreviewPane, type FilePreviewPaneProps } from "./FilePreviewPane";
 export { JobsTab } from "./JobsTab";
 export { ArtifactsTab } from "./ArtifactsTab";
+export { ArtifactDirPicker, type ArtifactDirPickerProps } from "./ArtifactDirPicker";
 export { ArtifactStudioModal } from "./ArtifactStudioModal";
 export { PanelFrame } from "./PanelFrame";
 export { Lightbox } from "./Lightbox";

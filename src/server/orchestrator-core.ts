@@ -93,8 +93,8 @@ export function isOrchestratorPlanReadOnlyAllowed(
   agentDir?: string,
 ) {
   if (["artifact_list", "job_status", "job_logs"].includes(toolName)) return true;
-  if (["artifact_register", "artifact_review", "job_start", "job_retry", "job_cancel"].includes(toolName)) return false;
-  if (["write", "edit", "bash", "powershell"].includes(toolName))
+  if (["artifact_import_dir", "artifact_register", "artifact_review", "job_start", "job_retry", "job_cancel"].includes(toolName)) return false;
+  if (["compute_probe", "write", "edit", "bash", "powershell"].includes(toolName))
     return (
       evaluateToolCallPermission({
         mode: "read_only",

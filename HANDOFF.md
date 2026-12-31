@@ -1,4 +1,4 @@
-# v0.22.1 开发交接
+# v0.23.0 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,17 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **算力监控与产物评审台一键自动接入体验升级（v0.23.0）**：
+  - **算力探针自动发现、内置安全模板与无感接入（`compute-probe-presets.ts`、`compute-probe-discovery.ts`、`compute-probe-service.ts`、`server.ts`）**：
+    - 新增三大内置只读安全模板（`local-gpu` / `colabctl` / `local-comfyui`）与 `GET /api/compute-probe/discover` 并发有界探测（支持本机 GPU、Colab、`127.0.0.1:8188` ComfyUI、`~/.ssh/config` 非通配主机别名与工作区固定脚本，严防 symlink/命令注入/大文件 DoS）。
+    - 新增 `compute_probe` 内部工具与 `/api/internal/compute-probe` 路由：纯安全模板允许 Agent 无感免确认配置并立即首检，自定义命令或 SSH 必须经 `ctx.ui.confirm` 图形化确认，严格禁止 Agent 触发 `stop`（停机仅限人工二次确认）；配置变更与状态检测统一广播 `computeProbeUpdated` WS 事件实时同步前端。
+  - **产物自动发现、图形化目录选择器与 `job_start.outputDir` 自动入库兜底（`artifacts-service.ts`、`jobs-service.ts`、`webui-tools-extension.ts`、`ArtifactDirPicker.tsx`）**：
+    - 新增 `GET /api/artifacts/discover` 扫描工作区未登记或同路径内容已更新的图片目录（跳过常见构建目录与符号链接，只返回相对路径）及 `artifact_import_dir` Agent 工具；`job_start` / `job_retry` 新增可选 `outputDir`（SQLite 幂等迁移 `output_dir` 列），终态先登记显式 `items` 再自动补登 `outputDir` 剩余图片并按内容去重；Agent 新建 `job_start` 默认开启 `notifyOnComplete: true`，为全部 10 个工作台工具补齐强语义引导文案。
+    - 完整接入 `permission-guard.ts` 与 `orchestrator-core.ts` 权限与主模只读护栏，保持 `pi-gemini-purge`、`PI_WEBUI_*` 与既有数据文件 100% 向后兼容。
+  - **桌面前端零门槛图形化交互（`JobsTab.tsx`、`ArtifactsTab.tsx`、`ArtifactStudioModal.tsx`、`ArtifactDirPicker.tsx`、`AppProvider.tsx`、`drawer.css`、`artifacts.css`）**：
+    - 「任务」Tab 未配置探针时自动展示已发现算力候选卡片并支持「一键接入」及首检，展开面板与任务终态自动按冷却静默刷新；「产物」Tab 与宽屏评审台顶部新增「发现新产物」一键导入条，以可逐级点选的图形化目录浏览器替代纯手打路径，支持 WS 批次导入自动刷新发现状态。
+  - **审查与验证**：经 `pi`（`gemini-helium`）只读安全与并发审查并修复 2 项 P2 边界问题（无候选探针重复探测去重、`checkComputeProbe` 并发 `busy` 序号防提前复位）；`npm run typecheck`、前后端构建、`npm test`（**292/292** 通过）及扩展后的 `browser-jobs` 与 `browser-artifacts` 隔离浏览器回归全部通过。
 
 - **图片循环熔断、脱敏与反馈加固、运行态心跳收敛（v0.22.1）**：
   - **图片上下文治理与同回合重复读图熔断（`image-budget-core.ts`、`image-budget-extension.ts`、`SPEC.md`）**：

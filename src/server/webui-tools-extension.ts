@@ -1,3 +1,4 @@
+import { COMPUTE_PROBE_PRESETS, isPureComputeProbePreset } from "./compute-probe-presets.js";
 import { parseOrchestratorRuntimeState, type OrchestratorRuntimeState } from "../shared/orchestrator.js";
 import { readOrchestratorConfigCached } from "./orchestrator-config.js";
 import { deriveOrchestratorPhaseFromMessages, deriveOrchestratorPhaseFromBranch, injectOrchestratorContext, isOrchestratorModel, isOrchestratorPlanReadOnlyAllowed } from "./orchestrator-core.js";
@@ -775,10 +776,11 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
   });
   const flag = { type: "boolean" },
     integer = { type: "integer" };
-  const retryFields = { command: string, failedOnly: flag, timeoutSec: integer, notifyOnComplete: flag };
+  const retryFields = { command: string, outputDir: string, failedOnly: flag, timeoutSec: integer, notifyOnComplete: flag };
   const jobTools = {
     start: {
-      label: "启动后台任务",
+      label: "启动后台任务", required: ["command"],
+      guideline: "耗时生图、渲染或批处理优先用 job_start，传工作区内的 outputDir 以自动登记图片，保留默认完成通知。",
       properties: {
         ...retryFields,
         title: string,
@@ -793,25 +795,45 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
         },
       },
     },
-    status: { label: "查询后台任务", properties: { jobId: string, status: string, limit: integer } },
-    logs: { label: "读取后台任务日志", properties: { jobId: string, offset: integer, limit: integer } },
-    cancel: { label: "取消后台任务", properties: { jobId: string } },
+    status: {
+      label: "查询后台任务", required: [],
+      guideline: "用 job_status 核对任务进度和失败项，等待完成通知，避免频繁轮询或重复启动。",
+      properties: { jobId: string, status: string, limit: integer },
+    },
+    logs: {
+      label: "读取后台任务日志", required: ["jobId"],
+      guideline: "任务停滞或失败时用 job_logs 按 offset 和 limit 分段定位原因，避免回显敏感内容。",
+      properties: { jobId: string, offset: integer, limit: integer },
+    },
+    cancel: {
+      label: "取消后台任务", required: ["jobId"],
+      guideline: "用户要求停止后台任务时先核对 jobId，再调用 job_cancel，随后确认终态。",
+      properties: { jobId: string },
+    },
     retry: {
-      label: "重试后台任务",
+      label: "重试后台任务", required: ["jobId"],
+      guideline: "定位并修复失败原因后用 job_retry 指定 failedOnly 或 itemIds，默认沿用父任务的 outputDir。",
       properties: { ...retryFields, jobId: string, itemIds: { type: "array", items: string } },
     },
   };
   const verdict = { enum: ["pending", "pass", "revise", "reject"] };
   const artifactTools = {
+    importDir: {
+      label: "按目录导入图片产物", required: ["dir"],
+      guideline: "批量出图后用 artifact_import_dir 导入工作区内的输出目录，传入 batchId 和 batchTitle 便于集中评审。",
+      properties: { dir: string, batchId: string, batchTitle: string },
+    },
     register: {
-      label: "登记图片产物",
+      label: "登记图片产物", required: ["path"],
+      guideline: "产出单张可评审图片后主动用 artifact_register 登记，返工沿用 batchId、groupKey，并传 parentArtifactId 关联原图。",
       properties: {
         path: string, title: string, batchId: string, batchTitle: string, groupKey: string,
         parentArtifactId: string, jobId: string, jobItemId: string, params: { type: "object" },
       },
     },
     review: {
-      label: "追加产物评审",
+      label: "追加产物评审", required: ["artifactId", "verdict"],
+      guideline: "实际查看图片完成视觉质检后用 artifact_review 回写评分、裁决和具体返工建议。",
       properties: {
         artifactId: string, reviewerKind: { enum: ["vlm"], default: "vlm" },
         reviewerName: string, verdict, note: string, score: { type: "number", minimum: 0, maximum: 100 },
@@ -819,32 +841,72 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
       },
     },
     list: {
-      label: "查询产物",
+      label: "查询产物", required: [],
+      guideline: "用 artifact_list 按批次、分组或裁决查找待评审图片和返工原图，核对 artifactId。",
       properties: { batchId: string, groupKey: string, verdict, pinned: flag, q: string, limit: integer },
     },
   };
-  for (const [kind, tools] of [["job", jobTools], ["artifact", artifactTools]] as const)
-  for (const [action, { label, properties }] of Object.entries(tools))
+  const computeTools = {
+    probe: {
+      label: "发现、接入与检查算力探针", required: ["action"],
+      guideline: "涉及 GPU、SSH、Colab 或 ComfyUI 时主动用 compute_probe 的 discover 发现算力，优先用 configure 传纯 presetId 自动接入并首检。自定义或 SSH 命令须经用户弹窗确认。用 status 查看快照，需要刷新时用 check，禁止停机。",
+      properties: {
+        action: { enum: ["discover", "status", "check", "configure"] },
+        presetId: { enum: Object.keys(COMPUTE_PROBE_PRESETS) },
+        label: string, statusCommand: string, stopCommand: string,
+        timeoutSec: integer, enabled: flag, autoCheck: flag,
+      },
+    },
+  };
+  for (const [kind, tools] of [["job", jobTools], ["artifact", artifactTools], ["compute", computeTools]] as const)
+  for (const [operation, { label, properties, guideline, required }] of Object.entries(tools))
     pi.registerTool({
-      name: kind + "_" + action,
+      name: kind + "_" + (operation === "importDir" ? "import_dir" : operation),
+      promptSnippet: label,
+      promptGuidelines: [guideline],
       label,
       description: label,
       parameters: {
         type: "object",
         properties,
         additionalProperties: false,
-        required: kind === "artifact"
-          ? action === "register" ? ["path"] : action === "review" ? ["artifactId", "verdict"] : []
-          : action === "start" ? ["command"] : action === "status" ? [] : ["jobId"],
+        required,
       },
       async execute(_id, params, signal, _update, ctx) {
         signal?.throwIfAborted();
         const env = process.env;
         const sessionId = env.PI_WEBUI_SESSION_ID || ctx.sessionManager?.getSessionId?.() || "cli";
-        const body = { action, params: action === "review" ? { ...params, reviewerKind: "vlm" } : params, cwd: ctx.cwd || process.cwd(), sessionId };
+        const action = kind === "compute" ? String(params.action) : operation;
+        const payload = { ...params };
+        if (action === "review") payload.reviewerKind = "vlm";
+        if (kind === "compute") {
+          delete payload.action;
+          delete payload.userConfirmed;
+          if (action === "configure" && !isPureComputeProbePreset(payload)) {
+            if (payload.presetId != null && payload.presetId !== "" && !(String(payload.presetId) in COMPUTE_PROBE_PRESETS)) {
+              return { isError: true, content: [{ type: "text", text: "未知的算力探针模板" }] };
+            }
+            if (typeof payload.statusCommand !== "string" || !payload.statusCommand.trim()) {
+              return { isError: true, content: [{ type: "text", text: "自定义算力探针需要提供状态检测命令" }] };
+            }
+            const message = [
+              "名称：" + (payload.label || "自定义算力"),
+              "状态检测命令：" + payload.statusCommand.trim(),
+              "停机命令：" + (typeof payload.stopCommand === "string" && payload.stopCommand.trim() ? payload.stopCommand.trim() : "未设置"),
+            ].join("\n");
+            const confirmed = await ctx.ui?.confirm?.("确认接入自定义算力探针", message, { signal });
+            if (confirmed !== true) return {
+              isError: true,
+              content: [{ type: "text", text: ctx.ui?.confirm ? "已取消接入算力探针" : "自定义算力探针需要图形化确认" }],
+            };
+            signal?.throwIfAborted();
+            payload.userConfirmed = true;
+          }
+        }
+        const body = { action, params: payload, cwd: ctx.cwd || process.cwd(), sessionId };
         let result;
         if (env.PI_WEBUI_INTERNAL_URL && env.PI_WEBUI_INTERNAL_TOKEN) {
-          const response = await fetch(new URL("/api/internal/" + kind + "s", env.PI_WEBUI_INTERNAL_URL), {
+          const response = await fetch(new URL(kind === "compute" ? "/api/internal/compute-probe" : "/api/internal/" + kind + "s", env.PI_WEBUI_INTERNAL_URL), {
             method: "POST",
             headers: {
               "content-type": "application/json",
@@ -856,7 +918,7 @@ export default function registerWebUiTools(pi: PiExtensionApi | ContextApi): voi
           result = await response.json();
           if (!response.ok) throw new Error(result.message || "工具请求失败");
         } else {
-          if (kind === "artifact") throw new Error("产物工具需要连接 WebUI");
+          if (kind !== "job") throw new Error(kind === "artifact" ? "产物工具需要连接 WebUI" : "算力工具需要连接 WebUI");
           const { JobsService, dispatchInternalJob } = await import("./jobs-service.js");
           if (!localJobs) {
             // Isolate CLI recovery from a concurrently running WebUI.

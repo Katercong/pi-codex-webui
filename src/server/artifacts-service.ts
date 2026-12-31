@@ -6,6 +6,8 @@ import path from "node:path";
 import type {
   ArtifactItem,
   ArtifactDetail,
+  ArtifactDiscoverResponse,
+  ArtifactDiscoveredDir,
   ArtifactImportDirRequest,
   ArtifactImportDirResponse,
   ArtifactListResponse,
@@ -178,7 +180,7 @@ export class ArtifactsService extends EventEmitter {
     await this.checkedItem(id);
     return this.detail(id);
   }
-  private register(req: ArtifactRegisterRequest, scan = false) {
+  private register(req: ArtifactRegisterRequest, scan = false, registered?: Map<string, ArtifactItem>) {
     const { cwd } = req;
     const file = resolveFile(cwd, req.path),
       relative = path.relative(cwd, file);
@@ -205,6 +207,15 @@ export class ArtifactsService extends EventEmitter {
       if (Buffer.byteLength(paramsJson) > MAX_EXPLICIT_PARAMS_JSON_BYTES) bad("产物参数超过 64 KiB 限制");
     }
     const result = this.transaction(() => {
+      // 终态补登按整批历史去重，保留显式任务条目的分组和关联。
+      if (registered) {
+        const existing = registered.get(relative);
+        if (existing?.sha256 === meta.sha256) return { item: existing, change: "skip" };
+        const match = this.db
+          .prepare("SELECT * FROM artifacts WHERE cwd=? AND path=? AND batch_id=? AND sha256=? LIMIT 1")
+          .get(cwd, relative, batchId, meta.sha256);
+        if (match) return { item: decode<ArtifactItem>(match), change: "skip" };
+      }
       const previous = scan
         ? this.db
             .prepare(
@@ -273,7 +284,93 @@ export class ArtifactsService extends EventEmitter {
     const cwd = await this.workspace(req.cwd);
     return this.detail(this.register({ ...req, cwd }).item.id);
   }
-  async importDirectory(req: ArtifactImportDirRequest): Promise<ArtifactImportDirResponse> {
+  async discoverDirectories(cwdInput: string): Promise<ArtifactDiscoverResponse> {
+    const cwd = await this.workspace(cwdInput);
+    // 只查询本次扫描命中的路径，借助 artifact_paths 索引避免加载整个工作区历史。
+    const history = this.db.prepare(
+      "SELECT size_bytes,sha256 FROM artifacts WHERE cwd=? AND path=? ORDER BY rowid DESC",
+    );
+    const groups = new Map<string, ArtifactDiscoveredDir>();
+    let visited = 0, images = 0, totalUnregistered = 0, totalUpdated = 0;
+    let truncated = false, exhausted = false;
+    const inspect = (file: string, name: string) => {
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.size > 16 * 1024 * 1024 || fs.realpathSync(file) !== file) return;
+      const relative = path.relative(cwd, file);
+      const rows = history.all(cwd, relative);
+      let updated = rows.length > 0;
+      if (rows.some(row => row.size_bytes === stat.size)) {
+        const hash = createHash("sha256").update(readImageBytes(file)).digest("hex");
+        updated = !rows.some(row => row.sha256 === hash);
+      }
+      const dir = path.dirname(relative).split(path.sep).join("/");
+      let group = groups.get(dir);
+      if (!group) {
+        group = {
+          dir, totalImages: 0, unregisteredCount: 0, updatedCount: 0,
+          latestMtimeMs: stat.mtimeMs, sampleFiles: [],
+        };
+        groups.set(dir, group);
+      }
+      group.totalImages++;
+      group.latestMtimeMs = Math.max(group.latestMtimeMs, stat.mtimeMs);
+      if (!rows.length) {
+        totalUnregistered++;
+        group.unregisteredCount++;
+      } else if (updated) {
+        totalUpdated++;
+        group.updatedCount++;
+      } else return;
+      if (group.sampleFiles.length < 4) group.sampleFiles.push(name);
+    };
+    const walk = async (folder: string, depth: number): Promise<void> => {
+      if (fs.realpathSync(folder) !== folder) return;
+      for await (const entry of await fs.promises.opendir(folder)) {
+        if (++visited > 1500) {
+          exhausted = true;
+          return;
+        }
+        if (entry.isSymbolicLink()) continue;
+        const file = path.join(folder, entry.name);
+        try {
+          if (entry.isDirectory()) {
+            if (entry.name.startsWith(".") || ["node_modules", "dist", "coverage"].includes(entry.name)) continue;
+            if (depth === 4) truncated = true;
+            else await walk(file, depth + 1);
+            if (exhausted) return;
+          } else if (entry.isFile() && isImagePath(file)) {
+            if (++images > 200) {
+              exhausted = true;
+              return;
+            }
+            inspect(file, entry.name);
+          }
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (!(error instanceof ServerApiError) && !["ENOENT", "ENOTDIR", "EACCES", "ELOOP", "EPERM"].includes(code ?? ""))
+            throw error;
+          truncated = true;
+        }
+      }
+    };
+    try {
+      await walk(cwd, 0);
+    } catch {
+      bad("无法扫描工作区图片");
+    }
+    const dirs = [...groups.values()]
+      .filter(group => group.unregisteredCount || group.updatedCount)
+      .sort((a, b) => b.latestMtimeMs - a.latestMtimeMs);
+    return {
+      cwd, dirs: dirs.slice(0, 30), totalUnregistered, totalUpdated,
+      truncated: exhausted || truncated || dirs.length > 30,
+      discoveredAt: new Date().toISOString(),
+    };
+  }
+  async importDirectory(
+    req: ArtifactImportDirRequest,
+    job?: { id: string; registered: Map<string, ArtifactItem> },
+  ): Promise<ArtifactImportDirResponse> {
     const cwd = await this.workspace(req.cwd),
       root = resolveFile(cwd, req.dir, true);
     const dir = path.relative(cwd, root) || ".",
@@ -307,8 +404,9 @@ export class ArtifactsService extends EventEmitter {
           out.scannedCount++;
           try {
             const { item, change } = this.register(
-              { cwd, path: file, batchId, batchTitle: req.batchTitle, sessionId: req.sessionId },
+              { cwd, path: file, batchId, batchTitle: req.batchTitle, sessionId: req.sessionId, jobId: job?.id },
               true,
+              job?.registered,
             );
             if (change === "skip") out.skippedCount++;
             else {
@@ -329,7 +427,8 @@ export class ArtifactsService extends EventEmitter {
     };
     walk(root, 0);
     const { importedCount, updatedCount, skippedCount } = out;
-    this.emit("batchImported", { cwd, batchId, importedCount, updatedCount, skippedCount });
+    if (!job || importedCount || updatedCount)
+      this.emit("batchImported", { cwd, batchId, importedCount, updatedCount, skippedCount });
     return out;
   }
   async listArtifacts(filters: Filters): Promise<ArtifactListResponse> {
@@ -444,19 +543,28 @@ export class ArtifactsService extends EventEmitter {
       action = payload.action;
     const p = (payload.params ?? payload) as Record<string, unknown>;
     if (action === "list") return this.listArtifacts({ ...p, cwd });
-    if (action !== "review" && action !== "register") bad();
+    if (action === "discover") return this.discoverDirectories(cwd);
+    if (action !== "review" && action !== "register" && action !== "importDir") bad();
     const agentDir = opts.agentDir ?? this.options.agentDir;
     if (
       evaluateToolCallPermission({
         agentDir,
         cwd,
         mode: readPermissionConfig(agentDir).mode,
-        toolName: "artifact_" + action,
+        toolName: action === "importDir" ? "artifact_import_dir" : "artifact_" + action,
         args: p,
         interactive: false,
       }).decision !== "allow"
     )
       forbidden();
+    if (action === "importDir")
+      return this.importDirectory({
+        cwd,
+        dir: required(p.dir),
+        batchId: optional(p.batchId) ?? undefined,
+        batchTitle: optional(p.batchTitle) ?? undefined,
+        sessionId: optional(payload.sessionId),
+      });
     if (action === "register")
       return this.registerArtifact({
         ...p,
@@ -490,8 +598,22 @@ export class ArtifactsService extends EventEmitter {
             jobItemId: item.itemId,
           }).item,
         );
-      } catch (e) {
-        console.warn("任务产物登记失败", job.id, item.itemId, e instanceof Error ? e.message : e);
+      } catch {
+        console.warn("任务产物登记失败");
+      }
+    }
+    if (job.outputDir) {
+      try {
+        const result = await this.importDirectory({
+          cwd: job.cwd,
+          dir: job.outputDir,
+          batchId: job.rootJobId || job.id,
+          batchTitle: job.title,
+          sessionId: job.sessionId,
+        }, { id: job.id, registered: new Map(items.map(item => [item.path, item])) });
+        items.push(...result.items);
+      } catch {
+        console.warn("任务产出目录补登失败");
       }
     }
     return items;

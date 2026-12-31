@@ -148,6 +148,26 @@ export interface ArtifactImportDirResponse {
   truncated: boolean;
 }
 
+/** 工作区内自动发现的含未登记/已更新图片目录。 */
+export interface ArtifactDiscoveredDir {
+  dir: string;
+  totalImages: number;
+  unregisteredCount: number;
+  updatedCount: number;
+  latestMtimeMs: number;
+  sampleFiles: string[];
+}
+
+/** GET /api/artifacts/discover 响应。 */
+export interface ArtifactDiscoverResponse {
+  cwd: string;
+  dirs: ArtifactDiscoveredDir[];
+  totalUnregistered: number;
+  totalUpdated: number;
+  truncated: boolean;
+  discoveredAt: string;
+}
+
 /** 返工指令中的单个产物摘要。 */
 export interface ArtifactReworkSelection {
   id: string;

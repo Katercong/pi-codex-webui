@@ -102,7 +102,7 @@ export function isWithinDirectory(rootDir: string, candidatePath: string): boole
 
 function assertNoNullBytes(rawPath: string): void {
   if (rawPath.includes("\0")) {
-    throw new ServerApiError("FORBIDDEN_PATH", "Path contains null bytes", 403);
+    throw new ServerApiError("FORBIDDEN_PATH", "路径包含空字符", 403);
   }
 }
 
@@ -190,7 +190,7 @@ export class PathGuard {
 
   async assertAllowedWorkspace(cwd: string): Promise<string> {
     if (typeof cwd !== "string" || cwd.trim() === "") {
-      throw new ServerApiError("BAD_REQUEST", "Workspace path is required", 400);
+      throw new ServerApiError("BAD_REQUEST", "请指定工作区", 400);
     }
     assertNoNullBytes(cwd);
 
@@ -198,14 +198,14 @@ export class PathGuard {
     if (!(await isExistingDirectory(resolved))) {
       // Check lexical containment first so non-existent external paths still fail with 403
       if (!this.isInsideAnyRoot(resolved)) {
-        throw new ServerApiError("FORBIDDEN_PATH", "Workspace path is outside allowed roots", 403);
+        throw new ServerApiError("FORBIDDEN_PATH", "工作区超出允许范围", 403);
       }
-      throw new ServerApiError("NOT_FOUND", `Workspace directory not found: ${cwd}`, 404);
+      throw new ServerApiError("NOT_FOUND", "工作区目录不存在", 404);
     }
 
     const realCwd = await fs.realpath(resolved);
     if (!this.isInsideAnyRoot(realCwd)) {
-      throw new ServerApiError("FORBIDDEN_PATH", "Workspace path is outside allowed roots", 403);
+      throw new ServerApiError("FORBIDDEN_PATH", "工作区超出允许范围", 403);
     }
     return realCwd;
   }

@@ -37,6 +37,8 @@ import type {
   AgentPermissionMode,
   ArtifactBatchSummary,
   ArtifactDetail,
+  ArtifactDiscoverResponse,
+  ArtifactDiscoveredDir,
   ArtifactImportDirResponse,
   ArtifactItem,
   ArtifactReviewRequest,
@@ -49,6 +51,7 @@ import type {
   ChatMessage,
   CompactionConfigResponse,
   CompactionConfigUpdateRequest,
+  ComputeProbeCandidate,
   ComputeProbeConfigUpdateRequest,
   ComputeProbeSnapshot,
   ConnectionState,
@@ -383,6 +386,8 @@ export interface AppState {
   activeJobDetail: BackgroundJobDetail | null;
   selectedJobId: string | null;
   computeProbe: ComputeProbeSnapshot | null;
+  computeProbeCandidates: ComputeProbeCandidate[];
+  computeProbeDiscovering: boolean;
   jobsLoading: boolean;
   computeProbeBusy: boolean;
   refreshJobs: () => Promise<void>;
@@ -390,18 +395,26 @@ export interface AppState {
   cancelJob: (id: string) => Promise<void>;
   retryJob: (id: string, failedOnly?: boolean) => Promise<void>;
   notifyJobToSession: (id: string) => Promise<void>;
-  refreshComputeProbe: () => Promise<void>;
+  refreshComputeProbe: () => Promise<ComputeProbeSnapshot | null>;
+  discoverComputeProbes: (expectedCwd?: string) => Promise<ComputeProbeCandidate[]>;
+  connectComputeCandidate: (candidate: ComputeProbeCandidate, expectedCwd?: string) => Promise<boolean>;
   saveComputeProbeConfig: (
     body: Omit<ComputeProbeConfigUpdateRequest, "cwd">,
     expectedCwd?: string,
   ) => Promise<boolean>;
-  checkComputeProbe: (expectedCwd?: string) => Promise<void>;
+  checkComputeProbe: (expectedCwd?: string, options?: { silent?: boolean }) => Promise<void>;
   stopComputeProbe: (expectedCwd?: string) => Promise<void>;
   openJobsDrawer: (jobId?: string) => void;
 
   /* 多模态产物评审台 */
   artifacts: ArtifactItem[];
   artifactBatches: ArtifactBatchSummary[];
+  discoveredArtifactDirs: ArtifactDiscoveredDir[];
+  artifactDiscoverSummary: { totalUnregistered: number; totalUpdated: number; truncated: boolean };
+  artifactDiscovering: boolean;
+  artifactDiscoverDismissed: boolean;
+  dismissArtifactDiscover: () => void;
+  discoverArtifacts: (expectedCwd?: string) => Promise<ArtifactDiscoverResponse | null>;
   selectedArtifactBatchId: string | null;
   activeArtifactId: string | null;
   activeArtifactDetail: ArtifactDetail | null;
@@ -912,8 +925,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [activeJobDetail, setActiveJobDetail] = useState<BackgroundJobDetail | null>(null);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [computeProbe, setComputeProbe] = useState<ComputeProbeSnapshot | null>(null);
+  const [computeProbeCandidates, setComputeProbeCandidates] = useState<ComputeProbeCandidate[]>([]);
+  const [computeProbeDiscovering, setComputeProbeDiscovering] = useState(false);
   const [jobsLoading, setJobsLoading] = useState(false);
   const [computeProbeBusy, setComputeProbeBusy] = useState(false);
+  const computeProbeRef = useRef<ComputeProbeSnapshot | null>(null);
+  const computeProbeDiscoverSeqRef = useRef(0);
+  const computeProbeBusySeqRef = useRef(0);
+  const computeProbeAutoCheckAtRef = useRef(new Map<string, number>());
+  computeProbeRef.current = computeProbe;
   const selectedJobIdRef = useRef<string | null>(null);
   const activeCwdRef = useRef<string | null>(null);
   const jobWsTouchRef = useRef(new Map<string, number>());
@@ -921,6 +941,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   selectedJobIdRef.current = selectedJobId;
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
   const [artifactBatches, setArtifactBatches] = useState<ArtifactBatchSummary[]>([]);
+  const [discoveredArtifactDirs, setDiscoveredArtifactDirs] = useState<ArtifactDiscoveredDir[]>([]);
+  const [artifactDiscoverSummary, setArtifactDiscoverSummary] = useState<{
+    totalUnregistered: number;
+    totalUpdated: number;
+    truncated: boolean;
+  }>({ totalUnregistered: 0, totalUpdated: 0, truncated: false });
+  const [artifactDiscovering, setArtifactDiscovering] = useState(false);
+  const [artifactDiscoverDismissed, setArtifactDiscoverDismissed] = useState(false);
+  const artifactDiscoverSeqRef = useRef(0);
   const [selectedArtifactBatchId, setSelectedArtifactBatchId] = useState<string | null>(null);
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [activeArtifactDetail, setActiveArtifactDetail] = useState<ArtifactDetail | null>(null);
@@ -963,6 +992,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
   const activeSessionRef = useRef<SessionSummary | null>(null);
   activeSessionRef.current = activeSession;
+  const artifactPanelVisibleRef = useRef(false);
+  artifactPanelVisibleRef.current = artifactStudioOpen || (drawerOpen && drawerTab === "artifacts");
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const activeSessionIdRef = useRef(activeSessionId);
@@ -1569,6 +1600,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
             return next;
           });
         }
+        if (
+          currentCwd &&
+          incoming.cwd === currentCwd &&
+          (incoming.status === "succeeded" || incoming.status === "partial" || incoming.status === "failed")
+        ) {
+          const probe = computeProbeRef.current;
+          if (probe && probe.cwd === currentCwd && probe.config.enabled && probe.config.statusCommand.trim()) {
+            const lastAuto = computeProbeAutoCheckAtRef.current.get(currentCwd) ?? 0;
+            if (Date.now() - lastAuto > 5000) {
+              computeProbeAutoCheckAtRef.current.set(currentCwd, Date.now());
+              void transport
+                .checkComputeProbe(currentCwd)
+                .then((res) => {
+                  if (activeCwdRef.current === currentCwd) setComputeProbe(res.snapshot);
+                })
+                .catch(() => {});
+            }
+          }
+        }
         if (selectedJobIdRef.current === incoming.id) {
           void transport
             .getJob(incoming.id)
@@ -1577,6 +1627,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
               setActiveJobDetail((prev) => mergeJobDetail(prev, detail));
             })
             .catch(() => {});
+        }
+        return;
+      }
+      if (message.type === "computeProbeUpdated") {
+        const currentCwd = activeCwdRef.current;
+        if (currentCwd && message.probe.cwd === currentCwd) {
+          setComputeProbe(message.probe);
         }
         return;
       }
@@ -1684,6 +1741,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
               next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
               return next;
             });
+            if (artifactPanelVisibleRef.current) {
+              const dSeq = ++artifactDiscoverSeqRef.current;
+              void transport
+                .discoverArtifacts(reqCwd)
+                .then((disc) => {
+                  if (activeCwdRef.current !== reqCwd || dSeq !== artifactDiscoverSeqRef.current) return;
+                  setDiscoveredArtifactDirs(disc.dirs);
+                  setArtifactDiscoverSummary({
+                    totalUnregistered: disc.totalUnregistered,
+                    totalUpdated: disc.totalUpdated,
+                    truncated: disc.truncated,
+                  });
+                })
+                .catch(() => {});
+            }
           })
           .catch(() => {});
         return;
@@ -3333,38 +3405,113 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [transport]);
 
   const refreshComputeProbe = useCallback(async () => {
-    if (!transport) return;
+    if (!transport) return null;
     const cwd = activeCwdRef.current;
     if (!cwd) {
       setComputeProbe(null);
-      return;
+      return null;
     }
     try {
       const snap = await transport.getComputeProbe(cwd);
       if (activeCwdRef.current === cwd) {
         setComputeProbe(snap);
+        return snap;
       }
+      return null;
     } catch {
       if (activeCwdRef.current === cwd) {
         setComputeProbe(null);
       }
+      return null;
     }
   }, [transport]);
 
+  const discoverComputeProbes = useCallback(
+    async (expectedCwd?: string) => {
+      if (!transport) return [];
+      const cwd = activeCwdRef.current;
+      if (!cwd || (expectedCwd && expectedCwd !== cwd)) return [];
+      const seq = ++computeProbeDiscoverSeqRef.current;
+      setComputeProbeDiscovering(true);
+      try {
+        const res = await transport.discoverComputeProbes(cwd);
+        if (activeCwdRef.current !== cwd || seq !== computeProbeDiscoverSeqRef.current) return [];
+        setComputeProbeCandidates(res.candidates);
+        return res.candidates;
+      } catch {
+        if (activeCwdRef.current === cwd && seq === computeProbeDiscoverSeqRef.current) {
+          setComputeProbeCandidates([]);
+        }
+        return [];
+      } finally {
+        if (seq === computeProbeDiscoverSeqRef.current) {
+          setComputeProbeDiscovering(false);
+        }
+      }
+    },
+    [transport],
+  );
+
+  const checkComputeProbe = useCallback(
+    async (expectedCwd?: string, options?: { silent?: boolean }) => {
+      if (!transport) return;
+      const cwd = activeCwdRef.current;
+      if (!cwd) return;
+      if (expectedCwd && expectedCwd !== cwd) return;
+      const seq = ++computeProbeBusySeqRef.current;
+      setComputeProbeBusy(true);
+      try {
+        const res = await transport.checkComputeProbe(cwd);
+        if (activeCwdRef.current === cwd) setComputeProbe(res.snapshot);
+        if (!res.ok && !options?.silent) pushToast(res.message || "检测失败", "warn");
+      } catch (error) {
+        if (!options?.silent) {
+          pushToast(error instanceof Error ? error.message : "算力检测失败", "err");
+        }
+      } finally {
+        if (seq === computeProbeBusySeqRef.current) {
+          setComputeProbeBusy(false);
+        }
+      }
+    },
+    [transport, pushToast],
+  );
+
   useEffect(() => {
     if (!transport) return;
+    computeProbeDiscoverSeqRef.current += 1;
+    computeProbeBusySeqRef.current += 1;
+    setComputeProbeBusy(false);
     setSelectedJobId(null);
     selectedJobIdRef.current = null;
     setActiveJobDetail(null);
+    setComputeProbeCandidates([]);
     void refreshJobs();
     void refreshComputeProbe();
   }, [transport, activeSession?.cwd, refreshJobs, refreshComputeProbe]);
 
   useEffect(() => {
     if (!transport || drawerTab !== "jobs" || !drawerOpen) return;
+    const cwd = activeCwdRef.current;
     void refreshJobs();
-    void refreshComputeProbe();
-  }, [transport, drawerTab, drawerOpen, refreshJobs, refreshComputeProbe]);
+    void (async () => {
+      const snap = await refreshComputeProbe();
+      if (!cwd || activeCwdRef.current !== cwd || !snap) return;
+      if (snap.status === "unconfigured") {
+        void discoverComputeProbes(cwd);
+        return;
+      }
+      if (snap.config.enabled && snap.config.statusCommand.trim()) {
+        const lastCheckedMs = snap.lastCheckedAt ? Date.parse(snap.lastCheckedAt) : 0;
+        const lastAutoMs = computeProbeAutoCheckAtRef.current.get(cwd) ?? 0;
+        const nowMs = Date.now();
+        if (nowMs - Math.max(lastCheckedMs || 0, lastAutoMs) > 30_000) {
+          computeProbeAutoCheckAtRef.current.set(cwd, nowMs);
+          void checkComputeProbe(cwd, { silent: true });
+        }
+      }
+    })();
+  }, [transport, drawerTab, drawerOpen, refreshJobs, refreshComputeProbe, discoverComputeProbes, checkComputeProbe]);
 
   const cancelJob = useCallback(
     async (id: string) => {
@@ -3432,6 +3579,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         pushToast("工作区已切换，已取消保存", "warn");
         return false;
       }
+      const seq = ++computeProbeBusySeqRef.current;
       setComputeProbeBusy(true);
       try {
         const snap = await transport.saveComputeProbeConfig({ ...body, cwd });
@@ -3442,27 +3590,69 @@ export function AppProvider({ children }: { children: ReactNode }) {
         pushToast(error instanceof Error ? error.message : "保存探针配置失败", "err");
         return false;
       } finally {
-        setComputeProbeBusy(false);
+        if (seq === computeProbeBusySeqRef.current) {
+          setComputeProbeBusy(false);
+        }
       }
     },
     [transport, pushToast],
   );
 
-  const checkComputeProbe = useCallback(
-    async (expectedCwd?: string) => {
-      if (!transport) return;
+  const connectComputeCandidate = useCallback(
+    async (candidate: ComputeProbeCandidate, expectedCwd?: string) => {
+      if (!transport) return false;
       const cwd = activeCwdRef.current;
-      if (!cwd) return;
-      if (expectedCwd && expectedCwd !== cwd) return;
+      if (!cwd) {
+        pushToast("请先打开工作区", "warn");
+        return false;
+      }
+      if (expectedCwd && expectedCwd !== cwd) {
+        pushToast("工作区已切换，已取消接入", "warn");
+        return false;
+      }
+      const seq = ++computeProbeBusySeqRef.current;
       setComputeProbeBusy(true);
       try {
-        const res = await transport.checkComputeProbe(cwd);
-        if (activeCwdRef.current === cwd) setComputeProbe(res.snapshot);
-        if (!res.ok) pushToast(res.message || "检测失败", "warn");
+        const body: ComputeProbeConfigUpdateRequest = candidate.presetId
+          ? {
+              cwd,
+              presetId: candidate.presetId,
+              label: candidate.label,
+              enabled: true,
+              timeoutSec: candidate.timeoutSec,
+            }
+          : {
+              cwd,
+              label: candidate.label,
+              statusCommand: candidate.statusCommand,
+              stopCommand: candidate.stopCommand,
+              timeoutSec: candidate.timeoutSec,
+              enabled: true,
+            };
+        const snap = await transport.saveComputeProbeConfig(body);
+        if (activeCwdRef.current !== cwd) return false;
+        setComputeProbe(snap);
+        computeProbeAutoCheckAtRef.current.set(cwd, Date.now());
+        try {
+          const checked = await transport.checkComputeProbe(cwd);
+          if (activeCwdRef.current === cwd) setComputeProbe(checked.snapshot);
+          pushToast(
+            checked.ok
+              ? `已接入「${candidate.label}」`
+              : `已接入「${candidate.label}」，首检未通过：${checked.message}`,
+            checked.ok ? "ok" : "warn",
+          );
+        } catch {
+          pushToast(`已接入「${candidate.label}」`, "ok");
+        }
+        return true;
       } catch (error) {
-        pushToast(error instanceof Error ? error.message : "算力检测失败", "err");
+        pushToast(error instanceof Error ? error.message : "接入算力探针失败", "err");
+        return false;
       } finally {
-        setComputeProbeBusy(false);
+        if (seq === computeProbeBusySeqRef.current) {
+          setComputeProbeBusy(false);
+        }
       }
     },
     [transport, pushToast],
@@ -3477,6 +3667,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         pushToast("工作区已切换，已取消停机操作", "warn");
         return;
       }
+      const seq = ++computeProbeBusySeqRef.current;
       setComputeProbeBusy(true);
       try {
         const res = await transport.stopComputeProbe(cwd);
@@ -3485,7 +3676,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       } catch (error) {
         pushToast(error instanceof Error ? error.message : "执行停机失败", "err");
       } finally {
-        setComputeProbeBusy(false);
+        if (seq === computeProbeBusySeqRef.current) {
+          setComputeProbeBusy(false);
+        }
       }
     },
     [transport, pushToast],
@@ -3745,6 +3938,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [transport, pushToast, refreshArtifacts],
   );
 
+  const discoverArtifacts = useCallback(
+    async (expectedCwd?: string) => {
+      if (!transport) return null;
+      const cwd = activeCwdRef.current;
+      if (!cwd || (expectedCwd && expectedCwd !== cwd)) return null;
+      const seq = ++artifactDiscoverSeqRef.current;
+      setArtifactDiscovering(true);
+      try {
+        const res = await transport.discoverArtifacts(cwd);
+        if (activeCwdRef.current !== cwd || seq !== artifactDiscoverSeqRef.current) return null;
+        setDiscoveredArtifactDirs(res.dirs);
+        setArtifactDiscoverSummary({
+          totalUnregistered: res.totalUnregistered,
+          totalUpdated: res.totalUpdated,
+          truncated: res.truncated,
+        });
+        return res;
+      } catch {
+        return null;
+      } finally {
+        if (seq === artifactDiscoverSeqRef.current) {
+          setArtifactDiscovering(false);
+        }
+      }
+    },
+    [transport],
+  );
+
+  const dismissArtifactDiscover = useCallback(() => {
+    setArtifactDiscoverDismissed(true);
+  }, []);
+
   const importArtifactsDir = useCallback(
     async (
       dir: string,
@@ -3776,6 +4001,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
         if (activeCwdRef.current === cwd) {
           await refreshArtifacts(res.batchId);
+          void discoverArtifacts(cwd);
         }
         pushToast(
           `导入完成：新增 ${res.importedCount}，更新 ${res.updatedCount}，跳过 ${res.skippedCount}`,
@@ -3789,7 +4015,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setArtifactsBusy(false);
       }
     },
-    [transport, activeSession?.id, pushToast, refreshArtifacts],
+    [transport, activeSession?.id, pushToast, refreshArtifacts, discoverArtifacts],
   );
 
   const dispatchArtifactRework = useCallback(
@@ -3870,11 +4096,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     artifactsListReqSeqRef.current += 1;
     artifactBatchesReqSeqRef.current += 1;
     artifactDetailReqSeqRef.current += 1;
+    artifactDiscoverSeqRef.current += 1;
     deletedArtifactIdsRef.current.clear();
     artifactWsTouchRef.current.clear();
     artifactBatchesRefreshRef.current = { inFlight: false, pending: false, cwd: null };
     setArtifacts([]);
     setArtifactBatches([]);
+    setDiscoveredArtifactDirs([]);
+    setArtifactDiscoverSummary({ totalUnregistered: 0, totalUpdated: 0, truncated: false });
+    setArtifactDiscoverDismissed(false);
     setSelectedArtifactBatchId(null);
     selectedArtifactBatchIdRef.current = null;
     setActiveArtifactId(null);
@@ -3887,7 +4117,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!transport || drawerTab !== "artifacts" || !drawerOpen) return;
     void refreshArtifacts(selectedArtifactBatchIdRef.current);
-  }, [transport, drawerTab, drawerOpen, refreshArtifacts]);
+    void discoverArtifacts(activeCwdRef.current ?? undefined);
+  }, [transport, drawerTab, drawerOpen, refreshArtifacts, discoverArtifacts]);
+
+  useEffect(() => {
+    if (!transport || !artifactStudioOpen) return;
+    void discoverArtifacts(activeCwdRef.current ?? undefined);
+  }, [transport, artifactStudioOpen, discoverArtifacts]);
 
   const discardChange = useCallback(
     async (path: string) => {
@@ -4692,6 +4928,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       activeJobDetail,
       selectedJobId,
       computeProbe,
+      computeProbeCandidates,
+      computeProbeDiscovering,
       jobsLoading,
       computeProbeBusy,
       refreshJobs,
@@ -4700,6 +4938,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       retryJob,
       notifyJobToSession,
       refreshComputeProbe,
+      discoverComputeProbes,
+      connectComputeCandidate,
       saveComputeProbeConfig,
       checkComputeProbe,
       stopComputeProbe,
@@ -4707,6 +4947,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       artifacts,
       artifactBatches,
+      discoveredArtifactDirs,
+      artifactDiscoverSummary,
+      artifactDiscovering,
+      artifactDiscoverDismissed,
+      dismissArtifactDiscover,
+      discoverArtifacts,
       selectedArtifactBatchId,
       activeArtifactId,
       activeArtifactDetail,
@@ -4870,6 +5116,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       activeJobDetail,
       selectedJobId,
       computeProbe,
+      computeProbeCandidates,
+      computeProbeDiscovering,
       jobsLoading,
       computeProbeBusy,
       refreshJobs,
@@ -4878,12 +5126,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
       retryJob,
       notifyJobToSession,
       refreshComputeProbe,
+      discoverComputeProbes,
+      connectComputeCandidate,
       saveComputeProbeConfig,
       checkComputeProbe,
       stopComputeProbe,
       openJobsDrawer,
       artifacts,
       artifactBatches,
+      discoveredArtifactDirs,
+      artifactDiscoverSummary,
+      artifactDiscovering,
+      artifactDiscoverDismissed,
+      dismissArtifactDiscover,
+      discoverArtifacts,
       selectedArtifactBatchId,
       activeArtifactId,
       activeArtifactDetail,

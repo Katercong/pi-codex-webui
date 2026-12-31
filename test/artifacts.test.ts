@@ -349,6 +349,9 @@ test("回环 REST、WS、返工队列、双入口鉴权、工具与终态任务�
     for (const path of [cwd, other]) assert.equal((await request("workspaces", { path })).status, 201);
     const sessionId = (await (await request("sessions", { cwd, title: "artifacts" })).json()).id;
     assert.ok(sessionId);
+    const discovery = await request("artifacts/discover?cwd=" + encodeURIComponent(cwd));
+    assert.equal(discovery.status, 200);
+    assert.ok((await discovery.json()).totalUnregistered > 0);
     const body = { cwd, path: "a.png", batchId: "art", groupKey: "g", title: "镜头一", params: { seed: 42 } };
     const response = await request("artifacts", body);
     assert.equal(response.status, 201);
@@ -404,9 +407,16 @@ test("回环 REST、WS、返工队列、双入口鉴权、工具与终态任务�
         );
       assert.equal((await internal("list", "wrong")).status, 401);
       assert.equal((await internal("list")).status, 200);
-      for (const action of ["register", "review"]) assert.equal((await internal(action)).status, 403);
+      assert.equal((await internal("discover")).status, 200);
+      for (const action of ["register", "review", "importDir"]) assert.equal((await internal(action)).status, 403);
     }
     writePermissionConfig(agentDir, "workspace_only");
+    fs.mkdirSync(join(cwd, "bridge"));
+    fs.writeFileSync(join(cwd, "bridge", "new.png"), png());
+    const imported = await request("internal/artifacts", {
+      action: "importDir", cwd, sessionId, params: { dir: "bridge", batchId: "bridge" },
+    }, "POST", false, bridge, token);
+    assert.equal((await imported.json()).importedCount, 1);
     await t.test("内部通道不能覆盖人工拒绝", async () => {
       assert.equal((await request(route + "/reviews", { verdict: "reject" })).status, 200);
       const forged = await request("internal/artifacts", {
@@ -589,4 +599,94 @@ test("目录导入仅广播一次批次事件", async (t) => {
   } finally {
     service.close();
   }
+});
+
+test("工作区发现按时间排序，区分同尺寸更新、历史版本与未登记图片", async (t) => {
+  const { cwd, file, agentDir } = fixture(t);
+  const service = new ArtifactsService({ agentDir });
+  t.after(() => service.close());
+  for (const dir of [".git", ".hidden", ".next", ".turbo", "node_modules", "dist", "coverage", "out"]) {
+    fs.mkdirSync(join(cwd, dir));
+    fs.copyFileSync(file, join(cwd, dir, "b.png"));
+  }
+  fs.symlinkSync(file, join(cwd, "link.png"));
+  fs.symlinkSync(join(cwd, "out"), join(cwd, "link"));
+  fs.writeFileSync(join(cwd, "big.png"), "");
+  fs.truncateSync(join(cwd, "big.png"), 16 * 1024 * 1024 + 1);
+  const original = fs.readFileSync(file);
+  const req = { cwd, path: "a.png" };
+  await service.registerArtifact(req);
+  const discover = () => service.discoverDirectories(cwd);
+  assert.deepEqual((await discover()).dirs.map(d => d.dir), ["out"]);
+  const changed = Buffer.from(original);
+  changed[20]++;
+  fs.writeFileSync(file, changed);
+  fs.utimesSync(file, 1, 1);
+  const result = await discover();
+  assert.deepEqual(result.dirs.map(d => [d.dir, d.totalImages, d.sampleFiles]), [
+    ["out", 1, ["b.png"]], [".", 1, ["a.png"]],
+  ]);
+  assert.deepEqual([result.totalUnregistered, result.totalUpdated, result.truncated], [1, 1, false]);
+  fs.writeFileSync(file, png(chunk("tEXt", Buffer.from("more"))));
+  assert.equal((await discover()).totalUpdated, 1);
+  await service.registerArtifact(req);
+  fs.writeFileSync(file, original);
+  assert.equal((await discover()).totalUpdated, 0);
+  writePermissionConfig(agentDir, "read_only");
+  assert.deepEqual((await service.handleInternalAction({ action: "discover", cwd }) as typeof result).dirs, result.dirs.slice(0, 1));
+  const payload = { action: "importDir", cwd, sessionId: "s", params: { dir: "out", batchId: "b" } };
+  await assert.rejects(service.handleInternalAction(payload), { statusCode: 403 });
+  writePermissionConfig(agentDir, "workspace_only");
+  await service.handleInternalAction(payload);
+  assert.equal((await service.listArtifacts({ cwd, batchId: "b" })).items[0].sessionId, "s");
+  assert.deepEqual((await discover()).dirs, []);
+  await assert.rejects(service.handleInternalAction({ ...payload, params: { dir: ".." } }), { statusCode: 403 });
+});
+
+test("发现按目录、样本、图片数量与扫描深度截断", async (t) => {
+  const { cwd, agentDir } = fixture(t);
+  const service = new ArtifactsService({ agentDir });
+  t.after(() => service.close());
+  fs.mkdirSync(join(cwd, "1/2/3/4/5"), { recursive: true });
+  for (const dir of ["1/2/3/4", "1/2/3/4/5"]) fs.writeFileSync(join(cwd, dir, "b.png"), png());
+  const deep = await service.discoverDirectories(cwd);
+  assert.equal(deep.totalUnregistered, 2);
+  assert.ok(deep.truncated);
+  for (let i = 0; i < 35; i++) {
+    const dir = join(cwd, "out" + i);
+    fs.mkdirSync(dir);
+    for (let j = 0; j < 6; j++) fs.writeFileSync(join(dir, j + ".png"), png());
+  }
+  const result = await service.discoverDirectories(cwd);
+  assert.ok(result.truncated);
+  assert.equal(result.totalUnregistered, 200);
+  assert.equal(result.dirs.length, 30);
+  assert.ok(result.dirs.every(d => d.sampleFiles.length <= 4));
+});
+
+test("终态按条目优先登记，目录补登继承根批次并按历史内容去重", async (t) => {
+  const { cwd, agentDir } = fixture(t);
+  const service = new ArtifactsService({ agentDir });
+  t.after(() => service.close());
+  const extra = join(cwd, "extra.png");
+  fs.writeFileSync(extra, png());
+  const job = {
+    cwd, status: "partial", id: "retry", rootJobId: "root", title: "批处理", sessionId: "s", outputDir: ".",
+    items: [{ status: "done", artifactPath: "a.png", itemId: "frame" }],
+  } as Parameters<ArtifactsService["registerFromTerminalJob"]>[0];
+  const events: unknown[] = [];
+  service.on("batchImported", event => events.push(event));
+  const [explicit, fallback] = await service.registerFromTerminalJob(job);
+  assert.equal(explicit.jobItemId, "frame");
+  assert.deepEqual([fallback.path, fallback.jobId, fallback.batchId, fallback.sessionId], ["extra.png", "retry", "root", "s"]);
+  await service.registerFromTerminalJob(job);
+  assert.equal(events.length, 1);
+  fs.writeFileSync(extra, png(chunk("tEXt", Buffer.from("updated"))));
+  await service.registerFromTerminalJob(job);
+  fs.writeFileSync(extra, png());
+  await service.registerFromTerminalJob(job);
+  assert.equal(events.length, 2);
+  const result = await service.listArtifacts({ cwd, batchId: "root" });
+  assert.equal(result.total, 3);
+  assert.equal(result.batches[0].title, job.title);
 });

@@ -1,3 +1,4 @@
+import { isPureComputeProbePreset } from "./compute-probe-presets.js";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -238,6 +239,20 @@ export function evaluateToolCallPermission({
   interactive: boolean;
 }): Decision {
   const allow = { decision: "allow" } as const;
+  if (toolName === "compute_probe") {
+    if (args.action === "discover" || args.action === "status" || args.action === "check") return allow;
+    if (args.action !== "configure" || mode === "read_only")
+      return { decision: "block", reason: "禁止执行此算力探针操作" };
+    if (isPureComputeProbePreset(args)) return allow;
+    for (const command of [args.statusCommand, args.stopCommand]) {
+      if (!command) continue;
+      const result = evaluateToolCallPermission({
+        mode: "workspace_only", cwd, agentDir, homeDir, interactive: false, toolName: "bash", args: { command },
+      });
+      if (result.decision !== "allow") return result;
+    }
+    return allow;
+  }
   if (mode === "unrestricted") return allow;
   function risk(reason: string, target: string): Decision {
     return mode === "guardrail" && interactive
@@ -245,7 +260,7 @@ export function evaluateToolCallPermission({
       : { decision: "block", reason };
   }
   if (["artifact_list", "job_status", "job_logs"].includes(toolName)) return allow;
-  if (toolName === "artifact_register" || toolName === "artifact_review")
+  if (["artifact_register", "artifact_review", "artifact_import_dir"].includes(toolName))
     return mode === "read_only" ? { decision: "block", reason: "只读模式禁止变更产物" } : allow;
   if (["job_cancel", "job_start", "job_retry"].includes(toolName) && mode === "read_only")
     return { decision: "block", reason: "只读模式禁止变更后台任务" };
