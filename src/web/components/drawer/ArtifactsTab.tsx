@@ -5,7 +5,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ArtifactItem, ArtifactVerdict } from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
-import { IconChevronDown, IconFolder, IconMaximize, IconPin, IconRefresh } from "../ui/Icons";
+import { IconChevronDown, IconClose, IconFolder, IconMaximize, IconPin, IconRefresh } from "../ui/Icons";
+import { ArtifactDirPicker } from "./ArtifactDirPicker";
 
 const VERDICT_LABEL: Record<ArtifactVerdict, string> = {
   pending: "待评",
@@ -32,14 +33,24 @@ function groupLatestItems(items: ArtifactItem[]): ArtifactItem[] {
   return Array.from(byGroup.values()).sort((a, b) => a.groupKey.localeCompare(b.groupKey));
 }
 
+function formatDirLabel(dir: string): string {
+  return !dir || dir === "." ? "工作区根目录" : dir;
+}
+
 /**
- * 右侧抽屉「产物」快速页签：批次切换、目录批量导入、状态汇总与 480px 缩略图速览。
+ * 右侧抽屉「产物」快速页签：未登记产出自动发现提示条、图形化目录导入、批次切换与缩略图速览。
  */
 export function ArtifactsTab() {
   const {
     activeSession,
     artifacts,
     artifactBatches,
+    discoveredArtifactDirs,
+    artifactDiscoverSummary,
+    artifactDiscovering,
+    artifactDiscoverDismissed,
+    dismissArtifactDiscover,
+    discoverArtifacts,
     selectedArtifactBatchId,
     artifactsLoading,
     artifactsBusy,
@@ -52,10 +63,12 @@ export function ArtifactsTab() {
 
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-  const [importDir, setImportDir] = useState("");
-  const [importTitle, setImportTitle] = useState("");
   const [brokenImages, setBrokenImages] = useState<Set<string>>(() => new Set());
   const switcherRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setImportOpen(false);
+  }, [activeSession?.cwd]);
 
   useEffect(() => {
     if (!switcherOpen) return;
@@ -107,17 +120,22 @@ export function ArtifactsTab() {
     return { total: visibleItems.length, pass, revise, reject, pending, pinned };
   }, [visibleItems]);
 
-  const handleImportSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const res = await importArtifactsDir(importDir, {
-      batchTitle: importTitle.trim() || undefined,
+  const pendingDiscoverCount =
+    artifactDiscoverSummary.totalUnregistered + artifactDiscoverSummary.totalUpdated;
+  const showDiscoverBanner =
+    Boolean(activeSession?.cwd) &&
+    !artifactDiscoverDismissed &&
+    discoveredArtifactDirs.length > 0 &&
+    pendingDiscoverCount > 0 &&
+    !importOpen;
+  const topDiscovered = discoveredArtifactDirs[0] ?? null;
+
+  const handleImport = async (dir: string, batchTitle?: string) => {
+    const res = await importArtifactsDir(dir, {
+      batchTitle: batchTitle?.trim() || undefined,
       expectedCwd: activeSession?.cwd,
     });
-    if (res) {
-      setImportDir("");
-      setImportTitle("");
-      setImportOpen(false);
-    }
+    return Boolean(res);
   };
 
   return (
@@ -135,7 +153,15 @@ export function ArtifactsTab() {
         <button
           type="button"
           className={`text-btn bordered artifacts-tool-btn${importOpen ? " is-active" : ""}`}
-          onClick={() => setImportOpen((v) => !v)}
+          onClick={() => {
+            setImportOpen((v) => {
+              const next = !v;
+              if (next && activeSession?.cwd) {
+                void discoverArtifacts(activeSession.cwd);
+              }
+              return next;
+            });
+          }}
           disabled={!activeSession?.cwd}
         >
           <IconFolder />
@@ -148,46 +174,67 @@ export function ArtifactsTab() {
           aria-label="刷新产物"
           title="刷新产物"
           disabled={artifactsLoading}
-          onClick={() => void refreshArtifacts(selectedArtifactBatchId)}
+          onClick={() => {
+            void refreshArtifacts(selectedArtifactBatchId);
+            if (activeSession?.cwd) void discoverArtifacts(activeSession.cwd);
+          }}
         >
           <IconRefresh />
         </button>
       </div>
 
-      {importOpen && (
-        <form className="artifacts-import-form" onSubmit={handleImportSubmit}>
-          <input
-            type="text"
-            className="artifacts-input"
-            placeholder="工作区内图片目录（如 out/ch01）"
-            value={importDir}
-            onChange={(e) => setImportDir(e.target.value)}
-            autoFocus
-          />
-          <input
-            type="text"
-            className="artifacts-input"
-            placeholder="批次名称（可选）"
-            value={importTitle}
-            onChange={(e) => setImportTitle(e.target.value)}
-          />
-          <div className="artifacts-import-actions">
+      {showDiscoverBanner && topDiscovered && (
+        <div className="artifacts-discover-banner" role="region" aria-label="发现新产物">
+          <div className="artifacts-discover-banner-text">
+            <span className="artifacts-discover-banner-main">
+              发现 <span className="mono">{formatDirLabel(topDiscovered.dir)}</span>
+              {discoveredArtifactDirs.length > 1
+                ? ` 等 ${discoveredArtifactDirs.length} 个目录`
+                : ""}
+              共 <strong className="tnum">{pendingDiscoverCount}</strong> 张待导入图片
+            </span>
+          </div>
+          <div className="artifacts-discover-banner-actions">
             <button
               type="button"
-              className="text-btn bordered"
-              onClick={() => setImportOpen(false)}
+              className="primary-btn artifacts-banner-btn"
+              disabled={artifactsBusy}
+              onClick={() => void handleImport(topDiscovered.dir)}
             >
-              取消
+              {discoveredArtifactDirs.length === 1 ? "一键导入" : "导入最新"}
             </button>
+            {discoveredArtifactDirs.length > 1 && (
+              <button
+                type="button"
+                className="text-btn bordered artifacts-banner-btn"
+                onClick={() => setImportOpen(true)}
+              >
+                选目录
+              </button>
+            )}
             <button
-              type="submit"
-              className="primary-btn"
-              disabled={artifactsBusy || !importDir.trim()}
+              type="button"
+              className="icon-btn artifacts-banner-close"
+              aria-label="暂不提示"
+              title="暂不提示"
+              onClick={dismissArtifactDiscover}
             >
-              {artifactsBusy ? "导入中…" : "扫描导入"}
+              <IconClose />
             </button>
           </div>
-        </form>
+        </div>
+      )}
+
+      {importOpen && activeSession?.cwd && (
+        <ArtifactDirPicker
+          cwd={activeSession.cwd}
+          discoveredDirs={discoveredArtifactDirs}
+          discovering={artifactDiscovering}
+          busy={artifactsBusy}
+          onRefreshDiscover={() => void discoverArtifacts(activeSession.cwd)}
+          onImport={handleImport}
+          onClose={() => setImportOpen(false)}
+        />
       )}
 
       {artifactBatches.length > 0 && (
@@ -242,7 +289,7 @@ export function ArtifactsTab() {
         {visibleItems.length === 0 ? (
           <div className="artifacts-empty">
             <p className="artifacts-empty-title">暂无待评审产物</p>
-            <p className="artifacts-empty-sub">后台出图完成后会自动登记，也可点击上方「导入目录」。</p>
+            <p className="artifacts-empty-sub">后台出图完成后会自动登记，也可点选上方目录一键导入。</p>
           </div>
         ) : (
           <div className="artifacts-thumb-grid">

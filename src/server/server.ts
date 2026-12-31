@@ -4,7 +4,7 @@ import { formatArtifactReworkPrompt, type ArtifactRegisterRequest, type Artifact
   type ArtifactReviewRequest, type ArtifactReworkDispatchRequest, type ArtifactReworkDispatchResponse } from "../shared/artifacts.js";
 import { JobsService, dispatchInternalJob } from "./jobs-service.js";
 import { ComputeProbeService } from "./compute-probe-service.js";
-import type { BackgroundJobDetail, BackgroundJobStartRequest, ComputeProbeConfig } from "../shared/jobs.js";
+import type { BackgroundJobDetail, BackgroundJobStartRequest, ComputeProbeConfigUpdateRequest } from "../shared/jobs.js";
 import { HandoffService } from "./handoff-service.js";
 import { readHandoffConfig, writeHandoffConfig } from "./handoff-config.js";
 import { isOrchestratorModel } from "./orchestrator-core.js";
@@ -123,7 +123,7 @@ export function buildInteractiveWorkerArgs(extensionPaths?: string | string[]): 
   return args;
 }
 
-const DEFAULT_VERSION = "0.22.1";
+const DEFAULT_VERSION = "0.23.0";
 const MAX_JSON_BODY_BYTES = 16 * 1024 * 1024;
 const METRICS_INTERVAL_MS = 5_000;
 const AUTH_COOKIE_NAME = "pi_codex_token";
@@ -164,6 +164,7 @@ export interface WebUiServerOptions {
   staticDir?: string;
   piBin?: string;
   workerPool?: WorkerPool;
+  computeProbeOptions?: import("./compute-probe-discovery.js").DiscoveryOptions;
   version?: string;
   piRuntimeOptions?: Omit<PiRuntimeOptions, "agentDir">;
   webUiUpdateOptions?: Omit<WebUiUpdateOptions, "agentDir" | "currentVersion">;
@@ -786,6 +787,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         ![
           "/api/internal/swarm",
           "/api/internal/jobs",
+          "/api/internal/compute-probe",
           "/api/internal/artifacts",
           "/api/internal/handoff/evaluate",
           "/api/internal/handoff/commit",
@@ -800,6 +802,8 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
         return sendJson(res, 200, await dispatchSwarm(swarmService, await readJsonBody<SwarmRequest & Record<string, unknown>>(req)));
       if (route === "/api/internal/jobs")
         return sendJson(res, 200, await internalJob(await readJsonBody(req)));
+      if (route === "/api/internal/compute-probe")
+        return sendJson(res, 200, await computeProbeService.handleInternalAction(await readJsonBody(req), { pathGuard, agentDir }));
       if (route === "/api/internal/artifacts")
         return sendJson(res, 200, await artifactsService.handleInternalAction(await readJsonBody(req)));
       if (route === "/api/internal/handoff/evaluate")
@@ -971,7 +975,8 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   artifactsService.on("updated", artifact => wsHub.broadcastAll({ type: "artifactUpdated", artifact }));
   artifactsService.on("deleted", info => wsHub.broadcastAll({ type: "artifactDeleted", ...info }));
   artifactsService.on("batchImported", info => wsHub.broadcastAll({ type: "artifactsBatchImported", ...info }));
-  const computeProbeService = new ComputeProbeService({ agentDir });
+  const computeProbeService = new ComputeProbeService({ ...options.computeProbeOptions, agentDir });
+  computeProbeService.on("updated", probe => wsHub.broadcastAll({ type: "computeProbeUpdated", probe }));
   async function internalJob(
     body: import("./jobs-service.js").JobsInternalRequest & Record<string, unknown>,
   ) {
@@ -1375,6 +1380,10 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
       sendJson(res, 401, { code: "UNAUTHORIZED", message: "未授权访问" } satisfies ApiError);
       return;
     }
+    if (method === "GET" && pathname === "/api/artifacts/discover")
+      return sendJson(res, 200, await artifactsService.discoverDirectories(url.searchParams.get("cwd") || ""));
+    if (method === "GET" && pathname === "/api/compute-probe/discover")
+      return sendJson(res, 200, await computeProbeService.discover(await pathGuard.assertAllowedWorkspace(url.searchParams.get("cwd") || "")));
     const jobRoute = /^\/api\/jobs(?:\/([^/]+)(?:\/(logs|cancel|retry|notify))?)?$/.exec(pathname);
     const probeRoute = /^\/api\/compute-probe(?:\/(config|check|stop))?$/.exec(pathname);
     const artifactRoute = /^\/api\/artifacts(?:\/([^/]+)(?:\/(reviews|pin|raw))?)?$/.exec(pathname);
@@ -1472,7 +1481,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
           );
         if (action && method === "POST") {
           if (action !== "check") confirm();
-          const body = await readJsonBody<Partial<ComputeProbeConfig> & { cwd: string }>(req);
+          const body = await readJsonBody<ComputeProbeConfigUpdateRequest & Record<string, unknown>>(req);
           const cwd = await pathGuard.assertAllowedWorkspace(body.cwd);
           return sendJson(
             res,

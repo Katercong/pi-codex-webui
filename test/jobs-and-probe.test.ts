@@ -582,3 +582,210 @@ test("NEW-01 并发兄弟重试后 revision 单调递增不回退", async (t) =>
   const cancelled = await jobs.cancelJob(sibling.id);
   assert.ok(cancelled.revision > revAfterRetry);
 });
+
+test("任务产出目录拒绝越界、符号链接逃逸与非法参数", (t) => {
+  const { jobs, cwd, agentDir } = fixture(t);
+  fs.symlinkSync(agentDir, path.join(cwd, "link"), "dir");
+  fs.symlinkSync(path.join(agentDir, "missing"), path.join(cwd, "broken"), "dir");
+  for (const outputDir of [123, "bad\0name", "a/../b", "..\\bad", agentDir, "link/new", "broken/new"]) {
+    assert.throws(
+      () => jobs.startJob({ cwd, outputDir: outputDir as string, command: command("") }),
+      (e: any) => [400, 403].includes(e.statusCode) && !e.message.includes(agentDir),
+    );
+  }
+  assert.equal(jobs.listJobs().jobs.length, 0);
+});
+
+test("内部任务产出目录规范化、重试继承、覆盖与清除", async (t) => {
+  const { jobs, cwd, agentDir } = fixture(t);
+  writePermissionConfig(agentDir, "workspace_only");
+  const parent = await dispatchInternalJob(jobs, {
+    action: "start", cwd, params: { command: "echo ok", outputDir: path.join(cwd, "out", "images") },
+  });
+  assert.ok("id" in parent);
+  assert.equal(parent.notifyOnComplete, true);
+  await finish(jobs, parent);
+  assert.equal(jobs.listJobs().jobs[0].outputDir, "out/images");
+  const quiet = await dispatchInternalJob(jobs, {
+    action: "start", cwd, params: { command: "echo quiet", notifyOnComplete: false },
+  });
+  assert.ok("id" in quiet);
+  assert.equal(quiet.notifyOnComplete, false);
+  await finish(jobs, quiet);
+  const inherited = await finish(jobs, jobs.retryJob(parent.id));
+  assert.equal(inherited.outputDir, "out/images");
+  const retry = await dispatchInternalJob(jobs, {
+    action: "retry", cwd, params: { jobId: parent.id, outputDir: cwd },
+  });
+  assert.ok("id" in retry);
+  assert.equal((await finish(jobs, retry)).outputDir, ".");
+  for (const outputDir of [null, ""]) {
+    assert.equal((await finish(jobs, jobs.retryJob(parent.id, { outputDir }))).outputDir, null);
+  }
+});
+
+test("旧任务库幂等添加产出目录并保留原记录及共享版本号", async (t) => {
+  const { jobs, cwd, options, agentDir } = fixture(t);
+  const parent = await finish(jobs, jobs.startJob({ cwd, command: "echo ok" }));
+  await jobs.close();
+  const file = path.join(agentDir, "webui-workbench.sqlite");
+  const db = new DatabaseSync(file);
+  db.exec("ALTER TABLE job_runs DROP COLUMN output_dir; PRAGMA user_version=77");
+  db.close();
+  for (let i = 0; i < 2; i++) {
+    const service = new JobsService(options);
+    try {
+      assert.deepEqual(service.getJob(parent.id), { ...parent, outputDir: null });
+    } finally {
+      await service.close();
+    }
+  }
+  const verify = new DatabaseSync(file, { readOnly: true });
+  try {
+    assert.equal(verify.prepare("PRAGMA user_version").get()?.user_version, 77);
+    assert.equal(verify.prepare("PRAGMA table_info(job_runs)").all().filter(c => c.name === "output_dir").length, 1);
+  } finally {
+    verify.close();
+  }
+});
+
+test("探针输出识别、模板强制覆盖和快照事件", async t => {
+  const { cwd, agentDir } = fixture(t);
+  const service = new ComputeProbeService({ agentDir });
+  t.after(() => service.close());
+  let updates = 0;
+  service.on("updated", () => updates++);
+  const saved = service.saveConfig(cwd, { presetId: "local-gpu", label: "实验室 GPU", statusCommand: "false", stopCommand: "false" });
+  assert.equal(saved.config.label, "实验室 GPU");
+  assert.match(saved.config.statusCommand, /^nvidia-smi /);
+  assert.equal(saved.config.stopCommand, "");
+  assert.equal(saved.config.timeoutSec, 15);
+  assert.ok(!fs.readFileSync(path.join(agentDir, "webui-compute-probes.json"), "utf8").includes("presetId"));
+  assert.throws(() => service.saveConfig(cwd, { presetId: "constructor" }), { statusCode: 400 });
+  for (const [output, status, count] of [
+    ['{"system":{},"devices":[]}', "idle", 0],
+    ['{"queue_running":[1,2],"queue_pending":[3]}', "active", 2],
+    ['{"queue_running":[],"queue_pending":[]}', "idle", 0],
+    ["GPU A, 9%, 2 MiB, 20 MiB", "idle", 1],
+    ["GPU A, 9%, 2 MiB, 20 MiB\nGPU B, 10%, 1 MiB, 20 MiB", "active", 2],
+    ["up 15 days, load average: 1.2", "idle", null],
+  ] as const) {
+    service.saveConfig(cwd, { statusCommand: command("console.log(" + JSON.stringify(output) + ")"), stopCommand: "echo idle" });
+    const { snapshot } = await service.runCheck(cwd);
+    assert.equal(snapshot.status, status);
+    assert.equal(snapshot.activeCount, count);
+  }
+  await service.runStop(cwd);
+  assert.equal(updates, 14);
+});
+
+test("算力发现、回环桥权限、首检与实时广播", async t => {
+  const { cwd, agentDir, jobs } = fixture(t);
+  await jobs.close();
+  const sshConfigPath = path.join(agentDir, "config");
+  fs.writeFileSync(sshConfigPath, "Host * x? !skip github.com GitLab.com bitbucket.org -o bad;cmd render\n IdentityFile secret\nHost render train");
+  fs.writeFileSync(path.join(agentDir, "nvidia-smi"), "#!/bin/sh\necho 'GPU, 50%, 1 MiB, 20 MiB'", { mode: 0o700 });
+  fs.writeFileSync(path.join(agentDir, "colabctl"), "#!/bin/sh\nexit 1", { mode: 0o700 });
+  fs.writeFileSync(path.join(cwd, "gpu-status.sh"), "exit 1");
+  fs.symlinkSync(agentDir, path.join(cwd, "scripts"));
+  fs.writeFileSync(path.join(agentDir, "check-gpu.sh"), "");
+  fs.symlinkSync(sshConfigPath, path.join(cwd, "probe-compute.sh"));
+  const pool = new WorkerPool({ reaperIntervalMs: 0 });
+  let bridge = "", token = "";
+  pool.ensureWorker = async (_id, _cwd, _file, _title, _args, env) => {
+    bridge = env!.PI_WEBUI_INTERNAL_URL!;
+    token = env!.PI_WEBUI_INTERNAL_TOKEN!;
+  };
+  pool.sendCommand = async (_id, command) => ({ type: "response", command, success: true });
+  const server = await createWebUiServer({
+    host: "127.0.0.1", port: 0, workerPool: pool, agentDir,
+    computeProbeOptions: { env: { PATH: agentDir }, sshConfigPath, probeGpu: async () => "GPU, 25%, 2 MiB, 20 MiB", probeComfyUI: async () => true },
+  });
+  const socket = new WebSocket(server.url.replace(/^http/, "ws") + "/ws");
+  t.after(async () => { socket.close(); await server.close(); });
+  const states: string[] = [];
+  socket.onmessage = e => {
+    const event = JSON.parse(String(e.data));
+    if (event.type === "computeProbeUpdated") states.push(event.probe.status);
+  };
+  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
+  const post = (route: string, data: object, base = server.url, key = "") =>
+    fetch(base + "/api/" + route, {
+      method: "POST", body: JSON.stringify(data),
+      headers: { "content-type": "application/json", "x-webui-action": "confirm", "x-webui-internal-token": key },
+    });
+  await post("workspaces", { path: cwd });
+  const sessionId = (await (await post("sessions", { cwd, title: "探针" })).json()).id;
+  await post("jobs", { cwd, sessionId, notifyOnComplete: true, command: "echo ok" });
+  await until(() => token);
+  const res = await fetch(server.url + "/api/compute-probe/discover?cwd=" + encodeURIComponent(cwd));
+  const { candidates } = await res.json();
+  assert.deepEqual(candidates.map((c: { id: string }) => c.id),
+    ["local-gpu", "colabctl", "local-comfyui", "ssh:render", "ssh:train", "script:gpu-status.sh"]);
+  assert.ok(!JSON.stringify(candidates).includes("secret"));
+  assert.equal((await post("internal/compute-probe", { cwd })).status, 401);
+  const presetId = "local-gpu";
+  for (const base of [server.url, bridge]) {
+    const call = (action: string, params = {}) => post("internal/compute-probe", { action, cwd, params }, base, token);
+    assert.equal((await call("stop")).status, 403);
+    assert.equal((await call("configure", { statusCommand: "echo ok" })).status, 403);
+    assert.equal((await call("configure", { userConfirmed: true, statusCommand: "cat .env" })).status, 403);
+    assert.equal((await (await call("configure", { presetId })).json()).status, "active");
+    writePermissionConfig(agentDir, "read_only");
+    assert.equal((await call("configure", { presetId })).status, 403);
+    for (const action of ["discover", "check", "status"]) assert.equal((await call(action)).status, 200);
+    writePermissionConfig(agentDir, "workspace_only");
+    assert.equal((await (await call("configure", { presetId: "colabctl" })).json()).status, "error");
+    assert.equal((await (await call("configure", { statusCommand: "echo idle", userConfirmed: true })).json()).status, "idle");
+  }
+  await until(() => states.includes("active"));
+  assert.deepEqual(states.slice(0, 2), ["unknown", "active"]);
+});
+
+test("算力和目录导入的权限与编排只读边界", () => {
+  for (const mode of ["unrestricted", "workspace_only", "guardrail", "read_only"] as const) {
+    const check = (toolName: string, args: Record<string, unknown>, allowed: boolean, plan = false) => {
+      assert.equal(evaluateToolCallPermission({ mode, cwd: process.cwd(), toolName, args, interactive: true }).decision, allowed ? "allow" : "block");
+      assert.equal(isOrchestratorPlanReadOnlyAllowed(toolName, args), plan);
+    };
+    check("artifact_import_dir", {}, mode !== "read_only");
+    for (const action of ["discover", "status", "check"]) check("compute_probe", { action }, true, true);
+    for (const action of ["stop", "invalid"]) check("compute_probe", { action }, false);
+    const action = "configure";
+    check("compute_probe", { action, presetId: "local-gpu" }, mode !== "read_only");
+    check("compute_probe", { action, statusCommand: "uptime" }, mode !== "read_only");
+    for (const stopCommand of ["cat .env", "rm -rf /", "echo hi > /outside.txt"])
+      check("compute_probe", { action, presetId: "colabctl", stopCommand }, false);
+  }
+});
+
+test("独立模拟算力源与内部操作，不依赖真实设备", async t => {
+  const { PathGuard } = await import("../src/server/path-guard.js");
+  const { cwd, agentDir } = fixture(t);
+  const opts = { pathGuard: new PathGuard([cwd]), agentDir };
+  const sshConfigPath = path.join(agentDir, "config");
+  fs.writeFileSync(sshConfigPath, "Host * test? !bad -o github.com gitlab.com bitbucket.org a;b gpu1 gpu2\nHost gpu1");
+  fs.writeFileSync(path.join(agentDir, "colabctl"), "#!/bin/sh\nexit 1", { mode: 0o700 });
+  fs.writeFileSync(path.join(agentDir, "nvidia-smi"), "#!/bin/sh\necho 'GPU, 25%, 2 MiB, 20 MiB'", { mode: 0o700 });
+  fs.mkdirSync(path.join(cwd, "scripts"));
+  fs.writeFileSync(path.join(cwd, "scripts", "check-gpu.sh"), "");
+  fs.symlinkSync(sshConfigPath, path.join(cwd, "compute-status.sh"));
+  const service = new ComputeProbeService({ agentDir, env: { PATH: agentDir }, sshConfigPath, probeGpu: async () => "GPU, 25%, 2 MiB, 20 MiB", probeComfyUI: async () => true });
+  const { candidates } = await service.discover(cwd);
+  assert.deepEqual(candidates.map(c => c.id), ["local-gpu", "colabctl", "local-comfyui", "ssh:gpu1", "ssh:gpu2", "script:scripts/check-gpu.sh"]);
+  for (const c of candidates) assert.equal(c.requiresConfirmation, c.presetId === null);
+  const call = (params: object) => service.handleInternalAction({ cwd, action: "configure", params }, opts);
+  await assert.rejects(call({ statusCommand: "echo ok" }), { statusCode: 403 });
+  await assert.rejects(call({ userConfirmed: true, statusCommand: "cat .env" }), { statusCode: 403 });
+  await assert.rejects(service.handleInternalAction({ cwd, action: "stop" }, opts), { statusCode: 403 });
+  await assert.rejects(service.handleInternalAction({ cwd: agentDir, action: "discover" }, opts), { statusCode: 403 });
+  await call({ presetId: "local-gpu" });
+  assert.equal(service.getSnapshot(cwd).status, "active");
+  await call({ presetId: "colabctl" });
+  assert.equal(service.getSnapshot(cwd).status, "error");
+  await call({ statusCommand: "echo idle", userConfirmed: true });
+  assert.equal(service.getSnapshot(cwd).status, "idle");
+  writePermissionConfig(agentDir, "read_only");
+  await assert.rejects(call({ presetId: "local-gpu" }), { statusCode: 403 });
+  await service.close();
+});

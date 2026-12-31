@@ -1284,6 +1284,178 @@
   word-break: break-word;
 }
 
+.jobs-probe-discover {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.jobs-probe-discover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.jobs-probe-discover-title {
+  font-size: var(--text-micro);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.jobs-link-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--status-running);
+  font-size: var(--text-micro);
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 140ms var(--ease-out);
+}
+
+.jobs-link-btn:hover:not(:disabled) {
+  opacity: 0.8;
+}
+
+.jobs-link-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.jobs-probe-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.jobs-probe-candidate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+
+.jobs-probe-candidate-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.jobs-probe-candidate-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.jobs-probe-candidate-name {
+  font-size: var(--text-num);
+  font-weight: 600;
+  color: var(--ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jobs-probe-kind {
+  font-size: 11px;
+  padding: 0 5px;
+  height: 17px;
+  line-height: 17px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  color: var(--ink-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.jobs-probe-kind.is-safe {
+  color: var(--status-ok);
+  background: var(--status-ok-soft);
+  border-color: color-mix(in srgb, var(--status-ok) 35%, transparent);
+}
+
+.jobs-probe-candidate-sub {
+  font-size: var(--text-micro);
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jobs-probe-more {
+  align-self: flex-start;
+}
+
+.jobs-probe-discover-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--line-strong);
+  background: var(--bg-surface);
+  font-size: var(--text-micro);
+  color: var(--ink-3);
+}
+
+.jobs-probe-editor-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.jobs-probe-quick-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+}
+
+.jobs-probe-quick-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.jobs-quick-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-subtle);
+  color: var(--ink-1);
+  font-size: var(--text-micro);
+  font-weight: 500;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.jobs-quick-chip:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--status-running);
+}
+
+.jobs-quick-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .jobs-probe-form {
   display: flex;
   flex-direction: column;
@@ -1807,6 +1979,8 @@
   .tree-row,
   .tree-chevron,
   .jobs-btn,
+  .jobs-link-btn,
+  .jobs-quick-chip,
   .jobs-filter-btn,
   .jobs-row,
   .jobs-progress-bar,

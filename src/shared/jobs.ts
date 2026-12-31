@@ -39,6 +39,7 @@ export interface BackgroundJobSummary {
   cwd: string;
   title: string;
   command: string;
+  outputDir: string | null;
   status: BackgroundJobStatus;
   stage: string | null;
   totalItems: number;
@@ -77,6 +78,7 @@ export interface BackgroundJobStartRequest {
   sessionId?: string | null;
   title?: string;
   command: string;
+  outputDir?: string | null;
   items?: Array<{ id?: string; itemId?: string; label?: string; meta?: Record<string, unknown> }>;
   notifyOnComplete?: boolean;
   maxAutoRetries?: number;
@@ -90,6 +92,7 @@ export interface BackgroundJobRetryRequest {
   failedOnly?: boolean;
   itemIds?: string[];
   command?: string;
+  outputDir?: string | null;
   notifyOnComplete?: boolean;
   timeoutSec?: number;
 }
@@ -122,6 +125,33 @@ export interface BackgroundJobNotifyResponse {
 /** 算力探针健康状态。 */
 export type ComputeProbeStatus = "unconfigured" | "unknown" | "idle" | "active" | "offline" | "error";
 
+/** 内置安全算力探针模板 ID（允许 Agent 无感直接接入，无需二次确认）。 */
+export type ComputeProbePresetId = "local-gpu" | "colabctl" | "local-comfyui";
+
+/** 算力候选探测来源类型。 */
+export type ComputeProbeCandidateKind = ComputeProbePresetId | "ssh-host" | "workspace-script";
+
+/** 单个自动发现的算力候选条目。 */
+export interface ComputeProbeCandidate {
+  id: string;
+  kind: ComputeProbeCandidateKind;
+  label: string;
+  summary: string;
+  available: boolean;
+  requiresConfirmation: boolean;
+  presetId: ComputeProbePresetId | null;
+  statusCommand: string;
+  stopCommand: string;
+  timeoutSec: number;
+}
+
+/** GET /api/compute-probe/discover 响应。 */
+export interface ComputeProbeDiscoverResponse {
+  cwd: string;
+  candidates: ComputeProbeCandidate[];
+  discoveredAt: string;
+}
+
 /** 工作区算力探针配置（webui-compute-probes.json）。 */
 export interface ComputeProbeConfig {
   enabled: boolean;
@@ -149,6 +179,7 @@ export interface ComputeProbeSnapshot {
 /** POST /api/compute-probe/config 请求体。 */
 export interface ComputeProbeConfigUpdateRequest {
   cwd: string;
+  presetId?: ComputeProbePresetId | null;
   enabled?: boolean;
   label?: string;
   statusCommand?: string;

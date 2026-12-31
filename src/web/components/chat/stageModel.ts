@@ -296,6 +296,17 @@ export function classifyTool(tool: ToolExecutionItem): ToolClassification {
       shortTarget: jobId.slice(0, 24),
     };
   }
+  if (lower === "artifact_import_dir") {
+    const dir = typeof tool.args.dir === "string" ? tool.args.dir.trim() : "";
+    return {
+      kind: "write",
+      verb: "批量导入产物",
+      activeLabel: "正在导入目录产物",
+      doneVerb: "导入了目录产物",
+      target: dir,
+      shortTarget: compactTarget(dir, tool.toolName),
+    };
+  }
   if (lower === "artifact_register") {
     const p = typeof tool.args.path === "string" ? tool.args.path.trim() : "";
     const title = typeof tool.args.title === "string" ? tool.args.title.trim() : "";
@@ -326,6 +337,28 @@ export function classifyTool(tool: ToolExecutionItem): ToolClassification {
       doneVerb: "质检了产物",
       target: targetLabel,
       shortTarget: targetLabel,
+    };
+  }
+  if (lower === "compute_probe") {
+    const action = typeof tool.args.action === "string" ? tool.args.action.trim() : "";
+    const labelMap: Record<string, { verb: string; active: string; done: string }> = {
+      discover: { verb: "发现算力", active: "正在探测可用算力", done: "探测了可用算力" },
+      status: { verb: "查看算力", active: "正在查看算力状态", done: "查看了算力状态" },
+      check: { verb: "检测算力", active: "正在检测算力状态", done: "检测了算力状态" },
+      configure: { verb: "接入算力", active: "正在接入算力监控", done: "接入了算力监控" },
+    };
+    const meta = labelMap[action] ?? { verb: "算力探针", active: "正在处理算力探针", done: "完成了算力探针操作" };
+    const presetOrLabel =
+      (typeof tool.args.label === "string" && tool.args.label.trim()) ||
+      (typeof tool.args.presetId === "string" && tool.args.presetId.trim()) ||
+      "";
+    return {
+      kind: "other",
+      verb: meta.verb,
+      activeLabel: meta.active,
+      doneVerb: meta.done,
+      target: presetOrLabel,
+      shortTarget: presetOrLabel.slice(0, 32),
     };
   }
   if (lower === "artifact_list") {

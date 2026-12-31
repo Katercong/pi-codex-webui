@@ -8,6 +8,7 @@ import type {
   AgentPermissionMode,
   AgentPermissionStatus,
   ArtifactDetail,
+  ArtifactDiscoverResponse,
   ArtifactImportDirRequest,
   ArtifactImportDirResponse,
   ArtifactListResponse,
@@ -28,6 +29,7 @@ import type {
   CompactionConfigUpdateRequest,
   ComputeProbeActionResponse,
   ComputeProbeConfigUpdateRequest,
+  ComputeProbeDiscoverResponse,
   ComputeProbeSnapshot,
   CreateSessionRequest,
   CreateWorkspaceRequest,
@@ -1090,6 +1092,10 @@ export class LiveTransport implements CodexTransport {
     return this.request<ComputeProbeSnapshot>(`/api/compute-probe?cwd=${encodeURIComponent(cwd)}`);
   }
 
+  discoverComputeProbes(cwd: string): Promise<ComputeProbeDiscoverResponse> {
+    return this.request<ComputeProbeDiscoverResponse>(`/api/compute-probe/discover?cwd=${encodeURIComponent(cwd)}`);
+  }
+
   saveComputeProbeConfig(body: ComputeProbeConfigUpdateRequest): Promise<ComputeProbeSnapshot> {
     return this.request<ComputeProbeSnapshot>("/api/compute-probe/config", {
       method: "POST",
@@ -1134,6 +1140,10 @@ export class LiveTransport implements CodexTransport {
     if (params?.limit !== undefined) query.set("limit", String(params.limit));
     const qs = query.toString();
     return this.request<ArtifactListResponse>(`/api/artifacts${qs ? `?${qs}` : ""}`);
+  }
+
+  discoverArtifacts(cwd: string): Promise<ArtifactDiscoverResponse> {
+    return this.request<ArtifactDiscoverResponse>(`/api/artifacts/discover?cwd=${encodeURIComponent(cwd)}`);
   }
 
   registerArtifact(body: ArtifactRegisterRequest): Promise<ArtifactDetail> {

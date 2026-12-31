@@ -48,6 +48,17 @@ function artifact(cwd: string, value: unknown) {
     return null;
   }
 }
+function normalizeOutputDir(cwd: string, value: unknown): string | null {
+  if (value == null) return null;
+  if (typeof value !== "string" || value.includes("\0")) bad();
+  const dir = value.trim().replaceAll("\\", "/");
+  if (!dir) return null;
+  if (process.platform !== "win32" && /^[a-z]:/i.test(dir)) bad();
+  // 任务可能尚未创建目录，沿用分项产物对最近已存在祖先的真实路径校验。
+  const target = artifact(path.resolve(cwd), dir);
+  if (!target) throw new ServerApiError("FORBIDDEN_PATH", "产出目录必须位于工作区内");
+  return path.relative(cwd, target).split(path.sep).join("/") || ".";
+}
 function decode<T>(row: Record<string, unknown>): T {
   return Object.fromEntries(
     Object.entries(row)
@@ -105,13 +116,17 @@ export class JobsService extends EventEmitter {
     const file = path.join(options.agentDir, "webui-workbench.sqlite");
     fs.closeSync(fs.openSync(file, "a", 0o600));
     fs.chmodSync(file, 0o600);
+    const isNew = fs.statSync(file).size === 0;
     this.db = new DatabaseSync(file);
     this.db
       .exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
-CREATE TABLE IF NOT EXISTS job_runs(id TEXT PRIMARY KEY,session_id TEXT,cwd TEXT,title TEXT,command TEXT,status TEXT,stage TEXT,total_items INTEGER DEFAULT 0,completed_items INTEGER DEFAULT 0,failed_items INTEGER DEFAULT 0,running_items INTEGER DEFAULT 0,retry_of TEXT,root_job_id TEXT,attempt_number INTEGER DEFAULT 1,notify_on_complete INTEGER DEFAULT 0,max_auto_retries INTEGER DEFAULT 2,auto_retry_count INTEGER DEFAULT 0,selected_item_ids_json TEXT,exit_code INTEGER,signal TEXT,error TEXT,log_tail_json TEXT DEFAULT '[]',log_total_lines INTEGER DEFAULT 0,notified_at TEXT,created_at TEXT,started_at TEXT,finished_at TEXT,updated_at TEXT,duration_ms INTEGER,revision INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS job_runs(id TEXT PRIMARY KEY,session_id TEXT,cwd TEXT,title TEXT,command TEXT,output_dir TEXT,status TEXT,stage TEXT,total_items INTEGER DEFAULT 0,completed_items INTEGER DEFAULT 0,failed_items INTEGER DEFAULT 0,running_items INTEGER DEFAULT 0,retry_of TEXT,root_job_id TEXT,attempt_number INTEGER DEFAULT 1,notify_on_complete INTEGER DEFAULT 0,max_auto_retries INTEGER DEFAULT 2,auto_retry_count INTEGER DEFAULT 0,selected_item_ids_json TEXT,exit_code INTEGER,signal TEXT,error TEXT,log_tail_json TEXT DEFAULT '[]',log_total_lines INTEGER DEFAULT 0,notified_at TEXT,created_at TEXT,started_at TEXT,finished_at TEXT,updated_at TEXT,duration_ms INTEGER,revision INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELETE CASCADE,item_id TEXT,ord INTEGER,label TEXT,status TEXT,stage TEXT,progress REAL,artifact_path TEXT,error TEXT,attempts INTEGER DEFAULT 0,duration_ms INTEGER,started_at TEXT,finished_at TEXT,meta_json TEXT,PRIMARY KEY(job_id,item_id));`);
     this.transaction(() => {
-      if (Number(this.db.prepare("PRAGMA user_version").get()?.user_version) < 1)
+      const columns = this.db.prepare("PRAGMA table_info(job_runs)").all();
+      if (!columns.some((column) => column.name === "output_dir"))
+        this.db.exec("ALTER TABLE job_runs ADD COLUMN output_dir TEXT");
+      if (isNew && Number(this.db.prepare("PRAGMA user_version").get()?.user_version) < 1)
         this.db.exec("PRAGMA user_version=1;");
       const time = now();
       this.db
@@ -315,6 +330,7 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
       id,
       cwd: path.resolve(cwd),
       command,
+      outputDir: normalizeOutputDir(cwd, input.outputDir === undefined ? p?.outputDir : input.outputDir),
       title: input.title ?? p?.title ?? cleanOutput(command, 100),
       sessionId: p ? p.sessionId : (input.sessionId ?? null),
       status: "running",
@@ -638,7 +654,16 @@ export async function dispatchInternalJob(service: JobsService, body: JobsIntern
   }
   switch (action) {
     case "start":
-      return service.startJob({ ...p, cwd, sessionId, command: p.command ?? bad() }, "agent");
+      return service.startJob(
+        {
+          ...p,
+          ...(p.retryOf ? {} : { notifyOnComplete: p.notifyOnComplete ?? true }),
+          cwd,
+          sessionId,
+          command: p.command ?? bad(),
+        },
+        "agent",
+      );
     case "status":
       return id
         ? service.getJob(id)

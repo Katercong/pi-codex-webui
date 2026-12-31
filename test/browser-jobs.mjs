@@ -73,6 +73,13 @@ process.exit(1);
 
 const stopFlagA = path.join(workspaceA, "stop-a.flag");
 const stopFlagB = path.join(workspaceB, "stop-b.flag");
+const probeScriptDir = path.join(workspaceA, "scripts");
+await fs.mkdir(probeScriptDir, { recursive: true });
+await fs.writeFile(
+  path.join(probeScriptDir, "check-gpu.sh"),
+  "#!/usr/bin/env bash\necho 'NVIDIA L4, 42%, 4096 MiB, 24576 MiB'\n",
+  "utf8",
+);
 const statusCmd = `${JSON.stringify(process.execPath)} -e ${JSON.stringify("console.log('0 sessions active')")}`;
 const stopCmdA = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(`require('node:fs').writeFileSync(${JSON.stringify(stopFlagA)}, 'stopped')`)}`;
 const stopCmdB = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(`require('node:fs').writeFileSync(${JSON.stringify(stopFlagB)}, 'stopped')`)}`;
@@ -173,7 +180,29 @@ try {
   await page.locator(".jobs-detail .jobs-detail-sub").getByText("已取消", { exact: true }).waitFor();
   assert.equal(dialogSeen, false, "不应调用原生 window.confirm");
 
-  // 6. 算力探针配置与检测 + P1-03 跨工作区防误停
+  // 6. 算力探针自动发现 + 一键接入 + WS 实时推送 + 手动配置与跨工作区防误停
+  const scriptCandidate = page.locator(".jobs-probe-candidate", { hasText: "scripts/check-gpu.sh" });
+  await scriptCandidate.waitFor({ state: "visible" });
+  await scriptCandidate.getByRole("button", { name: "一键接入" }).click();
+  await page.locator(".jobs-probe-title", { hasText: "scripts/check-gpu.sh" }).waitFor();
+  await page.locator(".jobs-probe-badge", { hasText: "运行中" }).waitFor();
+  await page.locator(".jobs-probe-summary", { hasText: "42%" }).waitFor();
+
+  // 通过后端更新探针配置，验证 computeProbeUpdated WS 事件自动同步到前端（无需手动刷新）
+  await postJson(
+    "/api/compute-probe/config",
+    {
+      cwd: workspaceA,
+      enabled: true,
+      label: "WS 自动同步算力",
+      statusCommand: statusCmd,
+      stopCommand: "",
+      timeoutSec: 30,
+    },
+    true,
+  );
+  await page.locator(".jobs-probe-title", { hasText: "WS 自动同步算力" }).waitFor();
+
   await page.getByRole("button", { name: "配置算力探针" }).click();
   await page.locator(".jobs-probe-form input[placeholder='例如：Colab GPU']").fill("Colab L4");
   await page.locator(".jobs-probe-form input[placeholder='colabctl sessions']").fill(statusCmd);

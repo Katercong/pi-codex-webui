@@ -23,6 +23,7 @@ import {
   IconRefresh,
   IconTrash,
 } from "../ui/Icons";
+import { ArtifactDirPicker } from "./ArtifactDirPicker";
 
 type VerdictFilter = "all" | ArtifactVerdict | "pinned";
 type ViewMode = "grid" | "compare";
@@ -65,6 +66,10 @@ function formatTime(iso: string): string {
   }
 }
 
+function formatDirLabel(dir: string): string {
+  return !dir || dir === "." ? "工作区根目录" : dir;
+}
+
 /**
  * 宽屏多模态产物评审台：左批次筛选 / 中分镜网格与并排对比 / 右谱系质检与返工底栏。
  */
@@ -73,6 +78,12 @@ export function ArtifactStudioModal() {
     activeSession,
     artifacts,
     artifactBatches,
+    discoveredArtifactDirs,
+    artifactDiscoverSummary,
+    artifactDiscovering,
+    artifactDiscoverDismissed,
+    dismissArtifactDiscover,
+    discoverArtifacts,
     selectedArtifactBatchId,
     activeArtifactId,
     activeArtifactDetail,
@@ -103,8 +114,6 @@ export function ArtifactStudioModal() {
   const [filter, setFilter] = useState<VerdictFilter>("all");
   const [query, setQuery] = useState("");
   const [importOpen, setImportOpen] = useState(false);
-  const [importDir, setImportDir] = useState("");
-  const [importTitle, setImportTitle] = useState("");
 
   const [compareIds, setCompareIds] = useState<[string | null, string | null]>([null, null]);
   const [selectedReworkIds, setSelectedReworkIds] = useState<Set<string>>(new Set());
@@ -316,18 +325,23 @@ export function ArtifactStudioModal() {
     }
   };
 
-  const handleImportSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const res = await importArtifactsDir(importDir, {
-      batchTitle: importTitle.trim() || undefined,
+  const handleImport = async (dir: string, batchTitle?: string) => {
+    const res = await importArtifactsDir(dir, {
+      batchTitle: batchTitle?.trim() || undefined,
       expectedCwd: activeSession?.cwd,
     });
-    if (res) {
-      setImportDir("");
-      setImportTitle("");
-      setImportOpen(false);
-    }
+    return Boolean(res);
   };
+
+  const pendingDiscoverCount =
+    artifactDiscoverSummary.totalUnregistered + artifactDiscoverSummary.totalUpdated;
+  const showDiscoverBanner =
+    Boolean(activeSession?.cwd) &&
+    !artifactDiscoverDismissed &&
+    discoveredArtifactDirs.length > 0 &&
+    pendingDiscoverCount > 0 &&
+    !importOpen;
+  const topDiscovered = discoveredArtifactDirs[0] ?? null;
 
   const buildReworkPrompt = () =>
     formatArtifactReworkPrompt(
@@ -496,7 +510,10 @@ export function ArtifactStudioModal() {
               title="刷新"
               aria-label="刷新产物"
               disabled={artifactsLoading}
-              onClick={() => void refreshArtifacts(selectedArtifactBatchId)}
+              onClick={() => {
+                void refreshArtifacts(selectedArtifactBatchId);
+                if (activeSession?.cwd) void discoverArtifacts(activeSession.cwd);
+              }}
             >
               <IconRefresh />
             </button>
@@ -521,42 +538,65 @@ export function ArtifactStudioModal() {
                 type="button"
                 className={`text-btn bordered artifact-full-btn${importOpen ? " is-active" : ""}`}
                 disabled={!activeSession?.cwd}
-                onClick={() => setImportOpen((v) => !v)}
+                onClick={() =>
+                  setImportOpen((v) => {
+                    const next = !v;
+                    if (next && activeSession?.cwd) {
+                      void discoverArtifacts(activeSession.cwd);
+                    }
+                    return next;
+                  })
+                }
               >
                 <IconFolder />
                 <span>导入目录</span>
               </button>
             </div>
 
-            {importOpen && (
-              <form className="artifacts-import-form is-compact" onSubmit={handleImportSubmit}>
-                <input
-                  type="text"
-                  className="artifacts-input"
-                  placeholder="工作区内图片目录"
-                  value={importDir}
-                  onChange={(e) => setImportDir(e.target.value)}
-                />
-                <input
-                  type="text"
-                  className="artifacts-input"
-                  placeholder="批次名称（可选）"
-                  value={importTitle}
-                  onChange={(e) => setImportTitle(e.target.value)}
-                />
-                <div className="artifacts-import-actions">
-                  <button type="button" className="text-btn bordered" onClick={() => setImportOpen(false)}>
-                    取消
+            {showDiscoverBanner && topDiscovered && (
+              <div className="artifacts-discover-banner is-compact" role="region" aria-label="发现新产物">
+                <div className="artifacts-discover-banner-text">
+                  <span className="artifacts-discover-banner-main">
+                    发现 <span className="mono">{formatDirLabel(topDiscovered.dir)}</span>
+                    {discoveredArtifactDirs.length > 1
+                      ? ` 等 ${discoveredArtifactDirs.length} 个目录`
+                      : ""}
+                    共 <strong className="tnum">{pendingDiscoverCount}</strong> 张待导入
+                  </span>
+                </div>
+                <div className="artifacts-discover-banner-actions">
+                  <button
+                    type="button"
+                    className="primary-btn artifacts-banner-btn"
+                    disabled={artifactsBusy}
+                    onClick={() => void handleImport(topDiscovered.dir)}
+                  >
+                    {discoveredArtifactDirs.length === 1 ? "一键导入" : "导入最新"}
                   </button>
                   <button
-                    type="submit"
-                    className="primary-btn"
-                    disabled={artifactsBusy || !importDir.trim()}
+                    type="button"
+                    className="icon-btn artifacts-banner-close"
+                    aria-label="暂不提示"
+                    title="暂不提示"
+                    onClick={dismissArtifactDiscover}
                   >
-                    导入
+                    <IconClose />
                   </button>
                 </div>
-              </form>
+              </div>
+            )}
+
+            {importOpen && activeSession?.cwd && (
+              <ArtifactDirPicker
+                cwd={activeSession.cwd}
+                discoveredDirs={discoveredArtifactDirs}
+                discovering={artifactDiscovering}
+                busy={artifactsBusy}
+                compact
+                onRefreshDiscover={() => void discoverArtifacts(activeSession.cwd)}
+                onImport={handleImport}
+                onClose={() => setImportOpen(false)}
+              />
             )}
 
             <input

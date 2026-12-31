@@ -1000,3 +1000,42 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - 交接文档默认 `0o600` 原子写入 `<agentDir>/handoffs/<chainId>/step-<nextDepth>-<sessionId>.md` 与 `<agentDir>/handoffs/<chainId>.md`；仅当 `syncWorkspaceFile === true` 且全局权限模式非 `read_only` 时，经逐级 `lstat` + `realpath` 校验后同步写入工作区相对路径。
   - `handoff_commit` 成功后，当前用户回合在 `tool_call` 钩子内拦截后续写操作与 `plan_update`，新用户回合自动解锁；`agent_settled` 若未中止则进入 `countdownSec` 倒计时（用户发送新消息/中断/取消立即中止）。
   - 执行接力受单飞锁保护：创建同 `cwd` 新会话（继承 `model`、`thinkingLevel`、`parentSession`、最新 `TaskPlanSnapshot` 与 `webui-handoff` 双向记录），先优雅回收空闲旧 Worker 释放内存与进程名额，再广播 `sessionUpdated` + `handoffUpdated(completed)`，随后启动新 Worker 发送续跑指令。
+
+### 算力监控与评审看板自动发现、傻瓜式一键接入与 Agent 自主挂载（v0.23.0）
+
+- **定位与原则**：让用户零手敲命令即可一键接上算力监控与评审看板，同时赋予 Agent 明确的引导提示与自主接入工具，使实际机器状态与产出图片自动汇入双面板；零新增 npm 运行时依赖，保持与 `pi-gemini-purge`、`PI_WEBUI_*` 及现有 `webui-workbench.sqlite` 数据的完全向后兼容。
+- **共享契约扩展（`src/shared/jobs.ts`、`src/shared/artifacts.ts`、`src/shared/protocol.ts`）**：
+  - `BackgroundJobSummary` 新增 `outputDir: string | null`；`BackgroundJobStartRequest` 与 `BackgroundJobRetryRequest` 新增可选 `outputDir?: string | null`（工作区相对或合法绝对路径，严格校验位于工作区 `cwd` 内且不含 `..` / `\0` / 越界符号链接，规范化为工作区相对路径落盘至 `job_runs.output_dir`；启动时通过幂等 `ALTER TABLE job_runs ADD COLUMN output_dir TEXT` 升级旧库，不破坏 `user_version` 与既有数据）。
+  - `ComputeProbePresetId`: `"local-gpu" | "colabctl" | "local-comfyui"`（内置安全模板，允许 Agent 无感直接接入，无需二次确认）。
+  - `ComputeProbeCandidateKind`: `ComputeProbePresetId | "ssh-host" | "workspace-script"`。
+  - `ComputeProbeCandidate`: `{ id, kind, label, summary, available, requiresConfirmation, presetId, statusCommand, stopCommand, timeoutSec }`。
+  - `ComputeProbeDiscoverResponse`: `{ cwd, candidates, discoveredAt }`；`ComputeProbeConfigUpdateRequest` 新增可选 `presetId?: ComputeProbePresetId | null`（当传入合法 `presetId` 时，服务端使用内置安全模板填充 `statusCommand`/`stopCommand` 与默认 `label`/`timeoutSec`，不允许调用方借 `presetId` 注入任意命令）。
+  - `ArtifactDiscoveredDir`: `{ dir, totalImages, unregisteredCount, updatedCount, latestMtimeMs, sampleFiles }`；`ArtifactDiscoverResponse`: `{ cwd, dirs, totalUnregistered, totalUpdated, truncated, discoveredAt }`。
+  - `ServerWsMessage` 新增 `{ type: "computeProbeUpdated"; probe: ComputeProbeSnapshot }`；算力探针保存配置、检测或停机完成后实时广播至前端。
+- **算力探针自动发现与 Agent 自主挂载（`compute-probe-service.ts`、`server.ts`、`webui-tools-extension.ts`）**：
+  - `GET /api/compute-probe/discover?cwd=...`：经 `PathGuard.assertAllowedWorkspace(cwd)` 校验，只读、并发短超时（单源 `<= 2s`）探测当前运行环境与工作区：
+    1. `local-gpu`：检测 `nvidia-smi` 是否可用并读取 GPU 摘要（`requiresConfirmation: false`）；
+    2. `colabctl`：检测 `colabctl` 命令是否在 `PATH` 中可用（`requiresConfirmation: false`）；
+    3. `local-comfyui`：以 Node 原生 `http`/`fetch` 只读请求 `http://127.0.0.1:8188/system_stats`（短超时 `<= 1.5s`，仅回环，不走外网），可达时返回模板（`requiresConfirmation: false`）；
+    4. `ssh-host`：仅只读解析 `~/.ssh/config`（若存在且可读，上限 `128 KiB`）中的非通配符 `Host` 别名（最多 `8` 项，不读私钥/密码、不主动发起 SSH 连接），生成只读远程状态探针模板（`requiresConfirmation: true`）；
+    5. `workspace-script`：扫描工作区根目录及 `scripts/` 中命名的只读算力检查脚本（如 `check-gpu.sh`、`compute-status.sh`、`gpu-status.sh`，跳过符号链接，最多 `4` 项，`requiresConfirmation: true`）。
+  - 内部回环端点 `POST /api/internal/compute-probe`（仅回环 + `x-webui-internal-token`，主服务与 `internalBridgeServer` 同步注册）：
+    - 支持 `action: "discover" | "status" | "check" | "configure"`；**严禁支持 `stop`**（停机仅允许用户在前端二次确认触发）。
+    - `configure` 在 `read_only` 模式拒绝对外修改（返回 `403`）；使用内置 `presetId`（`"local-gpu" | "colabctl" | "local-comfyui"`）且未附带覆盖命令时，在服务端无需前端弹窗直接无感保存并自动执行一次首检；使用自定义 `statusCommand`/`stopCommand`（或 SSH 模板命令）时，走权限检查并在交互式会话下通过 `ctx.ui.confirm` 弹窗经用户点击确认后再落盘，同时严禁覆盖敏感/高危命令。
+  - `webui-tools-extension.ts` 新增 `compute_probe` 工具（含清晰 `promptSnippet` 与 `promptGuidelines`）：
+    - 仅暴露 `discover` / `status` / `check` / `configure` 四个动作；当用户或工作流涉及 GPU、SSH 远端机器、Colab 或 ComfyUI 时，引导 Agent 主动发现并挂接探针（内置安全模板无感生效；自定义/SSH 命令需先走图形化确认）。
+  - `permission-guard.ts` 与 `orchestrator-core.ts` 同步更新：
+    - `compute_probe` 的 `discover`/`status`/`check` 全权限与 Orchestrator 只读阶段放行；`configure` 在 `read_only` 及 Orchestrator 规划/复核阶段阻断；自定义命令在 `workspace_only`/`guardrail` 复用 shell 命令安全检测拦截敏感路径与高危命令，内置 `presetId`（无自定义命令覆盖）在非 `read_only` 模式下直接放行。
+- **评审看板自动发现、目录浏览导入与任务产出兜底（`artifacts-service.ts`、`jobs-service.ts`、`server.ts`、`webui-tools-extension.ts`）**：
+  - `GET /api/artifacts/discover?cwd=...`：经 `PathGuard.assertAllowedWorkspace(cwd)` 校验，只读递归扫描工作区（跳过 `.git`、`node_modules`、`dist`、`.next`、`.turbo`、`coverage`、隐藏目录与符号链接；最大深度 `4`、最多访问 `1500` 条目/扫描 `200` 张图片防卡顿）。与当前工作区 SQLite `artifacts` 表已有记录比对（先按路径和 `size_bytes` 快速初筛，同路径且尺寸一致时计算 `sha256` 精准判断内容是否变化），按相对目录聚合，仅返回含未登记（`unregisteredCount > 0`）或已更新（`updatedCount > 0`）图片的目录列表（按 `latestMtimeMs` 降序，最多 `30` 个目录，附带最多 `4` 个样本文件名）。
+  - `POST /api/internal/artifacts` 扩展支持 `action: "importDir"` 与 `action: "discover"`（`discover` 为只读放行，`importDir` 与 `register` 同权限在 `read_only` 阻断并严格校验 `PathGuard` 与工作区边界）。
+  - `webui-tools-extension.ts` 新增 `artifact_import_dir` 工具，并为 `job_*`、`artifact_*`、`compute_probe` 全部补全高质量 `promptSnippet` 与 `promptGuidelines`，引导 Agent：
+    1. 耗时生图/渲染/批处理优先使用 `job_start`（默认 `notifyOnComplete: true`，如有产出目录主动传 `outputDir`）；
+    2. 产出可评审图片后主动调用 `artifact_register` 或 `artifact_import_dir` 入库；
+    3. 对图片做视觉质检/复核时主动调用 `artifact_review` 回写评分与裁决；返工时沿用 `batchId`、`groupKey`、`parentArtifactId`。
+  - **后台任务产出目录兜底（`JobsService` + `ArtifactsService.registerFromTerminalJob`）**：
+    - `job_start` / `POST /api/jobs` 支持可选 `outputDir`（重试继承父任务 `outputDir` 除非显式覆盖）。
+    - 任务进入终态（`succeeded` / `partial` / `failed`）时，先按既有逻辑登记 `items` 中 `status === "done"` 且含 `artifactPath` 的产物；若任务设置了 `outputDir` 且工作区内该目录存在，则追加调用 `importDirectory({ cwd, dir: job.outputDir, batchId: job.rootJobId || job.id, batchTitle: job.title, sessionId: job.sessionId })` 做幂等补登（已由 `items` 登记的同路径同 `sha256` 文件自动跳过不重复），并对单次失败仅记录警告，不阻塞终态收敛与唤醒。
+- **桌面端傻瓜式交互（仅聚焦电脑 Web 版）**：
+  - **`JobsTab.tsx`**：未配置算力探针时默认展示自动发现的候选算力卡片（名称、状态说明、一键「接入」按钮），点击即完成保存并自动首检；支持「重新探测」；手工填命令折叠为「高级自定义命令」次级表单；已启用探针打开页签（带冷却时间，如 30s）或收到任务终态时自动静默刷新状态，并实时响应 WS `computeProbeUpdated`。
+  - **`ArtifactsTab.tsx` 与 `ArtifactStudioModal.tsx`**：打开抽屉/评审台自动调用 `GET /api/artifacts/discover`，存在未登记或已更新产出时顶部展示轻量提示条（如「发现 `out/ch01` 等 N 个目录共 M 张未登记图片」），提供「一键导入」与「选择目录」；点击「导入目录」展开图形化工作区目录浏览器（面包屑 + 可点击子目录 + 右侧实时显示未登记/总图计数，复用 `GET /api/fs/tree` 与发现统计），无需手敲路径即可点选扫描导入。

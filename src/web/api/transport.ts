@@ -5,6 +5,7 @@ import type {
   AgentPermissionStatus,
   ArtifactBatchSummary,
   ArtifactDetail,
+  ArtifactDiscoverResponse,
   ArtifactImportDirRequest,
   ArtifactImportDirResponse,
   ArtifactListResponse,
@@ -25,6 +26,7 @@ import type {
   CompactionConfigUpdateRequest,
   ComputeProbeActionResponse,
   ComputeProbeConfigUpdateRequest,
+  ComputeProbeDiscoverResponse,
   ComputeProbeSnapshot,
   CreateSessionRequest,
   CreateWorkspaceRequest,
@@ -340,6 +342,7 @@ export interface CodexTransport {
   retryJob(id: string, body?: BackgroundJobRetryRequest): Promise<BackgroundJobDetail>;
   notifyJobToSession(id: string): Promise<BackgroundJobNotifyResponse>;
   getComputeProbe(cwd: string): Promise<ComputeProbeSnapshot>;
+  discoverComputeProbes(cwd: string): Promise<ComputeProbeDiscoverResponse>;
   saveComputeProbeConfig(body: ComputeProbeConfigUpdateRequest): Promise<ComputeProbeSnapshot>;
   checkComputeProbe(cwd: string): Promise<ComputeProbeActionResponse>;
   stopComputeProbe(cwd: string): Promise<ComputeProbeActionResponse>;
@@ -355,6 +358,7 @@ export interface CodexTransport {
     q?: string;
     limit?: number;
   }): Promise<ArtifactListResponse>;
+  discoverArtifacts(cwd: string): Promise<ArtifactDiscoverResponse>;
   registerArtifact(body: ArtifactRegisterRequest): Promise<ArtifactDetail>;
   getArtifact(id: string): Promise<ArtifactDetail>;
   reviewArtifact(id: string, body: ArtifactReviewRequest): Promise<ArtifactDetail>;

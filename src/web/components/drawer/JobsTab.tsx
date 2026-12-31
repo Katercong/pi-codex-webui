@@ -2,7 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import type { BackgroundJobItemStatus, BackgroundJobStatus, BackgroundJobSummary, ComputeProbeStatus } from "@shared/index";
+import type {
+  BackgroundJobItemStatus,
+  BackgroundJobStatus,
+  BackgroundJobSummary,
+  ComputeProbeCandidate,
+  ComputeProbeStatus,
+} from "@shared/index";
 
 import { useApp } from "../../state/AppProvider";
 import { IconRefresh, IconSettings, IconStop } from "../ui/Icons";
@@ -34,6 +40,12 @@ const PROBE_STATUS_LABEL: Record<ComputeProbeStatus, string> = {
   offline: "离线",
   error: "异常",
 };
+
+function candidateKindLabel(candidate: ComputeProbeCandidate): string {
+  if (candidate.presetId) return "安全模板";
+  if (candidate.kind === "ssh-host") return "SSH 主机";
+  return "项目脚本";
+}
 
 function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
@@ -68,7 +80,7 @@ function canRetryFailedOnly(items: Array<{ status: BackgroundJobItemStatus }>): 
 }
 
 /**
- * 右侧抽屉「任务」页签：后台长任务列表、分项断点续跑、实时日志与可选算力探针。
+ * 右侧抽屉「任务」页签：后台长任务列表、分项断点续跑、实时日志与一键自动发现算力探针。
  */
 export function JobsTab() {
   const {
@@ -77,6 +89,8 @@ export function JobsTab() {
     activeJobDetail,
     selectedJobId,
     computeProbe,
+    computeProbeCandidates,
+    computeProbeDiscovering,
     jobsLoading,
     computeProbeBusy,
     refreshJobs,
@@ -84,6 +98,8 @@ export function JobsTab() {
     cancelJob,
     retryJob,
     notifyJobToSession,
+    discoverComputeProbes,
+    connectComputeCandidate,
     saveComputeProbeConfig,
     checkComputeProbe,
     stopComputeProbe,
@@ -93,6 +109,7 @@ export function JobsTab() {
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [confirmStopProbeCwd, setConfirmStopProbeCwd] = useState<string | null>(null);
   const [probeEditorCwd, setProbeEditorCwd] = useState<string | null>(null);
+  const [showAllCandidates, setShowAllCandidates] = useState(false);
   const [probeLabel, setProbeLabel] = useState("远端算力");
   const [probeEnabled, setProbeEnabled] = useState(true);
   const [probeStatusCmd, setProbeStatusCmd] = useState("");
@@ -105,10 +122,13 @@ export function JobsTab() {
 
   const logRef = useRef<HTMLDivElement | null>(null);
   const stickBottomRef = useRef(true);
+  const editorDiscoveredCwdRef = useRef<string | null>(null);
 
   useEffect(() => {
     setConfirmStopProbeCwd(null);
     setProbeEditorCwd(null);
+    setShowAllCandidates(false);
+    editorDiscoveredCwdRef.current = null;
   }, [currentCwd]);
 
   useEffect(() => {
@@ -119,7 +139,15 @@ export function JobsTab() {
     setProbeStatusCmd(cfg?.statusCommand ?? "");
     setProbeStopCmd(cfg?.stopCommand ?? "");
     setProbeTimeoutSec(String(cfg?.timeoutSec ?? 30));
-  }, [probeEditorOpen, currentCwd, computeProbe]);
+    if (
+      currentCwd &&
+      computeProbeCandidates.length === 0 &&
+      editorDiscoveredCwdRef.current !== currentCwd
+    ) {
+      editorDiscoveredCwdRef.current = currentCwd;
+      void discoverComputeProbes(currentCwd);
+    }
+  }, [probeEditorOpen, currentCwd, computeProbe, computeProbeCandidates.length, discoverComputeProbes]);
 
   useEffect(() => {
     setConfirmCancelId(null);
@@ -169,11 +197,22 @@ export function JobsTab() {
     }
   };
 
+  const handleConnectCandidate = async (candidate: ComputeProbeCandidate) => {
+    if (!currentCwd) return;
+    const ok = await connectComputeCandidate(candidate, currentCwd);
+    if (ok) {
+      setProbeEditorCwd(null);
+    }
+  };
+
   const detail = activeJobDetail && activeJobDetail.id === selectedJobId ? activeJobDetail : null;
   const scopedProbe = computeProbe && computeProbe.cwd === currentCwd ? computeProbe : null;
   const probeStatus: ComputeProbeStatus = scopedProbe?.status ?? "unconfigured";
   const hasStopCommand = Boolean(scopedProbe?.config.stopCommand?.trim());
   const hasStatusCommand = Boolean(scopedProbe?.config.statusCommand?.trim());
+  const visibleCandidates = showAllCandidates
+    ? computeProbeCandidates
+    : computeProbeCandidates.slice(0, 3);
 
   return (
     <div className="jobs-tab">
@@ -182,7 +221,7 @@ export function JobsTab() {
         <div className="jobs-probe-head">
           <div className="jobs-probe-title-wrap">
             <span className={`jobs-dot ${statusTone(probeStatus)}`} aria-hidden="true" />
-            <span className="jobs-probe-title">{scopedProbe?.config.label || "远端算力"}</span>
+            <span className="jobs-probe-title">{scopedProbe?.config.label || "算力监控"}</span>
             <span className="jobs-probe-badge">{PROBE_STATUS_LABEL[probeStatus]}</span>
             {scopedProbe?.activeCount !== null && scopedProbe?.activeCount !== undefined && (
               <span className="jobs-probe-meta tnum">{scopedProbe.activeCount} 个实例</span>
@@ -266,69 +305,176 @@ export function JobsTab() {
           </p>
         )}
 
+        {/* 未配置时自动展示一键发现与接入列表 */}
+        {currentCwd && probeStatus === "unconfigured" && !probeEditorOpen && (
+          <div className="jobs-probe-discover">
+            <div className="jobs-probe-discover-head">
+              <span className="jobs-probe-discover-title">
+                {computeProbeDiscovering
+                  ? "正在探测可用算力…"
+                  : computeProbeCandidates.length > 0
+                    ? `发现 ${computeProbeCandidates.length} 个可用算力`
+                    : "未自动发现本机或远端算力"}
+              </span>
+              <button
+                type="button"
+                className="jobs-link-btn"
+                disabled={computeProbeDiscovering || computeProbeBusy}
+                onClick={() => void discoverComputeProbes(currentCwd)}
+              >
+                重新探测
+              </button>
+            </div>
+
+            {visibleCandidates.length > 0 ? (
+              <div className="jobs-probe-candidates" role="list" aria-label="可用算力候选">
+                {visibleCandidates.map((candidate) => (
+                  <div key={candidate.id} role="listitem" className="jobs-probe-candidate">
+                    <div className="jobs-probe-candidate-info">
+                      <div className="jobs-probe-candidate-top">
+                        <span className="jobs-probe-candidate-name">{candidate.label}</span>
+                        <span className={`jobs-probe-kind${candidate.presetId ? " is-safe" : ""}`}>
+                          {candidateKindLabel(candidate)}
+                        </span>
+                      </div>
+                      <span className="jobs-probe-candidate-sub" title={candidate.summary}>
+                        {candidate.summary}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="jobs-btn is-primary"
+                      disabled={computeProbeBusy}
+                      onClick={() => void handleConnectCandidate(candidate)}
+                    >
+                      一键接入
+                    </button>
+                  </div>
+                ))}
+                {computeProbeCandidates.length > 3 && (
+                  <button
+                    type="button"
+                    className="jobs-link-btn jobs-probe-more"
+                    onClick={() => setShowAllCandidates((v) => !v)}
+                  >
+                    {showAllCandidates
+                      ? "收起多余候选项"
+                      : `展开全部 ${computeProbeCandidates.length} 项`}
+                  </button>
+                )}
+              </div>
+            ) : (
+              !computeProbeDiscovering && (
+                <div className="jobs-probe-discover-empty">
+                  <span>可点击右上角齿轮手动填入检测命令</span>
+                  <button
+                    type="button"
+                    className="jobs-btn"
+                    onClick={() => setProbeEditorCwd(currentCwd)}
+                  >
+                    自定义命令
+                  </button>
+                </div>
+              )
+            )}
+          </div>
+        )}
+
         {probeEditorOpen && (
-          <form className="jobs-probe-form" onSubmit={(e) => void handleSaveProbe(e)}>
-            <div className="jobs-form-row">
+          <div className="jobs-probe-editor-wrap">
+            {computeProbeCandidates.length > 0 && (
+              <div className="jobs-probe-quick-strip">
+                <div className="jobs-probe-discover-head">
+                  <span className="jobs-probe-discover-title">一键切换已发现算力</span>
+                  <button
+                    type="button"
+                    className="jobs-link-btn"
+                    disabled={computeProbeDiscovering || computeProbeBusy}
+                    onClick={() => currentCwd && void discoverComputeProbes(currentCwd)}
+                  >
+                    重新探测
+                  </button>
+                </div>
+                <div className="jobs-probe-quick-chips">
+                  {computeProbeCandidates.slice(0, 6).map((candidate) => (
+                    <button
+                      key={candidate.id}
+                      type="button"
+                      className="jobs-quick-chip"
+                      disabled={computeProbeBusy}
+                      title={candidate.summary}
+                      onClick={() => void handleConnectCandidate(candidate)}
+                    >
+                      <span>{candidate.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <form className="jobs-probe-form" onSubmit={(e) => void handleSaveProbe(e)}>
+              <div className="jobs-form-row">
+                <label className="jobs-field">
+                  <span>名称</span>
+                  <input
+                    type="text"
+                    value={probeLabel}
+                    onChange={(e) => setProbeLabel(e.target.value)}
+                    placeholder="例如：Colab GPU"
+                  />
+                </label>
+                <label className="jobs-field jobs-field-sm">
+                  <span>超时（秒）</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={300}
+                    className="tnum"
+                    value={probeTimeoutSec}
+                    onChange={(e) => setProbeTimeoutSec(e.target.value)}
+                  />
+                </label>
+              </div>
               <label className="jobs-field">
-                <span>名称</span>
+                <span>状态检测命令</span>
                 <input
                   type="text"
-                  value={probeLabel}
-                  onChange={(e) => setProbeLabel(e.target.value)}
-                  placeholder="例如：Colab GPU"
+                  className="mono"
+                  value={probeStatusCmd}
+                  onChange={(e) => setProbeStatusCmd(e.target.value)}
+                  placeholder="colabctl sessions"
                 />
               </label>
-              <label className="jobs-field jobs-field-sm">
-                <span>超时（秒）</span>
+              <label className="jobs-field">
+                <span>安全停机命令</span>
                 <input
-                  type="number"
-                  min={5}
-                  max={300}
-                  className="tnum"
-                  value={probeTimeoutSec}
-                  onChange={(e) => setProbeTimeoutSec(e.target.value)}
+                  type="text"
+                  className="mono"
+                  value={probeStopCmd}
+                  onChange={(e) => setProbeStopCmd(e.target.value)}
+                  placeholder="可选，点击停机前需二次确认"
                 />
               </label>
-            </div>
-            <label className="jobs-field">
-              <span>状态检测命令</span>
-              <input
-                type="text"
-                className="mono"
-                value={probeStatusCmd}
-                onChange={(e) => setProbeStatusCmd(e.target.value)}
-                placeholder="colabctl sessions"
-              />
-            </label>
-            <label className="jobs-field">
-              <span>安全停机命令</span>
-              <input
-                type="text"
-                className="mono"
-                value={probeStopCmd}
-                onChange={(e) => setProbeStopCmd(e.target.value)}
-                placeholder="可选，点击停机前需二次确认"
-              />
-            </label>
-            <div className="jobs-form-foot">
-              <label className="jobs-check">
-                <input
-                  type="checkbox"
-                  checked={probeEnabled}
-                  onChange={(e) => setProbeEnabled(e.target.checked)}
-                />
-                <span>启用探针</span>
-              </label>
-              <div className="jobs-inline-confirm-btns">
-                <button type="button" className="jobs-btn" onClick={() => setProbeEditorCwd(null)}>
-                  取消
-                </button>
-                <button type="submit" className="jobs-btn is-primary" disabled={computeProbeBusy}>
-                  保存
-                </button>
+              <div className="jobs-form-foot">
+                <label className="jobs-check">
+                  <input
+                    type="checkbox"
+                    checked={probeEnabled}
+                    onChange={(e) => setProbeEnabled(e.target.checked)}
+                  />
+                  <span>启用探针</span>
+                </label>
+                <div className="jobs-inline-confirm-btns">
+                  <button type="button" className="jobs-btn" onClick={() => setProbeEditorCwd(null)}>
+                    取消
+                  </button>
+                  <button type="submit" className="jobs-btn is-primary" disabled={computeProbeBusy}>
+                    保存
+                  </button>
+                </div>
               </div>
-            </div>
-          </form>
+            </form>
+          </div>
         )}
       </section>
 

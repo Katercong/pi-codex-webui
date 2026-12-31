@@ -49,8 +49,12 @@ const tempRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "pi-w
 const agentDir = path.join(tempRoot, "agent");
 const workspace = path.join(tempRoot, "workspace");
 const batchDir = path.join(workspace, "out", "ch01");
+const extraDir = path.join(workspace, "out", "ch02");
+const jobAutoDir = path.join(workspace, "out", "job-auto");
 await fs.mkdir(agentDir, { recursive: true });
 await fs.mkdir(batchDir, { recursive: true });
+await fs.mkdir(extraDir, { recursive: true });
+await fs.mkdir(jobAutoDir, { recursive: true });
 
 await fs.writeFile(
   path.join(agentDir, "models.json"),
@@ -123,6 +127,15 @@ await fs.writeFile(
   }),
 );
 
+// Extra folder to test one-click discovery banner after manual/picker import
+await fs.writeFile(
+  path.join(extraDir, "scene_01.png"),
+  makeTestPng({ rgb: [250, 204, 21], width: 64, height: 48 }),
+);
+
+// Directory populated for terminal job outputDir auto-registration test
+const jobAutoImg = path.join(jobAutoDir, "auto_01.png");
+
 const server = await createWebUiServer({ host: "127.0.0.1", port: 0, agentDir, staticDir });
 const browser = await chromium.launch({ channel: "chrome" });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -163,17 +176,59 @@ try {
   await page.getByText("评审会话").first().click();
   await page.waitForTimeout(300);
 
-  // 1. 打开右侧抽屉 -> 切换到「产物」页签 -> 扫描导入目录
+  // 1. 打开右侧抽屉 -> 切换到「产物」页签 -> 自动发现未登记产出条 -> 图形化选目录导入 ch01 -> 一键导入 ch02
   await page.getByRole("button", { name: /变更/ }).click();
   assert.equal(await page.locator("#app").getAttribute("data-drawer-open"), "true");
   await page.getByRole("tab", { name: /产物/ }).click();
-  await page.getByRole("button", { name: "导入目录" }).click();
-  await page.locator(".artifacts-import-form input[placeholder*='图片目录']").fill("out/ch01");
+
+  const discoverBanner = page.locator(".artifacts-discover-banner");
+  await discoverBanner.waitFor({ state: "visible" });
+  await discoverBanner.getByText("4", { exact: true }).waitFor();
+
+  // 使用图形化目录选择器逐级点选 out -> ch01 并导入
+  await page.getByRole("button", { name: "选目录" }).click();
+  await page.locator(".artifacts-dir-picker").waitFor({ state: "visible" });
+  await page.locator(".artifacts-folder-row", { hasText: "out" }).click();
+  await page.locator(".artifacts-folder-row", { hasText: "ch01" }).click();
+  assert.equal(
+    await page.locator(".artifacts-import-form input[placeholder*='图片目录']").inputValue(),
+    "out/ch01",
+    "图形化点选子目录应自动同步目录输入框",
+  );
   await page.locator(".artifacts-import-form input[placeholder*='批次名称']").fill("第一章分镜");
   await page.getByRole("button", { name: "扫描导入" }).click();
 
   await page.locator(".artifacts-stats-bar").getByText("待评 3").waitFor();
   assert.equal(await page.locator(".artifacts-thumb-card").count(), 3);
+
+  // 剩余 out/ch02 应在顶部提示条支持一键导入，导入后提示条自动消失
+  await discoverBanner.waitFor({ state: "visible" });
+  await discoverBanner.getByText("out/ch02").waitFor();
+  await discoverBanner.getByRole("button", { name: "一键导入" }).click();
+  await discoverBanner.waitFor({ state: "hidden" });
+  await page.locator(".artifacts-stats-bar").getByText("待评 1").waitFor();
+
+  // 切回「第一章分镜」批次继续验收宽屏评审台
+  await page.locator(".artifacts-batch-btn").click();
+  await page.getByRole("menuitem", { name: /第一章分镜/ }).click();
+  await page.locator(".artifacts-stats-bar").getByText("待评 3").waitFor();
+
+  // 验证终态任务 outputDir 自动兜底入库并通过 WS 同步到批次列表
+  await fs.writeFile(jobAutoImg, makeTestPng({ rgb: [167, 139, 250], width: 64, height: 48 }));
+  await postJson(
+    "/api/jobs",
+    {
+      cwd: workspace,
+      sessionId: session.id,
+      title: "自动兜底出图批次",
+      command: `${JSON.stringify(process.execPath)} -e "console.log('render done')"`,
+      outputDir: "out/job-auto",
+    },
+    true,
+  );
+  await page.locator(".artifacts-batch-btn").click();
+  await page.getByRole("menuitem", { name: /自动兜底出图批次/ }).waitFor({ state: "visible" });
+  await page.keyboard.press("Escape");
 
   // 确认缩略图 URL 使用 SHA256 校验的产物预览端点 (/api/artifacts/:id/raw?w=480)
   const firstThumbSrc = await page.locator(".artifacts-thumb-card img").first().getAttribute("src");
@@ -262,9 +317,12 @@ try {
   assert.ok(composerVal.includes("groupKey=`"), `回填应含真实 groupKey: ${composerVal}`);
   assert.ok(composerVal.includes("parentArtifactId=`"), `回填应含真实 parentArtifactId: ${composerVal}`);
 
-  // 7. 再次打开评审台，校验「发给 Agent 返工」行内二次确认、Escape 先退出确认态、零 window.confirm / 零原生 select / 双主题无溢出
+  // 7. 再次打开评审台，校验图形化导入选择器、返工行内二次确认、Escape 先退出确认态、零 window.confirm / 零原生 select / 双主题无溢出
   await capsule.click();
   await studio.waitFor({ state: "visible" });
+  await studio.getByRole("button", { name: "导入目录" }).click();
+  await studio.locator(".artifacts-dir-picker").waitFor({ state: "visible" });
+  await studio.locator(".artifacts-dir-picker").getByRole("button", { name: "取消" }).click();
   await studio.getByRole("button", { name: "发给 Agent 返工" }).click();
   await studio.getByRole("button", { name: "确认派发" }).waitFor();
   await page.keyboard.press("Escape");
