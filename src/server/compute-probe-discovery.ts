@@ -12,6 +12,7 @@ export interface DiscoveryOptions {
   sshConfigPath?: string;
   probeGpu?: () => Promise<string>;
   probeComfyUI?: () => Promise<boolean>;
+  probeComfyQueue?: () => Promise<{ running: number; pending: number } | null>;
 }
 
 export function gpuRows(text: string) {

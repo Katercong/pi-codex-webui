@@ -180,6 +180,30 @@ try {
   await page.locator(".jobs-detail .jobs-detail-sub").getByText("已取消", { exact: true }).waitFor();
   assert.equal(dialogSeen, false, "不应调用原生 window.confirm");
 
+  // 5.5 后台任务运行态实时预览展示与终态自动隐藏
+  const previewPng = Buffer.from(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
+    "hex",
+  ).toString("base64");
+  const previewScript = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(
+    `console.log("@@WEBUI_JOB_EVENT@@ " + JSON.stringify({ type: "preview", dataUrl: "data:image/png;base64,${previewPng}", stage: "采样预览", step: 3, totalSteps: 8 })); setTimeout(() => process.exit(0), 1500);`,
+  )}`;
+  await postJson(
+    "/api/jobs",
+    {
+      cwd: workspaceA,
+      sessionId: sessionA.id,
+      title: "实时预览测试任务",
+      command: previewScript,
+    },
+    true,
+  );
+  await page.locator(".jobs-row", { hasText: "实时预览测试任务" }).click();
+  await page.locator(".jobs-preview-section").waitFor({ state: "visible" });
+  await page.locator(".jobs-preview-section").getByText("步数 3/8").waitFor();
+  await page.locator(".jobs-detail .jobs-detail-sub").getByText("已完成", { exact: true }).waitFor();
+  assert.equal(await page.locator(".jobs-preview-section").count(), 0, "任务结束后预览卡片应自动隐藏");
+
   // 6. 算力探针自动发现 + 一键接入 + WS 实时推送 + 手动配置与跨工作区防误停
   const scriptCandidate = page.locator(".jobs-probe-candidate", { hasText: "scripts/check-gpu.sh" });
   await scriptCandidate.waitFor({ state: "visible" });
@@ -202,6 +226,22 @@ try {
     true,
   );
   await page.locator(".jobs-probe-title", { hasText: "WS 自动同步算力" }).waitFor();
+
+  const errorCmd = `${JSON.stringify(process.execPath)} -e ${JSON.stringify("console.error('HTTP 401 unauthorized'); process.exit(1)")}`;
+  await postJson(
+    "/api/compute-probe/config",
+    {
+      cwd: workspaceA,
+      enabled: true,
+      label: "异常探针提示",
+      statusCommand: errorCmd,
+      stopCommand: "",
+      timeoutSec: 15,
+    },
+    true,
+  );
+  await page.getByRole("button", { name: "检测算力状态" }).click();
+  await page.locator(".jobs-probe-hint").waitFor({ state: "visible" });
 
   await page.getByRole("button", { name: "配置算力探针" }).click();
   await page.locator(".jobs-probe-form input[placeholder='例如：Colab GPU']").fill("Colab L4");

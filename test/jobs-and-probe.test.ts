@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { JobsService } from "../src/server/jobs-service.js";
-import { ComputeProbeService } from "../src/server/compute-probe-service.js";
+import { ComputeProbeService, inferProbeHint } from "../src/server/compute-probe-service.js";
 import { evaluateToolCallPermission } from "../src/server/permission-guard.js";
 import { isOrchestratorPlanReadOnlyAllowed } from "../src/server/orchestrator-core.js";
 import { WorkerPool } from "../src/server/worker-pool.js";
@@ -788,4 +788,131 @@ test("独立模拟算力源与内部操作，不依赖真实设备", async t => 
   writePermissionConfig(agentDir, "read_only");
   await assert.rejects(call({ presetId: "local-gpu" }), { statusCode: 403 });
   await service.close();
+});
+
+test("算力探针输出脱敏与结构化恢复建议 hint", async (t) => {
+  const { cwd, agentDir } = fixture(t);
+  const service = new ComputeProbeService({ agentDir });
+  t.after(() => service.close());
+
+  const oauth = "ya29.a0AfH6SMBx1234567890abcdef";
+  service.saveConfig(cwd, {
+    enabled: true,
+    label: "模拟远端",
+    statusCommand: command(`console.log("HTTP 401 unauthorized token=${oauth}"); process.exit(1)`),
+    stopCommand: "",
+    timeoutSec: 15,
+  });
+  const res = await service.runCheck(cwd);
+  assert.equal(res.ok, false);
+  assert.equal(res.snapshot.status, "error");
+  assert.equal((res.snapshot.outputTail ?? "").includes(oauth), false);
+  assert.match(res.snapshot.hint ?? "", /授权已失效/);
+
+  assert.match(inferProbeHint({ ok: false, exitCode: null, error: "命令超时", output: "", command: "colabctl sessions" }) ?? "", /超时/);
+  assert.match(inferProbeHint({ ok: false, exitCode: 127, error: null, output: "bash: colabctl: command not found", command: "colabctl sessions" }) ?? "", /未找到检测命令/);
+  assert.match(inferProbeHint({ ok: false, exitCode: 7, error: null, output: "Failed to connect to 127.0.0.1 port 8188: Connection refused", command: "curl http://127.0.0.1:8188/system_stats" }) ?? "", /ComfyUI/);
+  assert.match(inferProbeHint({ ok: false, exitCode: 1, error: null, output: "HTTP 503 quota exhausted", command: "colabctl sessions" }) ?? "", /配额受限|暂不可用/);
+  assert.match(inferProbeHint({ ok: false, exitCode: 255, error: null, output: "Permission denied (publickey)", command: "ssh gpu1 uptime" }) ?? "", /SSH/);
+  assert.match(inferProbeHint({ ok: false, exitCode: 1, error: null, output: "NVIDIA-SMI has failed", command: "nvidia-smi" }) ?? "", /NVML|驱动/);
+  assert.equal(inferProbeHint({ ok: true, exitCode: 0, error: null, output: "idle", command: "echo idle" }), null);
+});
+
+test("local-comfyui 预设叠加 /queue 队列状态及失败静默回退", async (t) => {
+  const { cwd, agentDir } = fixture(t);
+  const binDir = path.join(agentDir, "bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const fakeCurl = path.join(binDir, "curl");
+  fs.writeFileSync(
+    fakeCurl,
+    `#!/bin/sh\necho '{"system":{"os":"linux"},"devices":[{"name":"GPU"}]}'\n`,
+    { mode: 0o700 },
+  );
+  let queueResult: { running: number; pending: number } | null = { running: 2, pending: 3 };
+  const service = new ComputeProbeService({
+    agentDir,
+    env: { PATH: `${binDir}:${process.env.PATH ?? ""}` },
+    probeComfyQueue: async () => queueResult,
+  });
+  t.after(() => service.close());
+
+  service.saveConfig(cwd, { presetId: "local-comfyui" });
+  const activeRes = await service.runCheck(cwd);
+  assert.equal(activeRes.ok, true);
+  assert.equal(activeRes.snapshot.status, "active");
+  assert.equal(activeRes.snapshot.activeCount, 2);
+  assert.equal(activeRes.snapshot.summary, "ComfyUI 运行中 2 · 排队 3");
+
+  queueResult = null;
+  const fallbackRes = await service.runCheck(cwd);
+  assert.equal(fallbackRes.ok, true);
+  assert.equal(fallbackRes.snapshot.status, "idle");
+  assert.equal(fallbackRes.snapshot.activeCount, 0);
+  assert.equal(fallbackRes.snapshot.summary, "ComfyUI 在线");
+});
+
+test("后台任务内存态 preview 校验、边界防护、终态释放且不写入 SQLite", async (t) => {
+  const { jobs, cwd, agentDir } = fixture(t);
+  const validPng = Buffer.from(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082",
+    "hex",
+  );
+  const validPngDataUrl = `data:image/png;base64,${validPng.toString("base64")}`;
+  const validJpeg = Buffer.from("ffd8ffe000104a46494600010101004800480000ffd9", "hex");
+  const validWebp = Buffer.from("524946461800000057454250565038200c0000003001009d012a010001000000", "hex");
+  const fakeJpegAsPng = `data:image/png;base64,${validJpeg.toString("base64")}`;
+
+  const previewPath = path.join(cwd, "live.webp");
+  fs.writeFileSync(previewPath, validWebp);
+  const outsideFile = path.join(agentDir, "secret.png");
+  fs.writeFileSync(outsideFile, validPng);
+  fs.symlinkSync(outsideFile, path.join(cwd, "sym.png"));
+
+  const scriptFile = path.join(cwd, "emit-preview.mjs");
+  fs.writeFileSync(
+    scriptFile,
+    `
+import { Buffer } from "node:buffer";
+const send = (v) => console.log("@@WEBUI_JOB_EVENT@@ " + JSON.stringify(v));
+const validPng = Buffer.from(${JSON.stringify(validPng.toString("hex"))}, "hex");
+const hugeDataUrl = "data:image/png;base64," + Buffer.concat([validPng, Buffer.alloc(210 * 1024, 0)]).toString("base64");
+send({ type: "preview", dataUrl: ${JSON.stringify(fakeJpegAsPng)}, stage: "fake" });
+send({ type: "preview", dataUrl: hugeDataUrl, stage: "huge" });
+send({ type: "preview", path: "../agent/secret.png", stage: "escape" });
+send({ type: "preview", path: "sym.png", stage: "symlink" });
+send({ type: "preview", dataUrl: ${JSON.stringify(validPngDataUrl)}, itemId: "p01", stage: "采样中", step: 2, totalSteps: 8 });
+setTimeout(() => {
+  send({ type: "preview", path: "live.webp", itemId: "p01", stage: "细化中", step: 6, totalSteps: 8 });
+  setTimeout(() => process.exit(0), 220);
+}, 320);
+`,
+  );
+
+  const events: Array<{ jobId: string; preview: { dataUrl: string; step: number | null; totalSteps: number | null; stage: string | null } | null }> = [];
+  jobs.on("jobPreview", (ev) => events.push(ev));
+
+  const start = jobs.startJob({
+    cwd,
+    command: `"${process.execPath}" "${scriptFile}"`,
+  });
+
+  await until(() => events.some((e) => e.preview?.stage === "采样中"));
+  const mid = jobs.getJob(start.id);
+  assert.equal(mid.preview?.dataUrl, validPngDataUrl);
+  assert.equal(mid.preview?.step, 2);
+  assert.equal(mid.preview?.totalSteps, 8);
+  assert.equal(mid.preview?.itemId, "p01");
+
+  const done = await finish(jobs, start);
+  assert.equal(done.status, "succeeded");
+  assert.equal(done.preview, null, "终态应释放内存预览");
+  assert.ok(events.some((e) => e.preview?.dataUrl.startsWith("data:image/webp;base64,")));
+  assert.equal(events.at(-1)?.preview, null, "终态应广播 preview: null");
+  assert.equal(done.logTail.some((l) => l.includes("base64")), false, "非法预览事件不得污染普通日志");
+
+  // 确认 SQLite 未落盘预览 base64
+  const db = new DatabaseSync(path.join(agentDir, "webui-workbench.sqlite"), { readOnly: true });
+  const row = db.prepare("SELECT * FROM job_runs WHERE id=?").get(start.id) as Record<string, unknown>;
+  db.close();
+  assert.equal(JSON.stringify(row).includes("data:image/"), false);
 });

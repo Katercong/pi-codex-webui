@@ -65,11 +65,22 @@ export interface BackgroundJobSummary {
   revision: number;
 }
 
+/** 后台任务运行态轻量内存预览帧（不写入 SQLite，终态自动释放）。 */
+export interface BackgroundJobPreview {
+  dataUrl: string;
+  itemId: string | null;
+  stage: string | null;
+  step: number | null;
+  totalSteps: number | null;
+  updatedAt: string;
+}
+
 /** 后台任务详情（含分项列表与日志尾部）。 */
 export interface BackgroundJobDetail extends BackgroundJobSummary {
   selectedItemIds: string[] | null;
   items: BackgroundJobItem[];
   logTail: string[];
+  preview?: BackgroundJobPreview | null;
 }
 
 /** 启动后台任务请求（POST /api/jobs 与工具 job_start）。 */
@@ -173,6 +184,7 @@ export interface ComputeProbeSnapshot {
   durationMs: number | null;
   lastCheckedAt: string | null;
   lastError: string | null;
+  hint?: string | null;
   activeCount: number | null;
 }
 

@@ -1637,6 +1637,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         return;
       }
+      if (message.type === "jobPreview") {
+        if (selectedJobIdRef.current !== message.jobId) return;
+        setActiveJobDetail((prev) => {
+          if (!prev || prev.id !== message.jobId) return prev;
+          return { ...prev, preview: message.preview };
+        });
+        return;
+      }
       if (message.type === "jobLogChunk") {
         if (selectedJobIdRef.current !== message.jobId || !message.lines.length) return;
         setActiveJobDetail((prev) => {
@@ -3311,10 +3319,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const mergeJobDetail = (prev: BackgroundJobDetail | null, detail: BackgroundJobDetail): BackgroundJobDetail => {
     if (!prev || prev.id !== detail.id) return detail;
     if (detail.revision < prev.revision) return prev;
-    if (detail.revision === prev.revision && detail.logTotalLines < prev.logTotalLines) {
-      return { ...detail, logTail: prev.logTail, logTotalLines: prev.logTotalLines };
+    let nextPreview = detail.preview;
+    if (detail.status === "running" && prev.preview) {
+      if (!detail.preview || prev.preview.updatedAt > detail.preview.updatedAt) {
+        nextPreview = prev.preview;
+      }
+    } else if (detail.status !== "running") {
+      nextPreview = null;
     }
-    return detail;
+    if (detail.revision === prev.revision && detail.logTotalLines < prev.logTotalLines) {
+      return { ...detail, logTail: prev.logTail, logTotalLines: prev.logTotalLines, preview: nextPreview };
+    }
+    return nextPreview === detail.preview ? detail : { ...detail, preview: nextPreview };
   };
 
   const selectJob = useCallback(

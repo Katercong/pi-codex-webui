@@ -311,6 +311,7 @@ export function ArtifactsTab() {
                         src={thumbUrl}
                         alt={item.title}
                         loading="lazy"
+                        decoding="async"
                         onError={() =>
                           setBrokenImages((prev) => new Set(prev).add(`${item.id}:${item.sha256}`))
                         }

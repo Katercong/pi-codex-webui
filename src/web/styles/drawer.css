@@ -1966,6 +1966,44 @@
   word-break: break-word;
 }
 
+.jobs-probe-hint {
+  margin: 0;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--status-warn) 35%, var(--line));
+  background: var(--status-warn-soft, var(--bg-subtle));
+  color: var(--ink-2);
+  font-size: var(--text-micro);
+  line-height: 1.45;
+}
+
+.jobs-preview-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.jobs-preview-frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.jobs-preview-img {
+  display: block;
+  max-width: 100%;
+  max-height: 220px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 3px;
+}
+
 /* ============================== 无障碍减动效 ============================== */
 
 @media (prefers-reduced-motion: reduce) {
