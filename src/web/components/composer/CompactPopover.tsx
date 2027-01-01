@@ -252,7 +252,7 @@ export function CompactPopover({
             </button>
           </div>
 
-          <div className="compact-divider" />
+          <div className="compact-pop-divider" />
 
           <div className="compact-section">
             <div className="compact-toggle-row">

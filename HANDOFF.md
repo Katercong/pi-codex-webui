@@ -1,4 +1,4 @@
-# v0.23.0 开发交接
+# v0.23.1 开发交接
 
 本版只接入真实服务。构建与启动命令见 README，传输契约见 SPEC，后续阶段按 AGENTS 执行。
 
@@ -13,6 +13,12 @@
 运行类型检查、构建和测试。使用单独 HOME、空白工作区与回环端口做浏览器验收，检查真实消息流、自动重连、进程回收、分叉、搜索、工具结果、文件差异、扩展项目信任确认面板与全局/项目改名、插件侧栏面板与 MCP App、图片上下文预算、懒加载、画廊路径预览、灯箱平滑缩放、扩展确认、时区和重启。验收不得记录原始密钥或真实私人对话。定时任务执行记录保留在 SQLite，界面展示最近 20 条。扩展配置登记状态与实际可用命令分别读取。
 
 ## 近期更新记录
+
+- **修复压缩分隔卡重叠并支持长摘要折叠（v0.23.1）**：
+  - **CSS 命名冲突修复（`CompactPopover.tsx`、`composer.css`、`chat.css`）**：将 `CompactPopover` 内 `1px` 分隔线重命名为 `.compact-pop-divider`，消除后加载的 `composer.css` 覆写 `chat.css` 中 `.compact-divider` 高度所致的摘要卡溢出与下一条回复文字叠加。
+  - **长摘要默认折叠与布局护栏（`TimelineMarker.tsx`、`chat.css`）**：为对话流分隔卡补充 `margin: 18px 0`、`min-width: 0`、卡片 `overflow: hidden` 及 `overflow-wrap: anywhere`；超过 `220` 字符或 `4` 行的压缩/分支摘要默认 3 行截断并支持「展开摘要 / 收起摘要」（展开后受控最大高度 `360px` 滚动）。
+  - **浏览器回归增强（`test/browser-compact-permissions.mjs`）**：新增分隔卡高度包裹、前后 `.msg-row` 零重叠几何校验、长摘要展开/收起交互及 `.compact-pop-divider` 高度 `1px` 断言。
+  - **验证**：`npm run typecheck`、`npm run build:web && npm run build:server`、`umask 0022 && npm test`（292/292 通过）及 `dist/web` CSS 产物核验通过；当前环境未安装 `playwright-core`，`node test/browser-compact-permissions.mjs` 仅完成语法检查（`node --check`），待在含 Playwright 的环境补跑双视口浏览器断言。
 
 - **算力监控与产物评审台一键自动接入体验升级（v0.23.0）**：
   - **算力探针自动发现、内置安全模板与无感接入（`compute-probe-presets.ts`、`compute-probe-discovery.ts`、`compute-probe-service.ts`、`server.ts`）**：

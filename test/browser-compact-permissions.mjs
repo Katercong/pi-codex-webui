@@ -237,6 +237,66 @@ try {
         }
       }
 
+      // 0. Compact divider must contain its card without overlapping neighboring messages, and collapse long summaries
+      const assertDividerGeometry = async (stageLabel) => {
+        const geo = await page.evaluate(() => {
+          const divider = document.querySelector(".chat-thread .compact-divider");
+          const card = divider?.querySelector(".compact-divider-card");
+          if (!divider || !card) return null;
+          const prev = divider.previousElementSibling;
+          const next = divider.nextElementSibling;
+          const d = divider.getBoundingClientRect();
+          const c = card.getBoundingClientRect();
+          const p = prev?.getBoundingClientRect() ?? null;
+          const n = next?.getBoundingClientRect() ?? null;
+          return {
+            divider: { top: d.top, bottom: d.bottom, height: d.height },
+            card: { top: c.top, bottom: c.bottom, height: c.height },
+            prevBottom: p ? p.bottom : null,
+            nextTop: n ? n.top : null,
+          };
+        });
+        assert.ok(geo, `Missing .compact-divider in chat thread (${stageLabel})`);
+        assert.ok(
+          geo.divider.height >= geo.card.height - 1,
+          `Compact divider height (${geo.divider.height}) smaller than card (${geo.card.height}) at ${stageLabel}`,
+        );
+        if (geo.prevBottom !== null) {
+          assert.ok(
+            geo.prevBottom <= geo.divider.top + 1,
+            `Previous message overlaps compact divider at ${stageLabel}: prevBottom=${geo.prevBottom}, dividerTop=${geo.divider.top}`,
+          );
+        }
+        if (geo.nextTop !== null) {
+          assert.ok(
+            geo.divider.bottom <= geo.nextTop + 1,
+            `Compact divider overlaps next message at ${stageLabel}: dividerBottom=${geo.divider.bottom}, nextTop=${geo.nextTop}`,
+          );
+        }
+        return geo;
+      };
+
+      const collapsedGeo = await assertDividerGeometry(`width=${width} collapsed`);
+      const summaryToggle = page.locator(".chat-thread .compact-divider-toggle");
+      await summaryToggle.waitFor();
+      assert.equal(await summaryToggle.getAttribute("aria-expanded"), "false");
+      assert.match(await summaryToggle.innerText(), /展开摘要/);
+
+      await summaryToggle.click();
+      await page.waitForTimeout(80);
+      assert.equal(await summaryToggle.getAttribute("aria-expanded"), "true");
+      assert.match(await summaryToggle.innerText(), /收起摘要/);
+      const expandedGeo = await assertDividerGeometry(`width=${width} expanded`);
+      assert.ok(
+        expandedGeo.card.height > collapsedGeo.card.height + 10,
+        `Expected expanded compact summary card to grow (collapsed=${collapsedGeo.card.height}, expanded=${expandedGeo.card.height})`,
+      );
+
+      await summaryToggle.click();
+      await page.waitForTimeout(80);
+      assert.equal(await summaryToggle.getAttribute("aria-expanded"), "false");
+      await assertDividerGeometry(`width=${width} re-collapsed`);
+
       // 1. Trailing error 0-token message must NOT zero out 120K context usage!
       const ctxBtn = page.locator(".composer-ctx-trigger");
       await ctxBtn.waitFor();
@@ -261,6 +321,10 @@ try {
       const popText = await compactPop.innerText();
       assert.match(popText, /120K/);
       assert.match(popText, /上次手动压缩/);
+      const popDividerHeight = await compactPop
+        .locator(".compact-pop-divider")
+        .evaluate((el) => Math.round(el.getBoundingClientRect().height));
+      assert.equal(popDividerHeight, 1, `Expected .compact-pop-divider height=1, got ${popDividerHeight}`);
 
       await compactPop.getByLabel("预留 Token").fill("32768");
       await compactPop.getByLabel("保留近期 Token").fill("16384");
