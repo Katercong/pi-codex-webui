@@ -1,6 +1,6 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useState } from "react";
 
 import type { BranchSummaryMessage, CompactMessage } from "@shared/index";
 
@@ -8,6 +8,15 @@ import { IconFork } from "../ui/Icons";
 
 export interface TimelineMarkerProps {
   message: CompactMessage | BranchSummaryMessage;
+}
+
+const SUMMARY_COLLAPSE_CHARS = 220;
+const SUMMARY_COLLAPSE_LINES = 4;
+
+function shouldCollapseSummary(summary: string): boolean {
+  if (!summary) return false;
+  if (summary.length > SUMMARY_COLLAPSE_CHARS) return true;
+  return summary.split(/\r?\n/).length >= SUMMARY_COLLAPSE_LINES;
 }
 
 function formatTokenCount(count: number): string {
@@ -18,6 +27,31 @@ function formatTokenCount(count: number): string {
 }
 
 export const TimelineMarker = memo(function TimelineMarker({ message }: TimelineMarkerProps) {
+  const [expanded, setExpanded] = useState(false);
+  const summary = message.summary;
+  const collapsible = shouldCollapseSummary(summary);
+  const summaryNode = summary ? (
+    <div className="compact-divider-summary-wrap">
+      <p
+        className={`compact-divider-summary${
+          collapsible ? (expanded ? " is-expanded scroll-thin" : " is-clamped") : ""
+        }`}
+      >
+        {summary}
+      </p>
+      {collapsible && (
+        <button
+          type="button"
+          className="compact-divider-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {expanded ? "收起摘要" : "展开摘要"}
+        </button>
+      )}
+    </div>
+  ) : null;
+
   if (message.role === "compact") {
     const label = message.auto ? "自动 Compact 压缩" : "手动 Compact 压缩";
     const hasDelta = message.tokensBefore !== null && message.tokensAfter !== null;
@@ -34,7 +68,7 @@ export const TimelineMarker = memo(function TimelineMarker({ message }: Timeline
               </span>
             )}
           </div>
-          {message.summary && <p className="compact-divider-summary">{message.summary}</p>}
+          {summaryNode}
         </div>
         <div className="compact-divider-line" aria-hidden="true" />
       </div>
@@ -51,7 +85,7 @@ export const TimelineMarker = memo(function TimelineMarker({ message }: Timeline
             <span>Fork 分支摘要</span>
           </span>
         </div>
-        {message.summary && <p className="compact-divider-summary">{message.summary}</p>}
+        {summaryNode}
       </div>
       <div className="compact-divider-line" aria-hidden="true" />
     </div>

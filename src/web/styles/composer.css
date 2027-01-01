@@ -1585,7 +1585,7 @@
   gap: 8px;
 }
 
-.compact-divider {
+.compact-pop-divider {
   height: 1px;
   background: var(--line);
 }

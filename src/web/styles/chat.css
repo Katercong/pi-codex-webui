@@ -1018,17 +1018,20 @@ ul.md-list { list-style: disc; }
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 4px 0;
+  min-width: 0;
+  margin: 18px 0;
 }
 
 .compact-divider-line {
   flex: 1;
+  min-width: 16px;
   height: 1px;
   background: var(--line);
 }
 
 .compact-divider-card {
   max-width: min(520px, 86%);
+  min-width: 0;
   padding: 8px 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--line);
@@ -1036,6 +1039,7 @@ ul.md-list { list-style: disc; }
   display: flex;
   flex-direction: column;
   gap: 4px;
+  overflow: hidden;
 }
 
 .compact-divider-card.is-branch {
@@ -1046,7 +1050,8 @@ ul.md-list { list-style: disc; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
 }
 
 .compact-divider-badge {
@@ -1069,11 +1074,70 @@ ul.md-list { list-style: disc; }
   color: var(--ink-3);
 }
 
+.compact-divider-summary-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 0;
+}
+
 .compact-divider-summary {
+  width: 100%;
   margin: 0;
   font-size: var(--text-ui);
   line-height: 1.5;
   color: var(--ink-2);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.compact-divider-summary.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.compact-divider-summary.is-expanded {
+  white-space: pre-wrap;
+  max-height: 360px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.compact-divider-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--bg-surface);
+  color: var(--ink-2);
+  font-size: var(--text-num);
+  font-weight: 500;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+
+.compact-divider-toggle:hover {
+  background: var(--bg-hover);
+  border-color: var(--line-strong);
+  color: var(--ink-1);
+}
+
+@media (pointer: coarse) {
+  .compact-divider-toggle {
+    min-height: 32px;
+    padding: 4px 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compact-divider-toggle {
+    transition: none;
+  }
 }
 
 /* ============================== 减少动效 ============================== */
