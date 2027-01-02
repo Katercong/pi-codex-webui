@@ -9,8 +9,9 @@
 - **常规改动（默认，不发版）**：适用于日常修复、样式微调、重构、测试/文档更新及阶段中间提交。
   1. 运行与改动匹配的隔离验证（`pnpm typecheck`、`pnpm test`；涉及构建或前端交互时补跑 `pnpm build` 及对应浏览器回归；**禁用 Neon 等高价线上模型**）。
   2. 仅在接口/契约或对外能力变化时同步更新 `SPEC.md`、`README.md`、`HANDOFF.md`。
-  3. 按 Conventional Commits 提交（按需推送 `origin/main`）；**不改版本号、不打 tag、不发 GitHub Release、不部署 VPS**。
-- **正式发版与部署（按需触发）**：仅在**用户明确要求发版**、**多个改动累积成可发布里程碑**或**需立即修复生产环境的紧急 Hotfix（经确认）**时，按 [docs/RELEASE.md](./docs/RELEASE.md) 执行完整流程：全量验证 → 同步版本号与文档 → 推送 `origin/main` → 打包并发布 `v<version>` GitHub Release（SHA256 核验）→ 部署目标 VPS 并更新仓库外私有交接文档。
+  3. 按 Conventional Commits 通过 PR 合入并同步 `origin/main`；**不改版本号、不打 tag、不发 GitHub Release**。
+  4. **常态同步 VPS（推荐）**：合入 `main` 后，可直接按 [docs/RELEASE.md](./docs/RELEASE.md) 中的“日常免发版同步 VPS”安全步骤将最新 `main` 构建产物同步部署到目标 VPS 实测排雷，并更新仓库外本机私有交接文档（仍不改版本号、不打 tag、不发 Release）。
+- **正式发版（按需触发）**：仅在**用户明确要求发版**、**多个改动累积成可发布里程碑**或**需立即修复生产环境的紧急 Hotfix（经确认）**时，按 [docs/RELEASE.md](./docs/RELEASE.md) 执行完整流程：全量验证 → 同步版本号与文档 → 合入 `origin/main` → 打包并发布 `v<version>` GitHub Release（SHA256 核验）→ 若目标 VPS 尚未运行该修订则同步部署并更新仓库外私有交接文档。
 - **保密红线**：公开提交与文档严禁写入私有 IP、SSH、密钥、会话正文或备份路径。
 
 ## 2. 协作分工与兼容性
