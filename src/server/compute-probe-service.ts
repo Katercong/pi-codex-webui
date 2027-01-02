@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { get as httpGet } from "node:http";
 import type { PathGuard } from "./path-guard.js";
 import { evaluateToolCallPermission, readPermissionConfig } from "./permission-guard.js";
 import { COMPUTE_PROBE_PRESETS, isPureComputeProbePreset, resolveComputeProbePreset } from "./compute-probe-presets.js";
@@ -13,6 +14,97 @@ import { runCommand, cleanOutput } from "./managed-command.js";
 function safeProbeText(value: string) {
   if (/-----((BEGIN|END) [^\n]*PRIVATE KEY)-----/.test(value)) return "已隐藏敏感内容";
   return cleanOutput(value, 32768);
+}
+
+export function inferProbeHint(input: {
+  ok: boolean;
+  exitCode: number | null;
+  error: string | null;
+  output: string;
+  command: string;
+}): string | null {
+  if (input.ok) return null;
+  const combined = `${input.error ?? ""}\n${input.output ?? ""}`;
+  if (input.error === "命令超时" || /\b(timed?\s*out|ETIMEDOUT)\b/i.test(combined)) {
+    return "连接或探测超时，请检查远端网络、代理或适当调大超时秒数";
+  }
+  if (
+    input.exitCode === 127 ||
+    /\b(command not found|not recognized as an internal or external command|ENOENT)\b/i.test(combined)
+  ) {
+    return "本机未找到检测命令，请确认已安装对应工具并在 PATH 中";
+  }
+  if (
+    (/127\.0\.0\.1:8188|localhost:8188/i.test(input.command) ||
+      /127\.0\.0\.1:8188|localhost:8188/i.test(combined)) &&
+    (input.exitCode === 7 || /\b(Connection refused|Failed to connect|ECONNREFUSED)\b/i.test(combined))
+  ) {
+    return "本地 ComfyUI 未启动或端口未监听，请先启动服务后再检测";
+  }
+  if (
+    /\b(401|403|Reauthentication|invalid_grant|unauthorized|unauthenticated)\b/i.test(combined) ||
+    /\b(ADC|credentials?)\b/i.test(combined)
+  ) {
+    return "远端账号授权已失效，请在终端重新登录后重试";
+  }
+  if (
+    /\b(502|503|504|429|quota|exhausted|rate limit|too many requests|no gpu|unavailable)\b/i.test(combined)
+  ) {
+    return "远端算力池暂不可用或配额受限，请稍后重试或切换机型";
+  }
+  if (
+    /\b(Permission denied|Host key verification|Could not resolve hostname|Connection reset by peer)\b/i.test(
+      combined,
+    ) ||
+    (/^\s*ssh\b/i.test(input.command) && input.exitCode === 255)
+  ) {
+    return "SSH 认证失败或目标主机不可达，请检查免密配置与网络连通性";
+  }
+  if (/\b(NVIDIA-SMI has failed|Failed to initialize NVML)\b/i.test(combined)) {
+    return "GPU 驱动或 NVML 异常，请检查显卡驱动与容器映射";
+  }
+  return null;
+}
+
+function fetchLocalComfyQueue(url = "http://127.0.0.1:8188/queue"): Promise<{ running: number; pending: number } | null> {
+  return new Promise((resolve) => {
+    const req = httpGet(
+      url,
+      { agent: false, signal: AbortSignal.timeout(1200) },
+      (res) => {
+        if (res.statusCode !== 200) {
+          res.destroy();
+          resolve(null);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on("data", (chunk: Buffer) => {
+          total += chunk.length;
+          if (total > 256 * 1024) {
+            res.destroy();
+            resolve(null);
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            if (Array.isArray(parsed?.queue_running) && Array.isArray(parsed?.queue_pending)) {
+              resolve({ running: parsed.queue_running.length, pending: parsed.queue_pending.length });
+              return;
+            }
+          } catch {
+            /* 静默回退 */
+          }
+          resolve(null);
+        });
+        res.on("error", () => resolve(null));
+      },
+    );
+    req.on("error", () => resolve(null));
+  });
 }
 const invalid = () => new ServerApiError("BAD_REQUEST", "算力探针配置无效", 400);
 const defaults: ComputeProbeConfig = {
@@ -81,6 +173,7 @@ export class ComputeProbeService extends EventEmitter {
       durationMs: null,
       lastCheckedAt: null,
       lastError: null,
+      hint: null,
       activeCount: null,
     };
   }
@@ -206,6 +299,13 @@ export class ComputeProbeService extends EventEmitter {
         } else if (obj?.system && Array.isArray(obj.devices)) {
           count = 0;
           summary = "ComfyUI 在线";
+          if (local) {
+            const queue = await (this.options.probeComfyQueue ?? fetchLocalComfyQueue)();
+            if (queue) {
+              count = queue.running;
+              summary = `ComfyUI 运行中 ${queue.running} · 排队 ${queue.pending}`;
+            }
+          }
         }
         state = typeof obj === "string" ? obj : typeof obj?.status === "string" ? obj.status : "";
       } catch {}
@@ -232,6 +332,7 @@ export class ComputeProbeService extends EventEmitter {
                   ? "active"
                   : "unknown";
       const message = ok ? summary || text.split("\n")[0] || "执行成功" : error === "命令超时" ? error : "探针命令执行失败";
+      const hint = inferProbeHint({ ok, exitCode: code, error, output: text, command });
       const snapshot: ComputeProbeSnapshot = {
         cwd,
         config,
@@ -242,6 +343,7 @@ export class ComputeProbeService extends EventEmitter {
         durationMs: Date.now() - start,
         lastCheckedAt: new Date().toISOString(),
         lastError: ok ? null : message,
+        hint,
         activeCount: count,
       };
       this.snapshots.set(cwd, snapshot);

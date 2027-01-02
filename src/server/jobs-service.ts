@@ -8,6 +8,7 @@ import { StringDecoder } from "node:string_decoder";
 import type {
   BackgroundJobDetail as Job,
   BackgroundJobItem as Item,
+  BackgroundJobPreview,
   BackgroundJobStartRequest as Start,
   BackgroundJobRetryRequest as Retry,
   BackgroundJobSummary,
@@ -26,7 +27,109 @@ function bad(): never {
 function conflict(reason: string): never {
   throw new ServerApiError("CONFLICT", reason, 409);
 }
-function summary({ items, selectedItemIds, logTail, ...rest }: Job): BackgroundJobSummary {
+const MAX_PREVIEW_BYTES = 200 * 1024;
+const MAX_PREVIEW_DATA_URL_LEN = 280 * 1024;
+const MAX_EVENT_LINE_BYTES = 320 * 1024;
+const MAX_LOG_LINE_BYTES = 64 * 1024;
+const PREVIEW_THROTTLE_MS = 250;
+const PREVIEW_DATA_URL_RE = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/;
+
+function sniffPreviewMime(buf: Buffer): "image/jpeg" | "image/png" | "image/webp" | null {
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+  if (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  )
+    return "image/png";
+  if (
+    buf.length >= 12 &&
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x57 &&
+    buf[9] === 0x45 &&
+    buf[10] === 0x42 &&
+    buf[11] === 0x50
+  )
+    return "image/webp";
+  return null;
+}
+
+function parsePreviewEvent(cwd: string, e: Record<string, unknown>): BackgroundJobPreview | null {
+  let dataUrl: string | null = null;
+  const rawData = typeof e.dataUrl === "string" ? e.dataUrl : typeof e.data === "string" ? e.data : null;
+  if (rawData !== null) {
+    if (rawData.length > MAX_PREVIEW_DATA_URL_LEN) return null;
+    const match = PREVIEW_DATA_URL_RE.exec(rawData.trim());
+    if (!match) return null;
+    const declaredMime = match[1];
+    const b64 = match[2];
+    let buf: Buffer;
+    try {
+      buf = Buffer.from(b64, "base64");
+    } catch {
+      return null;
+    }
+    if (!buf.length || buf.length > MAX_PREVIEW_BYTES) return null;
+    if (sniffPreviewMime(buf) !== declaredMime) return null;
+    dataUrl = `data:${declaredMime};base64,${b64}`;
+  } else if (typeof e.path === "string") {
+    const file = artifact(cwd, e.path);
+    if (!file) return null;
+    let fd: number | undefined;
+    try {
+      fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_PREVIEW_BYTES) return null;
+      const buf = Buffer.alloc(stat.size);
+      let read = 0;
+      while (read < buf.length) {
+        const n = fs.readSync(fd, buf, read, buf.length - read, null);
+        if (!n) break;
+        read += n;
+      }
+      const actual = read === buf.length ? buf : buf.subarray(0, read);
+      const mime = sniffPreviewMime(actual);
+      if (!mime) return null;
+      dataUrl = `data:${mime};base64,${actual.toString("base64")}`;
+    } catch {
+      return null;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+  }
+  if (!dataUrl) return null;
+  const itemId = typeof e.itemId === "string" && e.itemId.trim() ? cleanOutput(e.itemId.trim(), 128) : null;
+  const stage = typeof e.stage === "string" && e.stage.trim() ? cleanOutput(e.stage.trim(), 200) : null;
+  const step = typeof e.step === "number" && Number.isFinite(e.step) && e.step >= 0 ? Math.floor(e.step) : null;
+  const totalSteps =
+    typeof e.totalSteps === "number" && Number.isFinite(e.totalSteps) && e.totalSteps > 0
+      ? Math.floor(e.totalSteps)
+      : null;
+  return {
+    dataUrl,
+    itemId,
+    stage,
+    step,
+    totalSteps,
+    updatedAt: now(),
+  };
+}
+
+function isPreviewEventCandidate(raw: string): boolean {
+  if (raw.length > MAX_EVENT_LINE_BYTES + 4096) return false;
+  return /^\s*\{\s*"type"\s*:\s*"preview"/.test(raw) || /"type"\s*:\s*"preview"/.test(raw.slice(0, 128));
+}
+
+function summary({ items, selectedItemIds, logTail, preview: _preview, ...rest }: Job): BackgroundJobSummary {
   return rest;
 }
 function artifact(cwd: string, value: unknown) {
@@ -103,6 +206,8 @@ export class JobsService extends EventEmitter {
   private db: DatabaseSync;
   private dir: string;
   private active = new Map<string, { cancel: () => void; done: Promise<void> }>();
+  private previews = new Map<string, BackgroundJobPreview>();
+  private previewTimers = new Map<string, { timer: NodeJS.Timeout | null; lastEmitAt: number }>();
   private closing?: Promise<void>;
   get permissionDir() {
     return this.options.permissionDir ?? this.options.agentDir;
@@ -178,6 +283,7 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
         .prepare("SELECT * FROM job_items WHERE job_id=? ORDER BY ord")
         .all(id)
         .map((r) => decode<Item>(r)),
+      preview: this.previews.get(id) ?? null,
     };
   }
   listJobs(
@@ -240,7 +346,7 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
     j.completedItems = j.items.filter((i) => i.status === "done").length;
     j.failedItems = j.items.filter((i) => i.status === "failed").length;
     j.runningItems = j.items.filter((i) => i.status === "running").length;
-    const { items, ...fields } = j;
+    const { items, preview: _preview, ...fields } = j;
     // Only internal model keys become column names.
     const entries = Object.entries(fields).filter(
       ([key]) => insert || !["autoRetryCount", "notifiedAt", "revision"].includes(key),
@@ -411,9 +517,46 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
           bytes = Infinity;
         }
     }
-    function event(raw: string) {
+    const emitPreview = (preview: BackgroundJobPreview) => {
+      this.previews.set(id, preview);
+      let state = this.previewTimers.get(id);
+      if (!state) {
+        state = { timer: null, lastEmitAt: 0 };
+        this.previewTimers.set(id, state);
+      }
+      const elapsed = Date.now() - state.lastEmitAt;
+      if (elapsed >= PREVIEW_THROTTLE_MS && !state.timer) {
+        state.lastEmitAt = Date.now();
+        this.emit("jobPreview", { jobId: id, sessionId, cwd, preview });
+      } else if (!state.timer) {
+        const wait = Math.max(0, PREVIEW_THROTTLE_MS - elapsed);
+        state.timer = setTimeout(() => {
+          const cur = this.previewTimers.get(id);
+          if (!cur) return;
+          cur.timer = null;
+          const latest = this.previews.get(id);
+          if (!latest) return;
+          cur.lastEmitAt = Date.now();
+          this.emit("jobPreview", { jobId: id, sessionId, cwd, preview: latest });
+        }, wait);
+      }
+    };
+    const clearPreview = () => {
+      const state = this.previewTimers.get(id);
+      if (state?.timer) clearTimeout(state.timer);
+      this.previewTimers.delete(id);
+      if (this.previews.delete(id)) {
+        this.emit("jobPreview", { jobId: id, sessionId, cwd, preview: null });
+      }
+    };
+    const event = (raw: string): boolean => {
       try {
         const e = JSON.parse(raw);
+        if (e && e.type === "preview") {
+          const parsed = parsePreviewEvent(cwd, e as Record<string, unknown>);
+          if (parsed) emitPreview(parsed);
+          return true;
+        }
         if (e.type === "items" && Array.isArray(e.items)) {
           const additions: Item[] = e.items.map(newItem);
           for (const i of additions)
@@ -448,9 +591,9 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
         dirty = true;
         return true;
       } catch {
-        return false;
+        return isPreviewEventCandidate(raw);
       }
-    }
+    };
     const buffers = ["", "", ""],
       prefix = "@@WEBUI_JOB_EVENT@@ ";
     const dropping = [false, false, false];
@@ -467,10 +610,14 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
         const last = n === parts.length - 1;
         if (!dropping[index]) {
           const combined = buffers[index] + part;
-          dropping[index] = Buffer.byteLength(combined) > 65536;
-          buffers[index] = dropping[index] ? utf8Prefix(combined, 65536) : combined;
+          const allowLarge =
+            index === 2 || (index === 0 && (combined.startsWith(prefix) || prefix.startsWith(combined)));
+          const lineLimit = allowLarge ? MAX_EVENT_LINE_BYTES : MAX_LOG_LINE_BYTES;
+          dropping[index] = Buffer.byteLength(combined) > lineLimit;
+          buffers[index] = dropping[index] ? utf8Prefix(combined, lineLimit) : combined;
         }
         if (last && (!end || !buffers[index])) break;
+        const wasDropped = dropping[index];
         const s = buffers[index].replace(/\r/g, "");
         buffers[index] = "";
         dropping[index] = false;
@@ -479,7 +626,9 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
             limitEvents();
             continue;
           }
-          if (event(index === 2 ? s : s.slice(prefix.length))) continue;
+          const payload = index === 2 ? s : s.slice(prefix.length);
+          if (wasDropped && isPreviewEventCandidate(payload)) continue;
+          if (event(payload)) continue;
         }
         log(s);
       }
@@ -580,6 +729,7 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
         item.error = error || (cancelled ? "任务已取消" : "任务中断");
       }
       dirty = true;
+      clearPreview();
       for (let attempt = 1; ; attempt++) {
         try {
           flush();
@@ -616,6 +766,11 @@ CREATE TABLE IF NOT EXISTS job_items(job_id TEXT REFERENCES job_runs(id) ON DELE
         return t.done;
       }),
     ).then((results) => {
+      for (const state of this.previewTimers.values()) {
+        if (state.timer) clearTimeout(state.timer);
+      }
+      this.previewTimers.clear();
+      this.previews.clear();
       this.db.close();
       for (const result of results) if (result.status === "rejected") throw result.reason;
     }));

@@ -6,7 +6,11 @@ import type { OrchestratorRuntimeState } from "./orchestrator.js";
 
 import type { ContextUsage, ImageAttachment, SessionSummary, ThinkingLevel } from "./session.js";
 import type { ArtifactItem } from "./artifacts.js";
-import type { BackgroundJobSummary, ComputeProbeSnapshot } from "./jobs.js";
+import type {
+  BackgroundJobPreview,
+  BackgroundJobSummary,
+  ComputeProbeSnapshot,
+} from "./jobs.js";
 import type { TaskPlanSnapshot } from "./plan.js";
 import type { SwarmSessionSnapshot } from "./swarm.js";
 import type { HandoffRuntimeState } from "./handoff.js";
@@ -207,6 +211,13 @@ export type ServerWsMessage =
       cwd: string;
       lines: string[];
       totalLines: number;
+    }
+  | {
+      type: "jobPreview";
+      jobId: string;
+      sessionId: string | null;
+      cwd: string;
+      preview: BackgroundJobPreview | null;
     }
   | {
       type: "computeProbeUpdated";

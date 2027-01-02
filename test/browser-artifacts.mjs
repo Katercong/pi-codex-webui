@@ -317,6 +317,16 @@ try {
   assert.ok(composerVal.includes("groupKey=`"), `回填应含真实 groupKey: ${composerVal}`);
   assert.ok(composerVal.includes("parentArtifactId=`"), `回填应含真实 parentArtifactId: ${composerVal}`);
 
+  // 6.5 正向「复用参数」与「复制参数」按钮交互
+  await capsule.click();
+  await studio.waitFor({ state: "visible" });
+  await studio.getByRole("button", { name: "复制参数" }).waitFor({ state: "visible" });
+  await studio.getByRole("button", { name: "复用参数" }).click();
+  await studio.waitFor({ state: "hidden" });
+  const reusedVal = await page.locator(".composer-textarea").inputValue();
+  assert.ok(reusedVal.includes("请参考以下产物的生成参数继续出图"), `复用参数应填入结构化引导: ${reusedVal}`);
+  assert.ok(reusedVal.includes("模型：anime_v3"), `复用参数应含模型名: ${reusedVal}`);
+
   // 7. 再次打开评审台，校验图形化导入选择器、返工行内二次确认、Escape 先退出确认态、零 window.confirm / 零原生 select / 双主题无溢出
   await capsule.click();
   await studio.waitFor({ state: "visible" });

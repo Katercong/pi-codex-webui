@@ -305,6 +305,12 @@ export function JobsTab() {
           </p>
         )}
 
+        {scopedProbe?.hint && !probeEditorOpen && (
+          <p className="jobs-probe-hint" role="status">
+            {scopedProbe.hint}
+          </p>
+        )}
+
         {/* 未配置时自动展示一键发现与接入列表 */}
         {currentCwd && probeStatus === "unconfigured" && !probeEditorOpen && (
           <div className="jobs-probe-discover">
@@ -663,6 +669,32 @@ export function JobsTab() {
               </div>
 
               {detail.error && <div className="jobs-error-box">{detail.error}</div>}
+
+              {detail.status === "running" && detail.preview?.dataUrl && (
+                <div className="jobs-preview-section" aria-label="实时采样预览">
+                  <div className="jobs-section-label">
+                    <span>
+                      实时预览
+                      {detail.preview.stage ? ` · ${detail.preview.stage}` : ""}
+                      {detail.preview.itemId ? ` (${detail.preview.itemId})` : ""}
+                    </span>
+                    {detail.preview.step !== null && (
+                      <span className="tnum">
+                        步数 {detail.preview.step}
+                        {detail.preview.totalSteps !== null ? `/${detail.preview.totalSteps}` : ""}
+                      </span>
+                    )}
+                  </div>
+                  <div className="jobs-preview-frame">
+                    <img
+                      src={detail.preview.dataUrl}
+                      alt={detail.preview.stage || "任务实时预览"}
+                      className="jobs-preview-img"
+                      decoding="async"
+                    />
+                  </div>
+                </div>
+              )}
 
               {detail.items.length > 0 && (
                 <div className="jobs-items-section">

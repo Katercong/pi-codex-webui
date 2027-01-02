@@ -858,9 +858,10 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - `BackgroundJobItemStatus`: `"pending" | "running" | "done" | "failed" | "skipped"`。
   - `BackgroundJobItem`: `{ itemId, ord, label, status, stage, progress, artifactPath, error, attempts, durationMs, startedAt, finishedAt, meta }`。
   - `BackgroundJobSummary`: `{ id, sessionId, cwd, title, command, status, stage, totalItems, completedItems, failedItems, runningItems, retryOf, rootJobId, attemptNumber, notifyOnComplete, maxAutoRetries, autoRetryCount, exitCode, signal, error, logTotalLines, notifiedAt, createdAt, startedAt, finishedAt, updatedAt, durationMs, revision }`。
-  - `BackgroundJobDetail`: `BackgroundJobSummary & { selectedItemIds: string[] | null; items: BackgroundJobItem[]; logTail: string[] }`。
-  - 请求与响应：`BackgroundJobStartRequest`、`BackgroundJobRetryRequest`、`BackgroundJobListResponse`、`BackgroundJobLogsResponse`、`BackgroundJobNotifyResponse`、`ComputeProbeStatus`、`ComputeProbeConfig`、`ComputeProbeSnapshot`、`ComputeProbeConfigUpdateRequest`、`ComputeProbeActionResponse`。
-  - WS 事件：`{ type: "jobUpdated"; job: BackgroundJobSummary }` 与 `{ type: "jobLogChunk"; jobId, sessionId, cwd, lines, totalLines }`。
+  - `BackgroundJobDetail`: `BackgroundJobSummary & { selectedItemIds: string[] | null; items: BackgroundJobItem[]; logTail: string[]; preview?: BackgroundJobPreview | null }`。
+  - `BackgroundJobPreview`: `{ dataUrl, itemId, stage, step, totalSteps, updatedAt }`（仅驻留内存，不写入 SQLite；任务进入终态或取消时自动清理并广播 `preview: null`）。
+  - 请求与响应：`BackgroundJobStartRequest`、`BackgroundJobRetryRequest`、`BackgroundJobListResponse`、`BackgroundJobLogsResponse`、`BackgroundJobNotifyResponse`、`ComputeProbeStatus`、`ComputeProbeConfig`、`ComputeProbeSnapshot`（含可选 `hint?: string | null` 结构化可操作恢复建议）、`ComputeProbeConfigUpdateRequest`、`ComputeProbeActionResponse`。
+  - WS 事件：`{ type: "jobUpdated"; job: BackgroundJobSummary }`、`{ type: "jobLogChunk"; jobId, sessionId, cwd, lines, totalLines }` 与 `{ type: "jobPreview"; jobId, sessionId, cwd, preview: BackgroundJobPreview | null }`。
 - **持久化存储（`<agentDir>/webui-workbench.sqlite`）**：
   - 独立于可丢弃的 `pi-codex-webui.sqlite` 会话索引缓存，权限 `0o600`，`WAL` 模式，`PRAGMA foreign_keys = ON`，`PRAGMA user_version = 1`；为后续产物谱系与方向 C 可观测台账预留稳定关联键。
   - 表 `job_runs`：`id` (PK), `session_id`, `cwd`, `title`, `command`, `status`, `stage`, `total_items`, `completed_items`, `failed_items`, `running_items`, `retry_of`, `root_job_id`, `attempt_number`, `notify_on_complete`, `max_auto_retries`, `auto_retry_count`, `selected_item_ids_json`, `exit_code`, `signal`, `error`, `log_tail_json`, `log_total_lines`, `notified_at`, `created_at`, `started_at`, `finished_at`, `updated_at`, `duration_ms`, `revision`。
@@ -941,7 +942,7 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - `ArtifactDetail`: `ArtifactItem & { reviews: ArtifactReviewRecord[]; versions: ArtifactItem[] }`。
   - `ArtifactBatchSummary`: `{ batchId, cwd, title, totalCount, groupCount, passedCount, reviseCount, rejectCount, pendingCount, pinnedCount, latestJobId, createdAt, updatedAt }`。
   - 请求/响应类型：`ArtifactListResponse`、`ArtifactRegisterRequest`、`ArtifactReviewRequest`、`ArtifactImportDirRequest`、`ArtifactImportDirResponse`、`ArtifactReworkSelection`、`ArtifactReworkDispatchRequest`、`ArtifactReworkDispatchResponse`。
-  - 公共纯函数：`formatArtifactReworkPrompt(batchTitle, items)`，将待返工分镜/产物（含版本、路径、裁决、评分、备注与关键参数）格式化为简洁中文指令，供前端「回填输入框」与后端 `POST /api/artifacts/rework` 共用。
+  - 公共纯函数：`formatArtifactReworkPrompt(batchTitle, items)`，将待返工分镜/产物（含版本、路径、裁决、评分、备注与关键参数）格式化为简洁中文指令，供前端「回填输入框」与后端 `POST /api/artifacts/rework` 共用；`formatArtifactReusePrompt(artifact)`，将满意产物的结构化生成参数格式化为正向复用指令供「复用参数」回填输入框。
   - WS 事件：
     - `{ type: "artifactUpdated"; artifact: ArtifactItem }`
     - `{ type: "artifactsBatchImported"; cwd: string; batchId: string; importedCount: number; updatedCount: number; skippedCount: number }`
@@ -1016,7 +1017,7 @@ POST /api/workspaces 接受绝对路径或 ~/ 开头路径，create=true 经确�
   - `GET /api/compute-probe/discover?cwd=...`：经 `PathGuard.assertAllowedWorkspace(cwd)` 校验，只读、并发短超时（单源 `<= 2s`）探测当前运行环境与工作区：
     1. `local-gpu`：检测 `nvidia-smi` 是否可用并读取 GPU 摘要（`requiresConfirmation: false`）；
     2. `colabctl`：检测 `colabctl` 命令是否在 `PATH` 中可用（`requiresConfirmation: false`）；
-    3. `local-comfyui`：以 Node 原生 `http`/`fetch` 只读请求 `http://127.0.0.1:8188/system_stats`（短超时 `<= 1.5s`，仅回环，不走外网），可达时返回模板（`requiresConfirmation: false`）；
+    3. `local-comfyui`：以 Node 原生 `http`/`fetch` 只读请求 `http://127.0.0.1:8188/system_stats`（短超时 `<= 1.5s`，仅回环，不走外网），可达时返回模板（`requiresConfirmation: false`）；执行探针检测且 `/system_stats` 成功时，额外只读探测回环 `http://127.0.0.1:8188/queue`（`<= 1.2s`，无代理）补全运行中/排队数量（失败静默回退「ComfyUI 在线」）。
     4. `ssh-host`：仅只读解析 `~/.ssh/config`（若存在且可读，上限 `128 KiB`）中的非通配符 `Host` 别名（最多 `8` 项，不读私钥/密码、不主动发起 SSH 连接），生成只读远程状态探针模板（`requiresConfirmation: true`）；
     5. `workspace-script`：扫描工作区根目录及 `scripts/` 中命名的只读算力检查脚本（如 `check-gpu.sh`、`compute-status.sh`、`gpu-status.sh`，跳过符号链接，最多 `4` 项，`requiresConfirmation: true`）。
   - 内部回环端点 `POST /api/internal/compute-probe`（仅回环 + `x-webui-internal-token`，主服务与 `internalBridgeServer` 同步注册）：

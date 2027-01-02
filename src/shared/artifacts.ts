@@ -208,6 +208,42 @@ const VERDICT_TEXT: Record<ArtifactVerdict, string> = {
 };
 
 /**
+ * 将已通过/满意产物的生成参数格式化为正向复用提示词，供「复用参数」一键回填到输入框。
+ */
+export function formatArtifactReusePrompt(
+  artifact: Pick<ArtifactItem, "title" | "groupKey" | "version" | "path" | "params">,
+): string {
+  const params = artifact.params;
+  const label = artifact.title || artifact.groupKey;
+  const lines: string[] = [
+    `请参考以下产物的生成参数继续出图（${label} · v${artifact.version} · 路径：\`${artifact.path}\`）：`,
+  ];
+  if (params) {
+    const meta: string[] = [];
+    if (params.model) meta.push(`模型：${params.model}`);
+    if (params.lora && params.lora.length > 0) meta.push(`LoRA：${params.lora.join("、")}`);
+    if (params.sampler) meta.push(`采样器：${params.sampler}`);
+    if (params.scheduler) meta.push(`调度器：${params.scheduler}`);
+    if (params.steps !== undefined && Number.isFinite(params.steps)) meta.push(`步数：${params.steps}`);
+    if (params.cfg !== undefined && Number.isFinite(params.cfg)) meta.push(`CFG：${params.cfg}`);
+    if (params.seed !== undefined && params.seed !== null && String(params.seed).trim() !== "") {
+      meta.push(`Seed：${params.seed}`);
+    }
+    if (meta.length > 0) {
+      lines.push(`- 参数：${meta.join(" | ")}`);
+    }
+    if (params.prompt?.trim()) {
+      lines.push(`- 正向提示词：${params.prompt.trim()}`);
+    }
+    if (params.negativePrompt?.trim()) {
+      lines.push(`- 反向提示词：${params.negativePrompt.trim()}`);
+    }
+  }
+  lines.push("", "可在此基础上补充修改要求或更换 Seed 生成新版本。");
+  return lines.join("\n");
+}
+
+/**
  * 将待返工产物清单格式化为简洁中文提示词，供「回填输入框」与「发给 Agent 返工」复用。
  */
 export function formatArtifactReworkPrompt(

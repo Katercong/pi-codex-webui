@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
 import {
+  formatArtifactReusePrompt,
   formatArtifactReworkPrompt,
   type ArtifactItem,
   type ArtifactVerdict,
@@ -323,6 +324,22 @@ export function ArtifactStudioModal() {
     } catch {
       pushToast("复制失败", "warn");
     }
+  };
+
+  const handleCopyParamsJson = async (params: ArtifactItem["params"]) => {
+    if (!params) return;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(params, null, 2));
+      pushToast("已复制生成参数", "ok");
+    } catch {
+      pushToast("复制失败", "warn");
+    }
+  };
+
+  const handleReuseParams = (item: ArtifactItem) => {
+    prefillComposer(formatArtifactReusePrompt(item));
+    closeArtifactStudio();
+    pushToast("已将生成参数回填到输入框", "ok");
   };
 
   const handleImport = async (dir: string, batchTitle?: string) => {
@@ -687,6 +704,7 @@ export function ArtifactStudioModal() {
                               <img
                                 src={transport.rawArtifactUrl(item.id, 720)}
                                 alt={`${item.title} v${item.version}`}
+                                decoding="async"
                                 onClick={() => handleOpenLightbox(item, [comparePair.left!, comparePair.right!])}
                                 onError={() =>
                                   setBrokenImages((prev) => new Set(prev).add(`${item.id}:${item.sha256}`))
@@ -752,6 +770,7 @@ export function ArtifactStudioModal() {
                             src={previewUrl}
                             alt={displayItem.title}
                             loading="lazy"
+                            decoding="async"
                             onError={() =>
                               setBrokenImages((prev) => new Set(prev).add(`${displayItem.id}:${displayItem.sha256}`))
                             }
@@ -992,16 +1011,33 @@ export function ArtifactStudioModal() {
                     <section className="artifact-detail-card">
                       <div className="artifact-section-head">
                         <span className="artifact-section-label">生成参数</span>
-                        {activeArtifactDetail.params.prompt && (
+                        <div className="artifact-param-actions">
                           <button
                             type="button"
                             className="artifact-mini-btn"
-                            onClick={() => void handleCopyPrompt(activeArtifactDetail.params?.prompt)}
+                            onClick={() => handleReuseParams(activeArtifactDetail)}
+                          >
+                            <span>复用参数</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="artifact-mini-btn"
+                            onClick={() => void handleCopyParamsJson(activeArtifactDetail.params)}
                           >
                             <IconCopy />
-                            <span>复制提示词</span>
+                            <span>复制参数</span>
                           </button>
-                        )}
+                          {activeArtifactDetail.params.prompt && (
+                            <button
+                              type="button"
+                              className="artifact-mini-btn"
+                              onClick={() => void handleCopyPrompt(activeArtifactDetail.params?.prompt)}
+                            >
+                              <IconCopy />
+                              <span>复制提示词</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <dl className="artifact-param-list">
                         {activeArtifactDetail.params.model && (

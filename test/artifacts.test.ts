@@ -8,6 +8,7 @@ import { deflateSync } from "node:zlib";
 import { setTimeout as delay } from "node:timers/promises";
 import { ArtifactsService } from "../src/server/artifacts-service.js";
 import { sniffImageMetadata } from "../src/server/png-metadata.js";
+import { formatArtifactReusePrompt } from "../src/shared/artifacts.js";
 import { JobsService } from "../src/server/jobs-service.js";
 import { WorkerPool } from "../src/server/worker-pool.js";
 import { createWebUiServer } from "../src/server/server.js";
@@ -689,4 +690,45 @@ test("终态按条目优先登记，目录补登继承根批次并按历史内�
   const result = await service.listArtifacts({ cwd, batchId: "root" });
   assert.equal(result.total, 3);
   assert.equal(result.batches[0].title, job.title);
+});
+
+test("formatArtifactReusePrompt 支持完整参数与仅含模型/种子的缺省场景", () => {
+  const full = formatArtifactReusePrompt({
+    title: "shot_01",
+    groupKey: "g1",
+    version: 3,
+    path: "out/shot_01_v3.png",
+    params: {
+      model: "krea2_turbo",
+      lora: ["style_a", "char_b"],
+      sampler: "euler",
+      scheduler: "simple",
+      steps: 8,
+      cfg: 1,
+      seed: 424242,
+      prompt: "anime girl on rooftop",
+      negativePrompt: "blurry, watermark",
+    },
+  });
+  assert.match(full, /shot_01 · v3/);
+  assert.match(full, /out\/shot_01_v3\.png/);
+  assert.match(full, /模型：krea2_turbo/);
+  assert.match(full, /LoRA：style_a、char_b/);
+  assert.match(full, /步数：8/);
+  assert.match(full, /CFG：1/);
+  assert.match(full, /Seed：424242/);
+  assert.match(full, /正向提示词：anime girl on rooftop/);
+  assert.match(full, /反向提示词：blurry, watermark/);
+
+  const minimal = formatArtifactReusePrompt({
+    title: "",
+    groupKey: "panel_2",
+    version: 1,
+    path: "out/panel_2.png",
+    params: { model: "anime_v4", seed: 7 },
+  });
+  assert.match(minimal, /panel_2 · v1/);
+  assert.match(minimal, /模型：anime_v4/);
+  assert.match(minimal, /Seed：7/);
+  assert.doesNotMatch(minimal, /正向提示词/);
 });

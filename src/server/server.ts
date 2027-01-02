@@ -987,6 +987,7 @@ export async function createWebUiServer(options: WebUiServerOptions = {}): Promi
   const pendingJobNotifications = new Set<Promise<void>>();
   jobsService.on("jobUpdated", (job) => wsHub.broadcastAll({ type: "jobUpdated", job }));
   jobsService.on("jobLogChunk", (chunk) => wsHub.broadcastAll({ type: "jobLogChunk", ...chunk }));
+  jobsService.on("jobPreview", (ev) => wsHub.broadcastAll({ type: "jobPreview", ...ev }));
   async function deliverJobSummaryToSession(job: BackgroundJobDetail, isManual: boolean) {
     const { sessionId } = job;
     if (!sessionId || !sessionIndex.getSession(sessionId))

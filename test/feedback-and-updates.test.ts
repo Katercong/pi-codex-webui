@@ -498,3 +498,32 @@ it("locks before scope lookup, guards each install and persists independent scop
   assert.equal((await errRes.applyUpdates({})).failedCount, 1);
   assert.equal((await errRes.getAutoUpdateConfig()).availableCount, 0);
 });
+
+it("redacts Google OAuth credentials, PEM blocks, and bounded URL-encoded escapes without false positives", () => {
+  const oauth = "ya29.a0AfH6SMBx1234567890abcdef";
+  const refresh = "1//0gAbCdEfGhIjKlMnOpQrStUvWxYz123456";
+  const clientSecret = "GOCSPX-abcdef1234567890_XYZ";
+  const clientId = "123456789012-abcdefghijklmnop12345.apps.googleusercontent.com";
+  const pem = "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgw\n-----END PRIVATE KEY-----";
+  const raw = `access=${oauth} refresh=${refresh} secret=${clientSecret} cid=${clientId}\n${pem}`;
+  const redacted = sanitizeSecretText(raw);
+  for (const secret of [oauth, refresh, clientSecret, clientId, "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgw", "BEGIN PRIVATE KEY"]) {
+    assert.equal(redacted.includes(secret), false, `should redact ${secret}`);
+  }
+
+  // 单重与双重 URL 编码凭据逃逸
+  const singleEncoded = `https://example.com/cb?token=${encodeURIComponent(oauth)}&ok=1`;
+  const doubleEncoded = `https://example.com/cb?redirect=${encodeURIComponent(encodeURIComponent(`https://example.com/?code=${refresh}`))}`;
+  const encodedRefresh = encodeURIComponent(refresh);
+  const redactedSingle = sanitizeSecretText(singleEncoded);
+  const redactedDouble = sanitizeSecretText(doubleEncoded);
+  const redactedRefresh = sanitizeSecretText(`val=${encodedRefresh}`);
+  assert.equal(redactedSingle.includes("ya29."), false);
+  assert.equal(redactedSingle.includes("ok=1"), true);
+  assert.equal(redactedDouble.includes("0gAbCdEfGhIjKlMnOpQrStUvWxYz123456"), false);
+  assert.equal(redactedRefresh.includes("0gAbCdEfGhIjKlMnOpQrStUvWxYz123456"), false);
+
+  // 普通中文 URL 与非敏感数字字段不被误杀
+  const benign = "https://example.com/docs?q=%E4%B8%AD%E6%96%87 max_tokens=2048 costPerToken=10 isSecret=false hasPassword=true Basic information";
+  assert.equal(sanitizeSecretText(benign), benign);
+});
